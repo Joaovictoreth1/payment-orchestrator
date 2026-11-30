@@ -12,9 +12,11 @@ export type ProviderResult = {
   provider_id?: string;
   checkout_url?: string;
 };
+export type RefundResult = { status: 'approved' | 'pending' | 'failed'; provider_id?: string };
 export interface Provider {
   create(payment: Payment): Promise<ProviderResult>;
   reconcile(payment: Payment): Promise<ProviderResult | undefined>;
+  refund?(paymentId: string, amountCents: number, key: string): Promise<RefundResult>;
 }
 
 export function sandbox(baseUrl: string): Provider {
@@ -24,6 +26,9 @@ export function sandbox(baseUrl: string): Provider {
     },
     async reconcile() {
       return undefined;
+    },
+    async refund(_paymentId, _amountCents, key) {
+      return { status: 'approved', provider_id: key };
     },
   };
 }
@@ -124,6 +129,17 @@ export class MercadoPago implements Provider {
 
   getPayment(id: string) {
     return this.request<MercadoPayment>(`/v1/payments/${encodeURIComponent(id)}`);
+  }
+
+  async refund(paymentId: string, amountCents: number, key: string): Promise<RefundResult> {
+    const result = await this.request<{ id?: number | string; amount: number; status: string }>(
+      `/v1/payments/${encodeURIComponent(paymentId)}/refunds`, key, { amount: amountCents / 100 },
+    );
+    if (Math.round(result.amount * 100) !== amountCents || result.id == null) {
+      throw new Error('Unexpected Mercado Pago refund');
+    }
+    const status = result.status === 'approved' ? 'approved' : result.status === 'rejected' ? 'failed' : 'pending';
+    return { status, provider_id: String(result.id) };
   }
 
   webhookResult(payment: Payment, remote: MercadoPayment): ProviderResult {

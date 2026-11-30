@@ -1,11 +1,13 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Pool } from 'pg';
 import { authenticate, createApiKey, digest, login, session, signup } from './auth.ts';
 import { applyResult, createCharge, publicCharge, type Charge, type Providers } from './charges.ts';
 import { validMercadoSignature, type MercadoPago } from './providers.ts';
-import { endpointUrl, registerEndpoint } from './webhooks.ts';
+import { publicRefund, refundCharge } from './refunds.ts';
+import { endpointUrl, registerEndpoint, resendDelivery } from './webhooks.ts';
 
 type Options = {
   db: Pool; providers: Providers; baseUrl: string; encryptionKey: Buffer;
@@ -103,7 +105,8 @@ function authCookie(req: IncomingMessage) {
 
 function checkout(res: ServerResponse, charge: Charge) {
   const amount = (charge.amount_cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
-  const message = { pending: 'Aguardando pagamento', processing: 'Preparando cobrança', approved: 'Pagamento aprovado', declined: 'Pagamento recusado', unknown: 'Status desconhecido' }[charge.status];
+  const message = { pending: 'Aguardando pagamento', processing: 'Preparando cobrança', approved: 'Pagamento aprovado', declined: 'Pagamento recusado', unknown: 'Status desconhecido',
+    partially_refunded: 'Pagamento parcialmente reembolsado', refunded: 'Pagamento reembolsado' }[charge.status];
   const buttons = charge.status === 'pending' ? `<form method="post">
     <button name="outcome" value="approved">${charge.method === 'PIX' ? 'Simular Pix pago' : 'Simular aprovação'}</button>
     <button name="outcome" value="declined">Simular recusa</button></form>` : '';
@@ -208,7 +211,63 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     }
 
     const [collection, id, ...rest] = resource.split('/');
-    if (rest.length || (id !== undefined && !uuid.test(id))) throw new ApiError(404, 'Not found');
+    if (id !== undefined && !uuid.test(id)) throw new ApiError(404, 'Not found');
+    if (collection === 'charges' && id && rest.length === 1 && rest[0] === 'refunds' && method === 'POST') {
+      const key = req.headers['idempotency-key'];
+      if (typeof key !== 'string' || !/^[\w.:-]{1,128}$/.test(key)) throw new ApiError(400, 'Valid Idempotency-Key required');
+      const { amount_cents: amount } = await json(req, ['amount_cents']);
+      if (amount !== undefined && (typeof amount !== 'number' || !Number.isInteger(amount) || amount < 1 || amount > 100_000_000)) {
+        throw new ApiError(400, 'Invalid amount_cents');
+      }
+      const result = await refundCharge(db, providers, merchant, id.toLowerCase(), key, typeof amount === 'number' ? amount : null);
+      if (result.error === 'balance') throw new ApiError(409, 'Charge is not refundable or amount exceeds the available balance');
+      if (result.error === 'conflict') throw new ApiError(409, 'Idempotency key already used with another request');
+      if (result.error === 'unavailable') throw new ApiError(503, 'Refund provider unavailable');
+      if (!result.refund) throw new ApiError(404, 'Not found');
+      return send(res, result.refund.status === 'pending' ? 202 : result.created ? 201 : 200, publicRefund(result.refund));
+    }
+    if (dashboard && collection === 'webhook-deliveries' && id && rest.length === 1 && rest[0] === 'resend' && method === 'POST') {
+      const result = await resendDelivery(db, merchant, id);
+      if (result.error === 'rate') {
+        res.setHeader('Retry-After', '60');
+        throw new ApiError(429, 'Too many manual resends');
+      }
+      if (result.error === 'disabled') throw new ApiError(409, 'Webhook endpoint disabled');
+      if (!result.job) throw new ApiError(404, 'Not found');
+      return send(res, 201, result.job);
+    }
+    if (rest.length) throw new ApiError(404, 'Not found');
+    if (collection === 'customers') {
+      const fields = 'id, name, email, document, created_at';
+      if (method === 'POST' && !id) {
+        const input = await json(req, ['name', 'email', 'document']);
+        const name = string(string(input.name, 'name', 120).trim(), 'name', 120);
+        const document = input.document == null ? null : string(string(input.document, 'document', 40).trim(), 'document', 40);
+        const { rows } = await db.query(`INSERT INTO customers (id, merchant_id, name, email, document)
+          VALUES ($1, $2, $3, $4, $5) RETURNING ${fields}`, [randomUUID(), merchant, name, email(input.email), document]);
+        return send(res, 201, rows[0]);
+      }
+      if (method === 'GET' && !id) {
+        const paging = page(searchParams);
+        const { rows } = await db.query(`SELECT ${fields} FROM customers WHERE merchant_id = $1
+          ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3`, [merchant, paging.limit + 1, paging.offset]);
+        return send(res, 200, paginated(rows, paging));
+      }
+      if (method === 'GET' && id) {
+        const { rows: [customer] } = await db.query(`SELECT ${fields} FROM customers WHERE merchant_id = $1 AND id = $2`, [merchant, id]);
+        if (!customer) throw new ApiError(404, 'Not found');
+        const paging = page(searchParams);
+        const [{ rows: [totals] }, { rows }] = await Promise.all([
+          db.query(`SELECT count(*)::int AS count,
+            COALESCE(sum(amount_cents) FILTER (WHERE status IN ('approved','partially_refunded','refunded')), 0)::bigint AS paid_cents,
+            COALESCE(sum(refunded_cents), 0)::bigint AS refunded_cents
+            FROM charges WHERE merchant_id = $1 AND customer_id = $2`, [merchant, id]),
+          db.query<Charge>(`SELECT * FROM charges WHERE merchant_id = $1 AND customer_id = $2
+            ORDER BY created_at DESC, id DESC LIMIT $3 OFFSET $4`, [merchant, id, paging.limit + 1, paging.offset]),
+        ]);
+        return send(res, 200, { ...customer, totals, charges: paginated(rows.map(publicCharge), paging) });
+      }
+    }
     if (collection === 'charges' || collection === 'payment-links') {
       const kind = collection === 'charges' ? 'charge' : 'payment_link';
       if (method === 'GET' && id) {
@@ -217,7 +276,15 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
           LEFT JOIN idempotency_keys i ON i.merchant_id = c.merchant_id AND i.charge_id = c.id
           WHERE c.merchant_id = $1 AND c.kind = $2 AND c.id = $3`, [merchant, kind, id]);
         if (!rows[0]) throw new ApiError(404, 'Not found');
-        return send(res, 200, { ...publicCharge(rows[0]), ...(dashboard ? { idempotency_key: rows[0].idempotency_key } : {}) });
+        const events = dashboard ? (await db.query(`
+          SELECT id, type, data, created_at FROM (
+            SELECT id, type, data, created_at FROM charge_events
+            WHERE merchant_id = $1 AND charge_id = $2 ORDER BY id DESC LIMIT 100
+          ) recent ORDER BY id`, [merchant, id])).rows : undefined;
+        const pending = dashboard && kind === 'charge' ? (await db.query<{ cents: number }>(`
+          SELECT COALESCE(sum(amount_cents), 0)::int AS cents FROM refunds
+          WHERE merchant_id = $1 AND charge_id = $2 AND status = 'pending'`, [merchant, id])).rows[0].cents : 0;
+        return send(res, 200, { ...publicCharge(rows[0]), ...(dashboard ? { idempotency_key: rows[0].idempotency_key, events, pending_refund_cents: pending } : {}) });
       }
       if (method === 'GET') {
         const paging = page(searchParams);
@@ -229,7 +296,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       if (method === 'POST' && !id) {
         const key = req.headers['idempotency-key'];
         if (typeof key !== 'string' || !/^[\w.:-]{1,128}$/.test(key)) throw new ApiError(400, 'Valid Idempotency-Key required');
-        const input = await json(req, ['amount_cents', 'method', 'provider', 'payer_email']);
+        const input = await json(req, ['amount_cents', 'method', 'provider', 'payer_email', 'customer_id']);
         const amount = input.amount_cents;
         const paymentMethod = input.method;
         const provider = input.provider ?? 'sandbox';
@@ -238,10 +305,14 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         if (provider !== 'sandbox' && provider !== 'mercado_pago') throw new ApiError(400, 'Invalid provider');
         const payer = provider === 'mercado_pago' && paymentMethod === 'PIX' ? email(input.payer_email) : null;
         if (payer === null && input.payer_email !== undefined) throw new ApiError(400, 'payer_email is only used for Mercado Pago Pix');
-        const { charge, created, conflict } = await createCharge(db, providers, merchant, key, {
+        const customer = input.customer_id === undefined ? undefined : string(input.customer_id, 'customer_id', 36).toLowerCase();
+        if (customer !== undefined && !uuid.test(customer)) throw new ApiError(400, 'Invalid customer_id');
+        const { charge, created, conflict, customerMissing } = await createCharge(db, providers, merchant, key, {
           kind, amount_cents: amount, method: paymentMethod, provider, payer_email: payer,
+          customer_id: customer,
         });
         if (conflict) throw new ApiError(409, 'Idempotency key already used with another request');
+        if (customerMissing) throw new ApiError(404, 'Customer not found');
         if (!charge) throw new ApiError(503, 'Provider disabled or unavailable');
         return send(res, created ? 201 : 200, publicCharge(charge));
       }
@@ -287,7 +358,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       const paging = page(searchParams);
       const { rows } = await db.query(`
         SELECT d.id, e.id AS endpoint_id, d.payload::jsonb AS event, d.attempts, d.next_attempt_at,
-        d.delivered_at, d.last_error, d.last_status, d.created_at, e.disabled_at
+        d.delivered_at, d.last_error, d.last_status, d.created_at, d.replay_of, e.disabled_at
         FROM webhook_deliveries d JOIN webhook_endpoints e ON e.id = d.endpoint_id
         WHERE e.merchant_id = $1 ORDER BY d.created_at DESC, d.id DESC LIMIT $2 OFFSET $3`, [merchant, paging.limit + 1, paging.offset]);
       return send(res, 200, paginated(rows, paging));

@@ -5,6 +5,7 @@ import { isIP } from 'node:net';
 import ipaddr from 'ipaddr.js';
 import type { Pool, PoolClient } from 'pg';
 import { token } from './auth.ts';
+import { recordEvent } from './charge-events.ts';
 import { transaction } from './db.ts';
 
 export function endpointUrl(value: string) {
@@ -39,12 +40,34 @@ export async function registerEndpoint(db: Pool, merchant: string, url: URL, key
   return { ...rows[0], secret };
 }
 
-export async function queueEvent(client: PoolClient, merchant: string, type: string, data: object) {
+export async function queueEvent<T extends { id: string }>(client: PoolClient, merchant: string, type: string, data: T) {
   const payload = JSON.stringify({ id: randomUUID(), type, created_at: new Date().toISOString(), data });
   await client.query(`
-    INSERT INTO webhook_deliveries (id, endpoint_id, payload)
-    SELECT gen_random_uuid(), id, $2 FROM webhook_endpoints
-    WHERE merchant_id = $1 AND disabled_at IS NULL`, [merchant, payload]);
+    INSERT INTO webhook_deliveries (id, endpoint_id, payload, charge_id)
+    SELECT gen_random_uuid(), id, $2, $3 FROM webhook_endpoints
+    WHERE merchant_id = $1 AND disabled_at IS NULL`, [merchant, payload, data.id]);
+}
+
+export async function resendDelivery(db: Pool, merchant: string, id: string) {
+  return transaction(db, async (client) => {
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`webhook-replay:${merchant}`]);
+    const { rows: [source] } = await client.query<{
+      endpoint_id: string; payload: string; charge_id: string | null; disabled_at: Date | null;
+    }>(`
+      SELECT d.endpoint_id, d.payload, d.charge_id, e.disabled_at
+      FROM webhook_deliveries d JOIN webhook_endpoints e ON e.id = d.endpoint_id
+      WHERE d.id = $1 AND e.merchant_id = $2 FOR SHARE OF e`, [id, merchant]);
+    if (!source) return { error: 'missing' as const };
+    if (source.disabled_at) return { error: 'disabled' as const };
+    const { rows: [recent] } = await client.query<{ count: number }>(`
+      SELECT count(*)::int AS count FROM webhook_deliveries d JOIN webhook_endpoints e ON e.id = d.endpoint_id
+      WHERE e.merchant_id = $1 AND d.replay_of IS NOT NULL AND d.created_at > now() - interval '1 minute'`, [merchant]);
+    if (recent.count >= 10) return { error: 'rate' as const };
+    const { rows: [job] } = await client.query<{ id: string; replay_of: string }>(`
+      INSERT INTO webhook_deliveries (id, endpoint_id, payload, charge_id, replay_of)
+      VALUES ($1, $2, $3, $4, $5) RETURNING id, replay_of`, [randomUUID(), source.endpoint_id, source.payload, source.charge_id, id]);
+    return { job };
+  });
 }
 
 export function signDelivery(secret: string, timestamp: number, payload: string) {
@@ -87,9 +110,9 @@ export async function sendDelivery(target: string, body: string, signature: stri
 export async function deliverOne(db: Pool, key: Buffer, send = sendDelivery) {
   return await transaction(db, async (client) => {
     const { rows } = await client.query<{
-      id: string; url: string; secret_ciphertext: string; payload: string; attempts: number;
+      id: string; url: string; secret_ciphertext: string; payload: string; attempts: number; charge_id: string | null; merchant_id: string;
     }>(`
-      SELECT d.id, e.url, e.secret_ciphertext, d.payload, d.attempts
+      SELECT d.id, e.url, e.secret_ciphertext, d.payload, d.attempts, d.charge_id, e.merchant_id
       FROM webhook_deliveries d JOIN webhook_endpoints e ON e.id = d.endpoint_id
       WHERE e.disabled_at IS NULL AND d.delivered_at IS NULL AND d.attempts < 6 AND d.next_attempt_at <= now()
       ORDER BY d.next_attempt_at, d.id LIMIT 1 FOR UPDATE OF d SKIP LOCKED`);
@@ -109,6 +132,8 @@ export async function deliverOne(db: Pool, key: Buffer, send = sendDelivery) {
       delivered_at = CASE WHEN $2::text IS NULL THEN now() END,
       next_attempt_at = now() + $4 * interval '1 second' WHERE id = $1`,
     [job.id, error, status, 2 ** job.attempts * 15]);
+    if (job.charge_id) await recordEvent(client, job.merchant_id, job.charge_id, error ? 'webhook_failed' : 'webhook_delivered',
+      { delivery_id: job.id, attempt: job.attempts + 1, http_status: status });
     return true;
   });
 }
