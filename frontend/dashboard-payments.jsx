@@ -53,7 +53,7 @@ export function Payments({ data, screen, open, copy, onCreate, filters, index, o
     <div className="section-header"><div><h2>{links ? 'Seus links' : 'Todas as cobranças'}</h2>
       <p className="muted">Pesquise por ID ou provedor, combine filtros ou exporte os resultados.</p></div>
       <div className="actions"><button className="secondary" disabled={!rows.length} onClick={() => download(rows, screen)}>↓ Exportar CSV</button>
-        <button className="primary" onClick={onCreate}>{links ? '+ Novo link' : '+ Nova cobrança'}</button></div></div>
+        {onCreate && <button className="primary" onClick={onCreate}>{links ? '+ Novo link' : '+ Nova cobrança'}</button>}</div></div>
     <div className="filters">
       <label>Buscar<input type="search" name="query" value={draft} onChange={search} maxLength={128} placeholder="ID ou provedor" /></label>
       <label>Status<select name="status" value={filters.status} onChange={change}><option value="">Todos</option>
@@ -143,7 +143,7 @@ export function PaymentDetails({ row, copy, onRefund }) {
       {event.type === 'refunded' && event.data?.amount_cents != null && ` · ${currency(event.data.amount_cents)}`}
       {event.data?.attempt != null && ` · Tentativa ${event.data.attempt}${event.data.http_status ? ` (HTTP ${event.data.http_status})` : ''}`}
       <time dateTime={event.created_at}>{dateTime(event.created_at)}</time></li>)}</ol>
-    {row.kind === 'charge' && ['approved', 'partially_refunded'].includes(row.status)
+    {onRefund && row.kind === 'charge' && ['approved', 'partially_refunded'].includes(row.status)
       && row.refunded_cents + (row.pending_refund_cents ?? 0) < row.amount_cents && <div className="actions">
       <button className="secondary" onClick={() => onRefund(row)}>Reembolsar</button></div>}
     {row.checkout_url && <div className="actions"><a className="primary" href={row.checkout_url} target="_blank" rel="noreferrer">Abrir checkout ↗</a>
