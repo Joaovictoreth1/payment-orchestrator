@@ -14,12 +14,15 @@
     "start": "node --env-file-if-exists=.env dist/main.js"
   },
   "dependencies": {
+    "ipaddr.js": "^2.5.0",
+    "pg": "^8.23.1",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
     "@types/node": "24.19.4",
+    "@types/pg": "^8.23.1",
     "esbuild": "0.28.2",
     "eslint": "10.15.0",
     "globals": "17.14.0",

@@ -1,0 +1,35 @@
+import pg, { type Pool, type PoolClient } from 'pg';
+import { migrations } from './schema.ts';
+
+export function openDatabase(connectionString: string) {
+  return new pg.Pool({ connectionString, connectionTimeoutMillis: 5_000 });
+}
+
+export async function transaction<T>(db: Pool, work: (client: PoolClient) => Promise<T>): Promise<T> {
+  const client = await db.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await work(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export async function migrate(db: Pool) {
+  await transaction(db, async (client) => {
+    await client.query('SELECT pg_advisory_xact_lock(485712390)');
+    await client.query('CREATE TABLE IF NOT EXISTS schema_migrations (version integer PRIMARY KEY)');
+    const { rows } = await client.query<{ version: number }>('SELECT version FROM schema_migrations');
+    const applied = new Set(rows.map(({ version }) => version));
+    for (const [index, sql] of migrations.entries()) {
+      if (applied.has(index + 1)) continue;
+      await client.query(sql);
+      await client.query('INSERT INTO schema_migrations (version) VALUES ($1)', [index + 1]);
+    }
+  });
+}
