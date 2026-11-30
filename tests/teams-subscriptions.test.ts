@@ -39,6 +39,15 @@ test('the served OpenAPI 3.1 document covers every registered public method and 
       Object.keys(methods as object).map((method) => `${method.toUpperCase()} ${url}`));
     assert.deepEqual(documented.sort(), publicRoutes.map((route) => `${route.method} /api/v1/${route.resource}`).sort());
     for (const route of publicRoutes) assert.equal(matchPublicRoute(route.method, route.resource.replace('{id}', randomUUID())), route);
+    for (const path of ['/api/v1/charges', '/api/v1/payment-links']) {
+      const schema = spec.paths[path].post.requestBody.content['application/json'].schema;
+      assert.deepEqual(schema.if, {
+        required: ['provider', 'method'],
+        properties: { provider: { const: 'mercado_pago' }, method: { const: 'PIX' } },
+      }, path);
+      assert.deepEqual(schema.then.required, ['payer_email'], path);
+      assert.deepEqual(schema.else.not.required, ['payer_email'], path);
+    }
     assert.equal((await fetch(app.url + '/api/v1/members')).status, 404);
     assert.equal((await fetch(app.url + '/api/v1/subscriptions')).status, 401);
   } finally {
