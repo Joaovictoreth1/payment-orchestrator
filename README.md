@@ -66,11 +66,11 @@ curl --fail-with-body "$BASE_URL/api/v1/charges/$CHARGE_ID/refunds" \
   -d '{"amount_cents":500}'
 ```
 
-Envie `{}` para reembolsar todo o saldo disponível. Reembolsos aprovados mudam o status da cobrança para `partially_refunded` ou `refunded` e emitem `charge.refunded`. Reembolsos que excedam o saldo disponível ou tentativas sobre cobranças não aprovadas retornam `409`. O mesmo pedido com a mesma chave retorna o reembolso já registrado. A resposta inclui o status do reembolso: `approved`, `failed` ou `pending`. Em caso de resposta ambígua do provedor, a API retorna `202` com `pending` e reserva o valor; confira o resultado no provedor antes de tentar outra operação. O painel permite iniciar o reembolso e consultar os 100 eventos mais recentes nos detalhes da cobrança.
+Envie `{}` para reembolsar todo o saldo disponível. Reembolsos aprovados mudam o status da cobrança para `partially_refunded` ou `refunded` e emitem `charge.refunded`. Reembolsos que excedam o saldo disponível ou tentativas sobre cobranças não aprovadas retornam `409`. O mesmo pedido com a mesma chave retorna o reembolso já registrado. A resposta inclui o status do reembolso: `approved`, `failed` ou `pending`. Se o Mercado Pago não confirmar o resultado, a API retorna `202` com `pending` e reserva o valor. O worker consulta o reembolso no Mercado Pago; se ainda não recebeu o ID do provedor, repete a solicitação com a mesma chave de idempotência. Um resultado confirmado atualiza a cobrança ou libera a reserva se o reembolso for recusado. Reenvie o pedido original com a mesma chave da API para consultar o estado; não use uma chave nova para a mesma operação. O painel permite iniciar o reembolso e consultar os 100 eventos mais recentes nos detalhes da cobrança.
 
 ### Reenvio de webhook e início rápido
 
-Na tela **Entregas**, **Reenviar** agenda uma nova entrega para um endpoint ativo, sem alterar a original. O evento mantém o ID e o corpo e recebe uma nova assinatura no envio. A rota `POST /dashboard/v1/webhook-deliveries/:id/resend` exige sessão do painel (não aceita chave de API) e permite até 10 reenvios por minuto por lojista.
+Na tela **Entregas**, **Reenviar** agenda uma nova entrega para um endpoint ativo, sem alterar a original. O evento mantém o ID e o corpo e recebe uma nova assinatura no envio. A rota `POST /dashboard/v1/webhook-deliveries/:id/resend` exige sessão do painel (não aceita chave de API) e permite até 10 novos reenvios por minuto por lojista. Se já houver um reenvio pendente para o mesmo evento e endpoint, a rota retorna esse reenvio com `200` em vez de criar outro com `201`.
 
 Em **Comece aqui**, copie exemplos de criação de cobrança com curl, Node.js e Python e de verificação de HMAC sobre o corpo bruto. Os exemplos usam `sk_test_...`, nunca uma chave real.
 
@@ -86,7 +86,7 @@ Em **Comece aqui**, copie exemplos de criação de cobrança com curl, Node.js e
 
 Não envie PAN, CVV, dados reais ou credenciais de produção. O checkout local é acessível a quem possui a URL, apenas para simulação. O app usa verificações de origem no painel, resolução de DNS com validação de IP para entrega de webhooks e não segue redirecionamentos de webhook. Preserve a chave de criptografia do ambiente e os segredos de cada endpoint fora do Git.
 
-Este MVP não é indicado para produção: ainda não tem onboarding de contas Mercado Pago por lojista (a configuração de teste é do ambiente), recuperação de senha, reconciliação automática de reembolsos pendentes, nem políticas de retenção e operação de filas. Após um timeout, o checkout de cartão pode ficar `unknown` se nenhuma transação tiver sido registrada; não crie outra cobrança só para destravar o status. Use dados fictícios nos cadastros de clientes. Os testes do adaptador usam HTTP simulado, sem certificar a integração com uma conta externa.
+Este MVP não é indicado para produção: ainda não tem onboarding de contas Mercado Pago por lojista (a configuração de teste é do ambiente), recuperação de senha nem políticas de retenção e operação de filas. Após um timeout, o checkout de cartão pode ficar `unknown` se nenhuma transação tiver sido registrada; não crie outra cobrança só para destravar o status. Use dados fictícios nos cadastros de clientes. Os testes do adaptador usam HTTP simulado, sem certificar a integração com uma conta externa.
 
 ## Verificação
 
