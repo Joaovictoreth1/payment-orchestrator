@@ -68,12 +68,16 @@ export function parseBrl(value: string) {
 }
 
 export function emailError(value: string) {
-  return value.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim()) ? 'Digite um e-mail válido.' : '';
+  const [local, domain, extra] = value.trim().split('@');
+  const labels = domain?.split('.') ?? [];
+  const domainLabel = /^[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}-]*[\p{L}\p{N}\p{M}])?$/u;
+  return value.length > 254 || !local || /\s/.test(local) || extra !== undefined
+    || labels.length < 2 || !labels.every((label) => domainLabel.test(label)) ? 'Digite um e-mail válido.' : '';
 }
 
 export function validateAccess(email: string, password: string, signup: boolean) {
   return {
-    email: emailError(email),
+    email: signup ? emailError(email) : !email.trim() || email.length > 254 ? 'Digite seu e-mail.' : '',
     password: password.length < (signup ? 12 : 1) || password.length > 128 || password.includes('\0')
       ? (signup ? 'Use de 12 a 128 caracteres.' : 'Digite sua senha (até 128 caracteres).') : '',
   };
