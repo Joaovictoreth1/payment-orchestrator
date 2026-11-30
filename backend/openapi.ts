@@ -24,7 +24,7 @@ const customer = shape({ name: { type: 'string', maxLength: 120 }, email: { type
 const plan = shape({ name: { type: 'string', maxLength: 120 }, amount_cents: amount, interval: { enum: ['month', 'year'] },
   trial_days: { type: 'integer', minimum: 0, maximum: 365, default: 0 } }, ['name', 'amount_cents', 'interval']);
 const schemas = {
-  Charge: shape({ id, ...paymentFields, customer_id: nullable(id), currency: { const: 'BRL' },
+  Charge: shape({ id, ...paymentFields, amount_cents: { ...amount, minimum: 0 }, customer_id: nullable(id), currency: { const: 'BRL' },
     kind: { enum: ['charge', 'payment_link'] }, status: { enum: statuses }, checkout_url: nullable(text),
     refunded_cents: { type: 'integer' }, created_at: timestamp, updated_at: timestamp }),
   Refund: shape({ id, charge_id: id, amount_cents: amount, currency: { const: 'BRL' },
@@ -33,15 +33,22 @@ const schemas = {
   CustomerDetail: shape({ id, ...customer.properties, created_at: timestamp,
     totals: shape({ count: { type: 'integer' }, paid_cents: text, refunded_cents: text }), charges: paged(ref('Charge')) }),
   Plan: shape({ id, ...plan.properties, created_at: timestamp }),
+  Coupon: shape({ id, code: text, kind: { enum: ['percent', 'fixed'] }, value: amount, periods: nullable({ type: 'integer' }),
+    max_redemptions: nullable({ type: 'integer' }), redeemed: { type: 'integer' }, expires_at: nullable(timestamp),
+    archived_at: nullable(timestamp), created_at: timestamp }),
   Subscription: shape({ id, plan_id: id, customer_id: id, current_charge_id: nullable(id), created_at: timestamp,
+    coupon_code: nullable(text), dunning_at: nullable(timestamp),
     next_bill_at: nullable(timestamp), status: { enum: ['active', 'past_due', 'canceled'] }, cancel_at_period_end: { type: 'boolean' } }),
   Error: shape({ error: text, code: text }, ['error']),
 };
 
 type Route = {
-  method: 'GET' | 'POST'; resource: string; summary: string; output: object; codes?: number[];
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE'; resource: string; summary: string; output: object; codes?: number[];
   input?: object; paging?: boolean; idempotency?: boolean; anonymous?: boolean;
 };
+const coupon = shape({ code: { ...text, pattern: '^[A-Za-z0-9_-]{1,40}$' }, kind: { enum: ['fixed', 'percent'] }, value: amount,
+  periods: nullable({ type: 'integer', minimum: 1, maximum: 1200 }), max_redemptions: nullable({ type: 'integer', minimum: 1, maximum: 1_000_000_000 }),
+  expires_at: nullable(timestamp) }, ['code', 'kind', 'value']);
 export const publicRoutes: Route[] = [
   { method: 'GET', resource: 'openapi.json', summary: 'Consultar a especificação', output: { type: 'object' }, anonymous: true },
   ...(['charges', 'payment-links'] as const).flatMap((resource): Route[] => [
@@ -59,9 +66,14 @@ export const publicRoutes: Route[] = [
   { method: 'POST', resource: 'plans', summary: 'Criar plano', input: plan, output: ref('Plan'), codes: [201] },
   { method: 'GET', resource: 'subscriptions', summary: 'Listar assinaturas', output: paged(ref('Subscription')), paging: true },
   { method: 'GET', resource: 'subscriptions/{id}', summary: 'Consultar assinatura', output: ref('Subscription') },
-  { method: 'POST', resource: 'subscriptions', summary: 'Criar assinatura', input: shape({ plan_id: id, customer_id: id }, ['plan_id', 'customer_id']),
+  { method: 'POST', resource: 'subscriptions', summary: 'Criar assinatura', input: shape({ plan_id: id, customer_id: id, coupon_code: nullable(text) }, ['plan_id', 'customer_id']),
     output: ref('Subscription'), codes: [201] },
   { method: 'POST', resource: 'subscriptions/{id}/cancel', summary: 'Cancelar ao fim do período', output: ref('Subscription') },
+  { method: 'GET', resource: 'coupons', summary: 'Listar cupons ativos', output: paged(ref('Coupon')), paging: true },
+  { method: 'GET', resource: 'coupons/{id}', summary: 'Consultar cupom', output: ref('Coupon') },
+  { method: 'POST', resource: 'coupons', summary: 'Cadastrar cupom', input: coupon, output: ref('Coupon'), codes: [201] },
+  { method: 'PUT', resource: 'coupons/{id}', summary: 'Editar cupom', input: coupon, output: ref('Coupon') },
+  { method: 'DELETE', resource: 'coupons/{id}', summary: 'Arquivar cupom', output: {}, codes: [204] },
 ];
 
 export function matchPublicRoute(method: string | undefined, resource: string) {
@@ -99,7 +111,8 @@ export function openApi() {
       ...(route.anonymous ? { security: [] } : { 'x-required-scope': scopeFor(route) }),
       ...(route.input ? { requestBody: { required: true, content: jsonContent(route.input) } } : {}),
       responses: {
-        ...Object.fromEntries((route.codes ?? [200]).map((code) => [code, { description: 'Resposta da operação', content: jsonContent(route.output) }])),
+        ...Object.fromEntries((route.codes ?? [200]).map((code) => [code, { description: 'Resposta da operação',
+          ...(code === 204 ? {} : { content: jsonContent(route.output) }) }])),
         ...(route.anonymous ? {} : { 403: { description: 'Escopo insuficiente (insufficient_scope)', content: jsonContent(ref('Error')) } }),
         default: { description: 'Erro da API', content: jsonContent(ref('Error')) },
       },

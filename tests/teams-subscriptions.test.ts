@@ -7,7 +7,7 @@ import { migrate, openDatabase } from '../backend/db.ts';
 import { matchPublicRoute, publicRoutes } from '../backend/openapi.ts';
 import { sandbox } from '../backend/providers.ts';
 import { createSaasServer } from '../backend/saas.ts';
-import { billSubscriptionOne } from '../backend/subscriptions.ts';
+import { billSubscriptionOne, retrySubscriptionOne } from '../backend/subscriptions.ts';
 import { changeMember } from '../backend/teams.ts';
 
 const connection = process.env.TEST_DATABASE_URL;
@@ -235,6 +235,12 @@ test('teams enforce roles, one-use invites, tenant switching and append-only aud
     });
     assert.equal((await checkout(initialPeriod.current_charge_id, 'declined')).status, 200);
     assert.equal((await getSub()).status, 'past_due');
+    await db.query('UPDATE subscriptions SET dunning_at = now() WHERE id = $1', [subscription.id]);
+    assert.equal(await retrySubscriptionOne(db, origin, options.encryptionKey), true);
+    const retry = await getSub();
+    assert.notEqual(retry.current_charge_id, initialPeriod.current_charge_id);
+    assert.equal((await checkout(retry.current_charge_id, 'approved')).status, 200);
+    assert.equal((await getSub()).status, 'active');
     const makeDue = () => db.query(`UPDATE subscriptions SET next_bill_at = now(), billing_anchor = now() - interval '1 month' WHERE id = $1`, [subscription.id]);
     await makeDue();
     assert.equal(await runBill(), true);
@@ -252,7 +258,7 @@ test('teams enforce roles, one-use invites, tenant switching and append-only aud
       WHERE endpoint_id = $1 AND payload::jsonb #>> '{data,id}' = $2`, [endpoint.id, subscription.id]);
     assert.deepEqual(events.map(({ type }) => type).sort(), [
       'subscription.active', 'subscription.billed', 'subscription.billed', 'subscription.cancel_scheduled',
-      'subscription.canceled', 'subscription.created', 'subscription.past_due',
+      'subscription.canceled', 'subscription.created', 'subscription.past_due', 'subscription.retry',
     ]);
 
     const ending = await item('subscriptions', admin, { plan_id: plan.id, customer_id: customer.id });

@@ -8,7 +8,7 @@ import { createMetrics } from './metrics.ts';
 import { MercadoPago, sandbox } from './providers.ts';
 import { reconcileRefundOne } from './refunds.ts';
 import { createSaasServer } from './saas.ts';
-import { billSubscriptionOne } from './subscriptions.ts';
+import { billSubscriptionOne, retrySubscriptionOne } from './subscriptions.ts';
 import { deliverOne } from './webhooks.ts';
 
 const host = process.env.HOST ?? '127.0.0.1';
@@ -58,7 +58,7 @@ let working: Promise<unknown> | undefined;
 const worker = setInterval(() => {
   if (working) return;
   working = Promise.allSettled([deliverOne(db, encryptionKey), reconcileOne(db, providers, encryptionKey), reconcileRefundOne(db, providers),
-    billSubscriptionOne(db, baseUrl), sendMailOne(db, encryptionKey, mail)])
+    billSubscriptionOne(db, baseUrl), sendMailOne(db, encryptionKey, mail), retrySubscriptionOne(db, baseUrl, encryptionKey)])
     .then((results) => {
       if (results.some(({ status }) => status === 'rejected')) log({ event: 'worker_error' });
       else metrics.tick();
