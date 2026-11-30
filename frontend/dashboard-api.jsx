@@ -18,10 +18,14 @@ async function collect(path, signal) {
 
 export async function loadScreen(screen, signal) {
   if (screen === 'overview') {
-    const [metrics, charges, links] = await Promise.all([api('metrics', { signal }), collect('charges', signal), collect('payment-links', signal)]);
-    return { metrics, items: [...charges.items, ...links.items], truncated: charges.truncated || links.truncated };
+    const [metrics, charges, links, customers] = await Promise.all([api('metrics', { signal }), collect('charges', signal), collect('payment-links', signal), collect('customers', signal)]);
+    return { metrics, items: [...charges.items, ...links.items], truncated: charges.truncated || links.truncated, customers: customers.items };
   }
   if (screen === 'api-keys' || screen === 'webhook-endpoints') return { items: await api(screen, { signal }) };
-  if (screen === 'settings') return {};
+  if (screen === 'charges' || screen === 'payment-links') {
+    const [rows, customers] = await Promise.all([collect(screen, signal), collect('customers', signal)]);
+    return { ...rows, customers: customers.items };
+  }
+  if (screen === 'settings' || screen === 'quickstart') return {};
   return collect(screen, signal);
 }
