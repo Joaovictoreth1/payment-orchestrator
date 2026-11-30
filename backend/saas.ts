@@ -21,7 +21,7 @@ class ApiError extends Error {
 }
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
-const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const emailPattern = /^[^\s@]+@(?:[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}-]*[\p{L}\p{N}\p{M}])?\.)+[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}-]*[\p{L}\p{N}\p{M}])?$/u;
 const media = {
   json: 'application/json; charset=utf-8',
   html: 'text/html; charset=utf-8',
@@ -174,7 +174,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       try {
         const creating = path.endsWith('/signup');
         const input = await json(req, ['email', 'password']);
-        const address = email(input.email);
+        const address = creating ? email(input.email) : string(input.email, 'email', 254).trim().toLowerCase();
         const password = string(input.password, 'password', 128, creating ? 12 : 1);
         const merchant = creating ? await signup(db, address, password) : await login(db, address, password);
         if (!merchant) throw new ApiError(creating ? 409 : 401, creating ? 'Email already registered' : 'Invalid credentials');

@@ -88,6 +88,10 @@ test('BRL and field validation use exact cents and reject out-of-range or ambigu
   assert.ok(validatePayment('25,90', 'PIX', 'mercado_pago', 'bad').errors.payer_email);
   assert.deepEqual(validatePayment('25,90', 'CARD', 'mercado_pago', ''), { cents: 2590, errors: { amount: '', payer_email: '' } });
   assert.ok(validateAccess('bad', 'short', true).email);
+  assert.ok(validateAccess('lojista@exemplo..com', 'example-password', true).email);
+  assert.ok(validatePayment('25,90', 'PIX', 'mercado_pago', 'lojista@exemplo..com').errors.payer_email);
+  assert.equal(validateAccess('lojista@sub.exemplo.com', 'example-password', true).email, '');
+  assert.equal(validateAccess('lojista@exemplo..com', 'example-password', false).email, '');
   assert.ok(validateAccess('me@example.com', 'short', true).password);
   assert.deepEqual(validateAccess('me@example.com', 'short', false), { email: '', password: '' });
 });
