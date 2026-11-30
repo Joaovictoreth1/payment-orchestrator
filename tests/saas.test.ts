@@ -12,8 +12,20 @@ import { deliverOne, signDelivery } from '../backend/webhooks.ts';
 
 const connection = process.env.TEST_DATABASE_URL;
 test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhooks', { skip: !connection }, async (t) => {
-  const db = openDatabase(connection!);
-  t.after(() => db.end());
+  const schema = `saas_test_${randomUUID().replaceAll('-', '')}`;
+  const admin = openDatabase(connection!);
+  const url = new URL(connection!);
+  url.searchParams.set('options', [url.searchParams.get('options'), `-c search_path=${schema}`].filter(Boolean).join(' '));
+  const db = openDatabase(url.href);
+  t.after(async () => {
+    try {
+      await db.end();
+      await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    } finally {
+      await admin.end();
+    }
+  });
+  await admin.query(`CREATE SCHEMA ${schema}`);
   await migrate(db);
   await migrate(db);
   const encryptionKey = randomBytes(32);
@@ -157,8 +169,12 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
     assert.notEqual(next.items[0].id, page.items[0].id);
     assert.equal(next.next_offset, null);
 
-    await db.query('UPDATE webhook_deliveries SET next_attempt_at = now() + interval \'1 hour\'');
-    const { rows: [job] } = await db.query('SELECT id FROM webhook_deliveries WHERE endpoint_id = $1 LIMIT 1', [endpoint.id]);
+    await db.query("UPDATE webhook_deliveries SET next_attempt_at = now() + interval '1 hour' WHERE endpoint_id = $1", [endpoint.id]);
+    const { rows: jobs } = await db.query<{ id: string }>(`
+      SELECT id FROM webhook_deliveries WHERE endpoint_id = $1 AND charge_id = $2 AND payload::jsonb ->> 'type' = 'charge.created'`,
+    [endpoint.id, first.id]);
+    assert.equal(jobs.length, 1);
+    const [job] = jobs;
     await db.query('UPDATE webhook_deliveries SET next_attempt_at = now() WHERE id = $1', [job.id]);
     assert.equal(await deliverOne(db, encryptionKey, async (url, payload, signature) => {
       assert.equal(url, endpoint.url);
