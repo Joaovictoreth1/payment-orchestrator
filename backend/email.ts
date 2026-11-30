@@ -6,6 +6,17 @@ import { decrypt, encrypt } from './secrets.ts';
 type Message = { to: string; subject: string; text: string };
 export type MailSender = (message: Message) => Promise<unknown>;
 
+const atom = /^[\p{L}\p{N}\p{M}!#$%&'*+/=?^_`{|}~-]+$/u;
+const domainLabel = /^[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}-]*[\p{L}\p{N}\p{M}])?$/u;
+
+export function isMailbox(value: string) {
+  if (value.length > 254) return false;
+  const [local, domain, extra] = value.split('@');
+  const labels = domain?.split('.') ?? [];
+  return extra === undefined && labels.length > 1 && labels.every((label) => domainLabel.test(label))
+    && local.split('.').every((part) => atom.test(part));
+}
+
 export function smtp(url: string | undefined, from: string | undefined): MailSender | undefined {
   if (!url && !from) return;
   if (!url || !from || !/^smtps?:\/\//.test(url)) throw new Error('Configure SMTP_URL and SMTP_FROM together.');
@@ -19,7 +30,10 @@ export function smtp(url: string | undefined, from: string | undefined): MailSen
     auth: config.username ? { user: decodeURIComponent(config.username), pass: decodeURIComponent(config.password) } : undefined,
     connectionTimeout: 5_000, greetingTimeout: 5_000, socketTimeout: 10_000,
   });
-  return (message) => transport.sendMail({ from, ...message });
+  return async (message) => {
+    if (!isMailbox(message.to)) throw new Error('Invalid email recipient');
+    return transport.sendMail({ from, ...message, to: { name: '', address: message.to } });
+  };
 }
 
 export async function queueMail(client: PoolClient, key: Buffer, merchant: string, id: string, message: Message, expires?: Date) {

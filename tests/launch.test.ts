@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { digest, signup } from '../backend/auth.ts';
 import { migrate, openDatabase } from '../backend/db.ts';
-import { sendMailOne } from '../backend/email.ts';
+import { sendMailOne, smtp } from '../backend/email.ts';
 import { sandbox } from '../backend/providers.ts';
 import { createSaasServer } from '../backend/saas.ts';
 import { createInvite } from '../backend/teams.ts';
@@ -18,6 +18,11 @@ test('TOTP matches the RFC 6238 SHA-1 vectors', () => {
     [1234567890, '89005924'], [2000000000, '69279037'], [20000000000, '65353130']] as const) {
     assert.equal(totp(secret, Math.floor(seconds / 30), 8), expected);
   }
+});
+
+test('SMTP rejects a previously queued recipient that is not a single mailbox', async () => {
+  const send = smtp('smtp://127.0.0.1:1', 'sender@example.test')!;
+  await assert.rejects(send({ to: 'billing,team@example.test', subject: 'Fixture', text: 'Fixture' }), /^Error: Invalid email recipient$/);
 });
 
 const connection = process.env.TEST_DATABASE_URL;
@@ -90,6 +95,16 @@ test('launch routes, account step-up, delivery and health telemetry', { skip: !c
   assert.equal((await login(backups[0])).status, 401);
 
   const merchant = { ...session, 'x-merchant-id': user };
+  const malformedRecipient = 'billing,team@example.test';
+  for (const [resource, body] of [
+    ['invites', { email: malformedRecipient, role: 'viewer' }],
+    ['customers', { email: malformedRecipient, name: 'Sandbox' }],
+    ['charges', { payer_email: malformedRecipient, provider: 'mercado_pago', amount_cents: 1500, method: 'PIX' }],
+  ] as const) {
+    const response = await request('/dashboard/v1/' + resource, 'POST', body, { ...merchant, 'idempotency-key': 'invalid-recipient' });
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).error, 'Invalid email');
+  }
   const endpoint = await request('/dashboard/v1/webhook-endpoints', 'POST', { url: 'https://hooks.example.test/' }, merchant);
   assert.equal(endpoint.status, 201);
   const invite = await request('/dashboard/v1/invites', 'POST', { email: 'invite@example.test', role: 'viewer' }, merchant);
