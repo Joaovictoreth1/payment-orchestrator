@@ -3,7 +3,7 @@ import { dateTime, Pager } from './dashboard-payments.jsx';
 
 const deliveryStatus = (row) => row.delivered_at ? 'Entregue' : row.disabled_at ? 'Desativada' : row.attempts >= 6 ? 'Esgotada' : 'Aguardando';
 
-export function Deliveries({ data, open }) {
+export function Deliveries({ data, open, resend, busy }) {
   const [filter, setFilter] = useState('');
   const [index, setIndex] = useState(0);
   const rows = data.items.filter((row) => !filter || filter === deliveryStatus(row));
@@ -14,8 +14,9 @@ export function Deliveries({ data, open }) {
         <option value="">Todos</option>{['Entregue', 'Aguardando', 'Esgotada', 'Desativada'].map((value) => <option key={value}>{value}</option>)}</select></label></div>
     {data.truncated && <p className="muted">Mostrando as mil entregas mais recentes.</p>}
     {rows.length ? <ul className="integration-list">{rows.slice(page * 10, page * 10 + 10).map((row) => <li key={row.id}>
-      <div><strong>{row.event.type}</strong><small>{dateTime(row.created_at)} · {row.attempts} tentativa(s)</small></div>
-      <span className="pill">{deliveryStatus(row)}</span><button className="secondary" onClick={() => open(row)}>Ver payload</button>
+      <div><strong>{row.event.type}</strong><small>{dateTime(row.created_at)} · {row.attempts} tentativa(s){row.replay_of ? ' · Reenvio manual' : ''}</small></div>
+      <span className="pill">{deliveryStatus(row)}</span><div className="actions"><button className="secondary" onClick={() => open(row)}>Ver payload</button>
+        {!row.disabled_at && <button className="secondary" disabled={busy} onClick={() => resend(row)}>Reenviar</button>}</div>
     </li>)}</ul> : <p className="empty">{data.items.length ? 'Nenhuma entrega com este status.' : 'As entregas serão exibidas quando ocorrer um evento.'}</p>}
     {createElement(Pager, { page, total: rows.length, onPage: setIndex })}
   </section>;

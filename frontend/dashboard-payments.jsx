@@ -83,11 +83,12 @@ export function Payments({ data, screen, open, copy, onCreate, filters, index, o
   </section>;
 }
 
-export function PaymentForm({ onSubmit, disabled }) {
+export function PaymentForm({ onSubmit, disabled, customers = [] }) {
   const [method, setMethod] = useState('PIX');
   const [provider, setProvider] = useState('sandbox');
   const [amount, setAmount] = useState('');
   const [payerEmail, setPayerEmail] = useState('');
+  const [customer, setCustomer] = useState('');
   const [attempted, setAttempted] = useState(false);
   const { cents, errors } = validatePayment(amount, method, provider, payerEmail);
   const shown = attempted ? errors : {};
@@ -96,6 +97,7 @@ export function PaymentForm({ onSubmit, disabled }) {
     setAttempted(true);
     if (Object.values(errors).some(Boolean)) { focusInvalid(event.currentTarget, errors); return; }
     onSubmit({ amount_cents: cents, method, provider,
+      ...(customer ? { customer_id: customer } : {}),
       ...(method === 'PIX' && provider === 'mercado_pago' ? { payer_email: payerEmail.trim() } : {}) });
   }
   return <form className="stack" onSubmit={submit} noValidate>
@@ -106,6 +108,9 @@ export function PaymentForm({ onSubmit, disabled }) {
     <p id="amount-hint" className="muted">Digite o valor em reais, por exemplo 25,90.</p>
     <label>Método<select value={method} onChange={(event) => setMethod(event.target.value)}><option value="PIX">Pix</option><option value="CARD">Cartão</option></select></label>
     <label>Provedor<select value={provider} onChange={(event) => setProvider(event.target.value)}><option value="sandbox">Sandbox local</option><option value="mercado_pago">Mercado Pago (teste)</option></select></label>
+    {customers.length > 0 && <label>Cliente (opcional)<select value={customer} onChange={(event) => setCustomer(event.target.value)}>
+      <option value="">Sem cliente</option>{customers.map((row) => <option key={row.id} value={row.id}>{row.name} · {row.email}</option>)}
+    </select></label>}
     {method === 'PIX' && provider === 'mercado_pago' && <label>E-mail de teste do pagador<input name="payer_email" type="email" maxLength={254}
       value={payerEmail} onChange={(event) => setPayerEmail(event.target.value)} required {...fieldErrorProps('payer_email', shown)} />
       {createElement(FieldError, { name: 'payer_email', message: shown.payer_email })}</label>}
@@ -114,7 +119,13 @@ export function PaymentForm({ onSubmit, disabled }) {
   </form>;
 }
 
-export function PaymentDetails({ row, copy }) {
+const eventLabels = {
+  created: 'Operação criada', provider_submitted: 'Enviada ao provedor', approved: 'Pagamento aprovado',
+  declined: 'Pagamento recusado', paid: 'Pix pago', refunded: 'Reembolso aprovado',
+  webhook_delivered: 'Webhook entregue', webhook_failed: 'Falha na entrega do webhook',
+};
+
+export function PaymentDetails({ row, copy, onRefund }) {
   return <>
     <div className="detail-total"><strong>{currency(row.amount_cents)}</strong>{createElement(Badge, { status: row.status })}</div>
     <dl className="detail-list">
@@ -122,11 +133,40 @@ export function PaymentDetails({ row, copy }) {
       <div><dt>Método</dt><dd>{methods[row.method]}</dd></div>
       <div><dt>Provedor</dt><dd>{row.provider}</dd></div>
       <div><dt>Chave de idempotência</dt><dd><code>{row.idempotency_key ?? 'Indisponível'}</code></dd></div>
+      {row.customer_id && <div><dt>Cliente</dt><dd><code>{row.customer_id}</code></dd></div>}
+      {row.refunded_cents > 0 && <div><dt>Total reembolsado</dt><dd>{currency(row.refunded_cents)}</dd></div>}
+      {row.pending_refund_cents > 0 && <div><dt>Reembolso pendente</dt><dd>{currency(row.pending_refund_cents)}</dd></div>}
     </dl>
     <h3>Linha do tempo</h3>
-    <ol className="timeline"><li>Operação criada <time dateTime={row.created_at}>{dateTime(row.created_at)}</time></li>
-      {row.updated_at !== row.created_at && <li>Última atualização · {statuses[row.status]} <time dateTime={row.updated_at}>{dateTime(row.updated_at)}</time></li>}</ol>
+    <ol className="timeline">{(row.events ?? [{ id: 'created', type: 'created', created_at: row.created_at }]).map((event) => <li key={event.id}>
+      {eventLabels[event.type] ?? statuses[event.type] ?? event.type}
+      {event.type === 'refunded' && event.data?.amount_cents != null && ` · ${currency(event.data.amount_cents)}`}
+      {event.data?.attempt != null && ` · Tentativa ${event.data.attempt}${event.data.http_status ? ` (HTTP ${event.data.http_status})` : ''}`}
+      <time dateTime={event.created_at}>{dateTime(event.created_at)}</time></li>)}</ol>
+    {row.kind === 'charge' && ['approved', 'partially_refunded'].includes(row.status)
+      && row.refunded_cents + (row.pending_refund_cents ?? 0) < row.amount_cents && <div className="actions">
+      <button className="secondary" onClick={() => onRefund(row)}>Reembolsar</button></div>}
     {row.checkout_url && <div className="actions"><a className="primary" href={row.checkout_url} target="_blank" rel="noreferrer">Abrir checkout ↗</a>
       <button className="secondary" onClick={() => copy(row.checkout_url)}>Copiar checkout</button></div>}
   </>;
+}
+
+export function RefundForm({ row, onSubmit, disabled }) {
+  const available = row.amount_cents - row.refunded_cents - (row.pending_refund_cents ?? 0);
+  const [amount, setAmount] = useState('');
+  const [invalid, setInvalid] = useState(false);
+  return <form className="stack" onSubmit={(event) => {
+    event.preventDefault();
+    const cents = amount.trim() ? parseBrl(amount) : undefined;
+    if (cents === null || (cents !== undefined && (cents < 1 || cents > available))) { setInvalid(true); return; }
+    onSubmit(row, cents);
+  }}>
+    <p>Saldo ainda não reembolsado: <strong>{currency(available)}</strong>.</p>
+    <label>Valor do reembolso em reais<input name="refund-amount" inputMode="decimal" placeholder={currency(available)}
+      maxLength={24} value={amount} onChange={(event) => { setAmount(event.target.value); setInvalid(false); }}
+      aria-invalid={invalid || undefined} aria-describedby="refund-help" /></label>
+    <p id="refund-help" className={invalid ? 'notice error' : 'muted'} role={invalid ? 'alert' : undefined}>
+      {invalid ? 'Informe um valor positivo até o saldo ainda não reembolsado.' : 'Deixe em branco para reembolsar todo o saldo disponível.'}</p>
+    <button className="primary" disabled={disabled}>{disabled ? 'Enviando…' : 'Confirmar reembolso'}</button>
+  </form>;
 }
