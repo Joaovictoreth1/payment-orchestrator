@@ -26,9 +26,10 @@ export function CouponForm({ row, busy, save, archive }) {
   return <form className="stack" onSubmit={(event) => {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
+    const selectedExpiry = fields.get('expires_at');
+    const expiresAt = selectedExpiry === local ? row?.expires_at ?? null : selectedExpiry ? new Date(selectedExpiry).toISOString() : null;
     save({ code: fields.get('code'), kind, value: Number(fields.get('value')), periods: Number(fields.get('periods')) || null,
-      max_redemptions: Number(fields.get('max_redemptions')) || null,
-      expires_at: fields.get('expires_at') ? new Date(fields.get('expires_at')).toISOString() : null });
+      max_redemptions: Number(fields.get('max_redemptions')) || null, expires_at: expiresAt });
   }}>
     <label>Código<input name="code" defaultValue={row?.code} maxLength={40} pattern="[A-Za-z0-9_\-]+" required /></label>
     <label>Tipo<select value={kind} onChange={(event) => setKind(event.target.value)}><option value="percent">Percentual</option><option value="fixed">Valor fixo</option></select></label>

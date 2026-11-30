@@ -72,7 +72,16 @@ test('merchant coupons, dunning and portal preserve tenant and customer boundari
   const coupon = await create('coupons', code);
   assert.equal((await request('coupons/' + coupon.id, 'GET', undefined, stranger)).status, 404);
   const expired = await create('coupons', { ...code, code: 'EXPIRED' });
-  await db.query("UPDATE coupons SET expires_at = now() - interval '1 second' WHERE id = $1", [expired.id]);
+  const pastExpiry = '2020-01-02T03:04:05.678Z';
+  await db.query('UPDATE coupons SET expires_at = $2 WHERE id = $1', [expired.id, pastExpiry]);
+  const expiredInput = { ...code, code: 'EXPIRED', value: 50, expires_at: pastExpiry };
+  const editExpired = await request('coupons/' + expired.id, 'PUT', expiredInput);
+  assert.equal(editExpired.status, 200);
+  const edited = await editExpired.json();
+  assert.equal(edited.value, 50);
+  assert.equal(edited.expires_at, pastExpiry);
+  assert.equal((await request('coupons', 'POST', { ...expiredInput, code: 'CREATED-EXPIRED' })).status, 400);
+  assert.equal((await request('coupons/' + expired.id, 'PUT', { ...expiredInput, expires_at: 'not a date' })).status, 400);
   const input = { plan_id: plan.id, customer_id: buyer.id, coupon_code: 'FIRST' };
   assert.equal((await request('subscriptions', 'POST', { ...input, coupon_code: 'EXPIRED' })).status, 409);
   const redeem = await Promise.all([request('subscriptions', 'POST', input), request('subscriptions', 'POST', input)]);
