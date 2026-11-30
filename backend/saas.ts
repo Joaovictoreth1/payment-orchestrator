@@ -437,6 +437,9 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       if (method === 'POST' && !id) {
         const input = await json(req, ['name']);
         return send(res, 201, await transaction(db, async (client) => {
+          const allowed = await client.query(`SELECT 1 FROM merchant_members
+            WHERE merchant_id = $1 AND user_id = $2 AND role IN ('owner', 'admin') FOR SHARE`, [merchant, actor.id]);
+          if (!allowed.rowCount) throw new ApiError(403, 'Admin or owner role required');
           const key = await createApiKey(client, merchant, string(input.name, 'name', 80));
           await audit(client, merchant, actor, 'key.created', key.id);
           return key;

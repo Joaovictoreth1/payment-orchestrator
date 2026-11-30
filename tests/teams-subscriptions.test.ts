@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { test } from 'node:test';
-import { digest } from '../backend/auth.ts';
+import { digest, session, signup } from '../backend/auth.ts';
 import { migrate, openDatabase } from '../backend/db.ts';
 import { matchPublicRoute, publicRoutes } from '../backend/openapi.ts';
 import { sandbox } from '../backend/providers.ts';
 import { createSaasServer } from '../backend/saas.ts';
 import { billSubscriptionOne } from '../backend/subscriptions.ts';
+import { changeMember } from '../backend/teams.ts';
 
 const connection = process.env.TEST_DATABASE_URL;
 const origin = 'http://127.0.0.1';
@@ -40,6 +41,35 @@ test('the served OpenAPI 3.1 document covers every registered public method and 
     for (const route of publicRoutes) assert.equal(matchPublicRoute(route.method, route.resource.replace('{id}', randomUUID())), route);
     assert.equal((await fetch(app.url + '/api/v1/members')).status, 404);
     assert.equal((await fetch(app.url + '/api/v1/subscriptions')).status, 401);
+  } finally {
+    await app.close();
+    await db.end();
+  }
+});
+
+test('API-key issuance requires membership at the time of the write', { skip: !connection, timeout: 10_000 }, async (t) => {
+  const db = openDatabase(connection!);
+  await migrate(db);
+  const app = await serve(db);
+  try {
+    const owner = (await signup(db, `${randomUUID()}@example.com`, password))!;
+    const admin = (await signup(db, `${randomUUID()}@example.com`, password))!;
+    await db.query("INSERT INTO merchant_members VALUES ($1, $2, 'admin')", [owner, admin]);
+    const credential = await session(db, admin, owner);
+    const query = db.query.bind(db);
+    t.mock.method(db, 'query', (async (sql: string, values?: unknown[]) => {
+      const result = await query(sql, values);
+      if (sql.includes('LEFT JOIN merchant_members') && values?.[0] === digest(credential)) {
+        await changeMember(db, owner, { kind: 'user', id: owner, ip: null }, admin, null);
+      }
+      return result;
+    }) as typeof db.query);
+    const response = await fetch(app.url + '/dashboard/v1/api-keys', {
+      method: 'POST', headers: { Cookie: `payment_session=${credential}`, 'Content-Type': 'application/json', 'X-Merchant-Id': owner },
+      body: JSON.stringify({ name: 'Integration' }),
+    });
+    assert.equal(response.status, 403);
+    assert.equal((await db.query('SELECT 1 FROM api_keys WHERE merchant_id = $1', [owner])).rowCount, 0);
   } finally {
     await app.close();
     await db.end();
