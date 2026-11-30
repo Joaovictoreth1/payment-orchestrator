@@ -34,9 +34,15 @@ export async function createInvite(db: Pool, merchant: string, actor: Actor, ema
 
 export async function acceptInvite(db: Pool, secret: string, password: string | undefined, currentUser: string | undefined, ip: string | null) {
   return transaction(db, async (client) => {
+    const hash = digest(secret);
+    const { rows: [candidate] } = await client.query<{ merchant_id: string }>(`
+      SELECT merchant_id FROM merchant_invites
+      WHERE token_hash = $1 AND expires_at > clock_timestamp() AND accepted_at IS NULL`, [hash]);
+    if (!candidate) return { error: 'invalid' as const };
+    await lockMerchant(client, candidate.merchant_id);
     const { rows: [invite] } = await client.query<{ id: string; merchant_id: string; email: string; role: Role }>(`
       SELECT id, merchant_id, email, role FROM merchant_invites
-      WHERE token_hash = $1 AND expires_at > clock_timestamp() AND accepted_at IS NULL FOR UPDATE`, [digest(secret)]);
+      WHERE token_hash = $1 AND expires_at > clock_timestamp() AND accepted_at IS NULL`, [hash]);
     if (!invite) return { error: 'invalid' as const };
     let user: string | undefined;
     if (currentUser && !password) {
@@ -46,7 +52,6 @@ export async function acceptInvite(db: Pool, secret: string, password: string | 
       user = exists || password.length < 12 ? await login(client, invite.email, password) : await insertUser(client, invite.email, password);
     }
     if (!user) return { error: 'credentials' as const };
-    await lockMerchant(client, invite.merchant_id);
     await client.query('INSERT INTO merchant_members VALUES ($1, $2, $3) ON CONFLICT DO NOTHING',
       [invite.merchant_id, user, invite.role]);
     await client.query('UPDATE merchant_invites SET accepted_at = now() WHERE id = $1', [invite.id]);
@@ -71,7 +76,11 @@ export async function changeMember(db: Pool, merchant: string, actor: Actor, mem
       if (owners.count <= 1) return 'last-owner';
     }
     if (role) await client.query('UPDATE merchant_members SET role = $3 WHERE merchant_id = $1 AND user_id = $2', [merchant, member, role]);
-    else await client.query('DELETE FROM merchant_members WHERE merchant_id = $1 AND user_id = $2', [merchant, member]);
+    else {
+      await client.query('DELETE FROM merchant_members WHERE merchant_id = $1 AND user_id = $2', [merchant, member]);
+      await client.query(`DELETE FROM merchant_invites WHERE merchant_id = $1
+        AND email = (SELECT email FROM users WHERE id = $2) AND accepted_at IS NULL`, [merchant, member]);
+    }
     await audit(client, merchant, actor, role ? `member.role.${role}` : 'member.removed', member);
   });
 }
