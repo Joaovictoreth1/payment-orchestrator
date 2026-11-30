@@ -141,10 +141,14 @@ test('teams enforce roles, one-use invites, tenant switching and append-only aud
     assert.equal((await (await req('me', { cookie: guest })).json()).role, 'owner');
     assert.equal((await req(`members/${a.id}`, { cookie: a.cookie, method: 'DELETE' })).status, 409);
     assert.equal((await req('switch-merchant', { cookie: guest, data: { merchant_id: a.id } })).status, 204);
+    const outstanding = await invite(a.cookie, b.email, 'viewer');
     assert.equal((await req(`members/${b.id}`, { cookie: a.cookie, method: 'DELETE' })).status, 204);
+    assert.equal((await accept(outstanding.token, b.cookie)).status, 404);
     assert.equal((await req('charges', { cookie: guest })).status, 403);
     assert.equal((await req('switch-merchant', { cookie: guest, data: { merchant_id: a.id } })).status, 404);
     assert.equal((await req('switch-merchant', { cookie: guest, data: { merchant_id: b.id } })).status, 204);
+    const renewed = await invite(a.cookie, b.email, 'viewer');
+    assert.equal((await accept(renewed.token, b.cookie)).status, 200);
 
     const expired = await invite(a.cookie, `${randomUUID()}@example.com`, 'viewer');
     await db.query("UPDATE merchant_invites SET expires_at = now() - interval '1 minute' WHERE id = $1", [expired.id]);
