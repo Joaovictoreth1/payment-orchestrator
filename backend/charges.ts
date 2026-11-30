@@ -3,6 +3,7 @@ import type { Pool, PoolClient } from 'pg';
 import { digest } from './auth.ts';
 import { recordEvent } from './charge-events.ts';
 import { transaction } from './db.ts';
+import { queueMail } from './email.ts';
 import type { Payment, Provider, ProviderResult, Status } from './providers.ts';
 import { sandboxCheckoutUrl } from './providers.ts';
 import { queueEvent } from './webhooks.ts';
@@ -21,7 +22,7 @@ export function publicCharge(row: Charge) {
   return { id, amount_cents, currency: 'BRL', method, kind, provider, status, checkout_url, created_at, updated_at, customer_id, refunded_cents };
 }
 
-export async function applyResult(db: Pool, charge: Charge, result: ProviderResult) {
+export async function applyResult(db: Pool, charge: Charge, result: ProviderResult, encryptionKey: Buffer) {
   return await transaction(db, async (client) => {
     const locked = await client.query<Charge>(
       'SELECT * FROM charges WHERE id = $1 AND merchant_id = $2 FOR UPDATE', [charge.id, charge.merchant_id],
@@ -37,6 +38,15 @@ export async function applyResult(db: Pool, charge: Charge, result: ProviderResu
     if (old.status !== result.status) {
       await recordEvent(client, charge.merchant_id, charge.id, result.status === 'approved' && charge.method === 'PIX' ? 'paid' : result.status);
       await queueEvent(client, charge.merchant_id, 'charge.updated', publicCharge(rows[0]));
+      if (result.status === 'approved') {
+        const to = old.payer_email ?? (old.customer_id && (await client.query<{ email: string }>(
+          'SELECT email FROM customers WHERE merchant_id = $1 AND id = $2', [old.merchant_id, old.customer_id])).rows[0]?.email);
+        const amount = (old.amount_cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+        if (to) await queueMail(client, encryptionKey, old.merchant_id, 'receipt:' + old.id, {
+          to, subject: 'Comprovante de teste · Orquestrador',
+          text: `Pagamento sandbox aprovado: ${amount}.\nCobrança: ${old.id}\nEste comprovante não representa dinheiro real.`,
+        });
+      }
       if (result.status === 'declined' || result.status === 'approved') {
         const status = result.status === 'declined' ? 'past_due' : 'active';
         const { rows: [subscription] } = await client.query<{ id: string; status: string }>(`
@@ -62,7 +72,7 @@ export async function createSandboxBillingCharge(client: PoolClient, baseUrl: st
   return charge;
 }
 
-export async function createCharge(db: Pool, providers: Providers, merchant: string, key: string, input: ChargeInput) {
+export async function createCharge(db: Pool, providers: Providers, merchant: string, key: string, input: ChargeInput, encryptionKey: Buffer) {
   const hash = digest(JSON.stringify(input));
   const { charge, created, conflict, customerMissing } = await transaction(db, async (client) => {
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`${merchant}:${key}`]);
@@ -93,10 +103,10 @@ export async function createCharge(db: Pool, providers: Providers, merchant: str
   } catch {
     result = { status: 'unknown' };
   }
-  return { charge: await applyResult(db, charge, result), created };
+  return { charge: await applyResult(db, charge, result, encryptionKey), created };
 }
 
-export async function reconcileOne(db: Pool, providers: Providers) {
+export async function reconcileOne(db: Pool, providers: Providers, encryptionKey: Buffer) {
   const { rows } = await db.query<Charge>(`
     UPDATE charges SET updated_at = now() WHERE id = (
       SELECT id FROM charges WHERE (status = 'processing' AND updated_at < now() - interval '30 seconds')
@@ -113,5 +123,5 @@ export async function reconcileOne(db: Pool, providers: Providers) {
   } catch {
     // A failed status read cannot tell us whether money moved.
   }
-  if (result || charge.status === 'processing') await applyResult(db, charge, result ?? { status: 'unknown' });
+  if (result || charge.status === 'processing') await applyResult(db, charge, result ?? { status: 'unknown' }, encryptionKey);
 }

@@ -4,6 +4,7 @@ import { api, loadScreen } from './dashboard-api.jsx';
 import { ApiReference } from './dashboard-api-reference.jsx';
 import { CustomerDetails, Customers } from './dashboard-customers.jsx';
 import { emptyFilters, readDashboardUrl, validateAccess, writeDashboardUrl } from './dashboard-data.ts';
+import { TwoFactor } from './dashboard-2fa.jsx';
 import { FieldError, fieldErrorProps, focusInvalid, Skeleton, ToastStack } from './dashboard-feedback.jsx';
 import { Deliveries, Integrations, Payload } from './dashboard-integrations.jsx';
 import { Overview } from './dashboard-overview.jsx';
@@ -38,7 +39,8 @@ function icon(name) {
 }
 
 function Access({ onAccess }) {
-  const [signup, setSignup] = useState(false);
+  const [signup, setSignup] = useState(() => new URLSearchParams(location.search).get('signup') === '1');
+  const [stepUp, setStepUp] = useState(false);
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [errors, setErrors] = useState({});
@@ -46,18 +48,28 @@ function Access({ onAccess }) {
     event.preventDefault();
     setMessage('');
     const form = event.currentTarget;
-    const { email, password } = Object.fromEntries(new FormData(form));
+    const { email, password, code } = Object.fromEntries(new FormData(form));
     const invalid = validateAccess(email, password, signup);
     setErrors(invalid);
     if (Object.values(invalid).some(Boolean)) { focusInvalid(form, invalid); return; }
     setBusy(true);
     try {
-      await api(signup ? 'signup' : 'login', { method: 'POST', data: { email: email.trim(), password } });
-      onAccess(await api('me'));
-    } catch (error) { setMessage(error.message); } finally { setBusy(false); }
+      await api(signup ? 'signup' : 'login', { method: 'POST', data: { email: email.trim(), password, ...(code ? { code: code.trim() } : {}) } });
+      const account = await api('me');
+      const url = new URL(location.href);
+      if (url.searchParams.has('signup')) {
+        url.searchParams.delete('signup');
+        history.replaceState(null, '', url);
+      }
+      onAccess(account);
+    } catch (error) {
+      if (error.code === 'totp_required') setStepUp(true);
+      setMessage(error.message);
+    } finally { setBusy(false); }
   }
   return <main className="access">
     <div className="access-intro">
+      <a href="/">← Página inicial</a>
       <p className="eyebrow">ORQUESTRADOR / PAGAMENTOS</p>
       <h1>Seu controle de pagamentos começa aqui.</h1><p>Gerencie cobranças, links e integrações em um ambiente seguro de testes.</p>
       <span className="badge">SANDBOX · SEM DINHEIRO REAL</span>
@@ -70,9 +82,10 @@ function Access({ onAccess }) {
           maxLength={128} required {...fieldErrorProps('password', errors, signup ? 'password-hint' : undefined)} />
           {createElement(FieldError, { name: 'password', message: errors.password })}</label>
         {signup && <p id="password-hint" className="muted">Use pelo menos 12 caracteres.</p>}
+        {stepUp && <label>Código do autenticador ou de recuperação<input name="code" autoComplete="one-time-code" maxLength={24} /></label>}
         <button className="primary" disabled={busy}>{signup ? 'Criar conta' : 'Entrar'}</button>
       </form>
-      <button className="text-button" disabled={busy} onClick={() => { setSignup(!signup); setMessage(''); setErrors({}); }}>{signup ? 'Já tenho uma conta' : 'Criar uma conta'}</button>
+      <button className="text-button" disabled={busy} onClick={() => { setSignup(!signup); setStepUp(false); setMessage(''); setErrors({}); }}>{signup ? 'Já tenho uma conta' : 'Criar uma conta'}</button>
       {message && <p role="alert" className="notice error">{message}</p>}
     </section>
   </main>;
@@ -108,7 +121,7 @@ function Settings({ merchant, theme, setTheme }) {
     <fieldset><legend>Aparência</legend><p className="muted">A preferência é salva neste navegador.</p>
       <div className="actions">{[['light', 'Claro'], ['dark', 'Escuro'], ['system', 'Sistema']].map(([value, label]) => <button
         className="secondary" type="button" key={value} aria-pressed={theme === value} onClick={() => setTheme(value)}>{label}</button>)}</div>
-    </fieldset></section>;
+    </fieldset><TwoFactor initialEnabled={merchant.totp_enabled} /></section>;
 }
 
 const stateFromLocation = () => readDashboardUrl(new URLSearchParams(location.search));
@@ -202,7 +215,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
   async function run(action) {
     setBusy(true); setError('');
     try { await action(); } catch (failure) {
-      if (failure.code === 'merchant_context_changed') location.replace('/');
+      if (failure.code === 'merchant_context_changed') location.replace('/app');
       else setError(failure.message);
     } finally { setBusy(false); }
   }
@@ -429,11 +442,11 @@ function App() {
   }
   async function switchMerchant(id) {
     await api('switch-merchant', { method: 'POST', data: { merchant_id: id } });
-    history.replaceState(null, '', '/');
+    history.replaceState(null, '', '/app');
     setMerchant(await api('me'));
   }
   async function refreshAccount() {
-    history.replaceState(null, '', '/');
+    history.replaceState(null, '', '/app');
     setMerchant(await api('me'));
   }
   if (merchant === undefined) return <p className="initial" role="status">Carregando painel…</p>;

@@ -2,20 +2,25 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { authenticateKey, authenticateSession, createApiKey, digest, login, session, signup, type Role } from './auth.ts';
 import { applyResult, createCharge, publicCharge, type Charge, type Providers } from './charges.ts';
 import { transaction } from './db.ts';
+import { authorizedMetric, createMetrics } from './metrics.ts';
 import { matchPublicRoute, openApi } from './openapi.ts';
 import { validMercadoSignature, type MercadoPago } from './providers.ts';
+import { limiter } from './rate-limit.ts';
 import { publicRefund, refundCharge } from './refunds.ts';
 import { createSubscription, planFields, scheduleCancellation, subscriptionFields } from './subscriptions.ts';
 import { acceptInvite, audit, changeMember, createInvite, type Actor } from './teams.ts';
+import { confirmTotp, startTotp, verifyTotp } from './totp.ts';
 import { endpointUrl, registerEndpoint, resendDelivery } from './webhooks.ts';
 
 type Options = {
   db: Pool; providers: Providers; baseUrl: string; encryptionKey: Buffer;
   dashboardDir?: string; mercado?: MercadoPago; mercadoSecret?: string;
+  log?: (entry: Record<string, unknown>) => void;
+  metrics?: ReturnType<typeof createMetrics>; metricsToken?: string;
 };
 
 class ApiError extends Error {
@@ -35,7 +40,10 @@ const media = {
   html: 'text/html; charset=utf-8',
 };
 const staticFiles = new Map([
-  ['/', ['index.html', media.html]],
+  ['/', ['landing.html', media.html]],
+  ['/app', ['index.html', media.html]],
+  ['/assets/landing.css', ['landing.css', 'text/css; charset=utf-8']],
+  ['/assets/landing.js', ['landing.js', 'text/javascript; charset=utf-8']],
   ['/assets/dashboard.js', ['dashboard.js', 'text/javascript; charset=utf-8']],
   ['/assets/dashboard.css', ['dashboard.css', 'text/css; charset=utf-8']],
 ]);
@@ -124,16 +132,37 @@ function checkout(res: ServerResponse, charge: Charge) {
   send(res, 200, `<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Checkout de teste</title><link rel="stylesheet" href="/assets/dashboard.css"><main class="saas-shell"><section class="panel"><h1>Checkout de teste</h1><p>Nenhum dinheiro será movimentado.</p><p>${amount} · ${charge.method === 'PIX' ? 'Pix' : 'Cartão'}</p><p role="status">${message}</p>${buttons}</section></main></html>`, media.html);
 }
 
-export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashboardDir, mercado, mercadoSecret }: Options) {
+export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashboardDir, mercado, mercadoSecret, log,
+  metrics = createMetrics(), metricsToken }: Options) {
   const secure = new URL(baseUrl).protocol === 'https:' ? '; Secure' : '';
   const cookie = (value: string, maxAge: number) => `payment_session=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure}`;
-  const authAttempts = new Map<string, { count: number; reset: number }>();
+  const authLimit = limiter(15);
+  const publicLimit = limiter(240);
+  const apiLimit = limiter(120);
   let activeAuth = 0;
 
   async function handle(req: IncomingMessage, res: ServerResponse) {
     if (!req.url?.startsWith('/')) throw new ApiError(404, 'Not found');
     const { pathname: path, searchParams } = new URL(req.url, baseUrl);
     const method = req.method;
+    const ip = req.socket.remoteAddress ?? 'unknown';
+    const authEntry = ['/dashboard/v1/signup', '/dashboard/v1/login', '/dashboard/v1/accept-invite'].includes(path);
+    const factorWrite = /^\/dashboard\/v1\/2fa\/(start|confirm|disable)$/.test(path);
+    const authWrite = method === 'POST' && (authEntry || factorWrite);
+    const limited = () => new ApiError(429, 'Too many requests');
+    if (authWrite ? !authLimit(ip, res)
+      : path !== '/health' && !path.startsWith('/api/v1/') && !path.startsWith('/dashboard/v1/') && !publicLimit(ip, res)) {
+      throw limited();
+    }
+    if (method === 'GET' && path === '/metrics') {
+      if (!metricsToken) throw new ApiError(404, 'Not found');
+      if (!authorizedMetric(metricsToken, req.headers.authorization)) throw new ApiError(401, 'Authentication required');
+      return send(res, 200, await metrics.format(db), 'text/plain; version=0.0.4; charset=utf-8');
+    }
+    if (method === 'GET' && path === '/' && searchParams.has('screen')) {
+      res.setHeader('Location', `/app?${searchParams}`);
+      return send(res, 302, null);
+    }
     if (method === 'GET' && path === '/health') {
       await db.query('SELECT 1');
       return send(res, 200, { status: 'ok' });
@@ -153,7 +182,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         const { rows } = await db.query<Charge>(
           "SELECT * FROM charges WHERE id = $1 AND provider = 'mercado_pago'", [payment.external_reference],
         );
-        if (rows[0]) await applyResult(db, rows[0], mercado.webhookResult(rows[0], payment));
+        if (rows[0]) await applyResult(db, rows[0], mercado.webhookResult(rows[0], payment), encryptionKey);
       }
       return send(res, 204, null);
     }
@@ -166,7 +195,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       if (method === 'GET') return checkout(res, charge);
       const result = new URLSearchParams(await read(req, 'application/x-www-form-urlencoded')).get('outcome');
       if (result !== 'approved' && result !== 'declined') throw new ApiError(400, 'Invalid outcome');
-      if (charge.status !== 'processing') await applyResult(db, charge, { status: result });
+      if (charge.status !== 'processing') await applyResult(db, charge, { status: result }, encryptionKey);
       return checkout(res, (await db.query<Charge>('SELECT * FROM charges WHERE id = $1', [checkoutId])).rows[0]);
     }
 
@@ -174,38 +203,77 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     if (dashboard && method !== 'GET' && req.headers.origin && req.headers.origin !== baseUrl) {
       throw new ApiError(403, 'Invalid origin');
     }
-    if (method === 'POST' && ['/dashboard/v1/signup', '/dashboard/v1/login', '/dashboard/v1/accept-invite'].includes(path)) {
-      const ip = req.socket.remoteAddress ?? 'unknown';
-      const now = Date.now();
-      for (const [address, attempt] of authAttempts) if (attempt.reset <= now) authAttempts.delete(address);
-      const attempt = authAttempts.get(ip) ?? { count: 0, reset: now + 60_000 };
-      if (attempt.count >= 15 || activeAuth >= 4 || (!authAttempts.has(ip) && authAttempts.size >= 20_000)) {
-        throw new ApiError(429, 'Too many authentication attempts');
+    const factorError = () => new ApiError(401, 'Código inválido ou necessário. Use um código novo.', 'totp_required');
+    if (authWrite) {
+      if (activeAuth >= 4) {
+        res.setHeader('Retry-After', 1);
+        throw limited();
       }
-      attempt.count++;
-      authAttempts.set(ip, attempt);
       activeAuth++;
       try {
+        if (factorWrite) {
+          const credential = authCookie(req);
+          const account = await authenticateSession(db, credential);
+          if (!account) throw new ApiError(401, 'Authentication required');
+          const action = path.split('/').at(-1);
+          const input = await json(req, action === 'start' ? ['password'] : action === 'disable' ? ['password', 'code'] : ['code']);
+          const code = action === 'start' ? '' : string(input.code, 'code', 24);
+          if (action !== 'confirm' && !await login(db, account.email, string(input.password, 'password', 128))) {
+            throw new ApiError(401, 'Invalid credentials');
+          }
+          if (action === 'start') {
+            const enrollment = await transaction(db, (client) => startTotp(client, account.user_id, account.email, encryptionKey));
+            if (!enrollment) throw new ApiError(409, '2FA already enabled');
+            return send(res, 200, enrollment);
+          }
+          if (action === 'disable') {
+            if (!await transaction(db, (client) => verifyTotp(client, account.user_id, code, encryptionKey, true))) throw factorError();
+            return send(res, 204, null);
+          }
+          const codes = await transaction(db, (client) => confirmTotp(client, account.user_id, code, encryptionKey, digest(credential!)));
+          if (!codes) throw factorError();
+          return send(res, 200, { recovery_codes: codes });
+        }
         if (path.endsWith('/accept-invite')) {
-          const input = await json(req, ['token', 'password']);
+          const input = await json(req, ['token', 'password', 'code']);
           const secret = string(input.token, 'token', 43);
           if (!/^[\w-]{43}$/.test(secret)) throw new ApiError(400, 'Invalid invitation token');
           const account = await authenticateSession(db, authCookie(req));
           const password = input.password === undefined ? undefined : string(input.password, 'password', 128);
-          const result = await acceptInvite(db, secret, password, account?.user_id, req.socket.remoteAddress ?? null);
+          const code = input.code === undefined ? undefined : string(input.code, 'code', 24);
+          const result = await acceptInvite(db, secret, password, account?.user_id, req.socket.remoteAddress ?? null, async (client, user) => {
+            if (!password && account?.user_id === user) {
+              await client.query('SELECT id FROM users WHERE id = $1 FOR NO KEY UPDATE', [user]);
+              return Boolean((await client.query('SELECT 1 FROM sessions WHERE token_hash = $1 AND expires_at > now()',
+                [digest(authCookie(req)!)])).rowCount);
+            }
+            return verifyTotp(client, user, code, encryptionKey);
+          });
+          if (result.error === 'totp') throw factorError();
           if (!result.session) throw new ApiError(result.error === 'invalid' ? 404 : 401,
             result.error === 'invalid' ? 'Invitation expired or already used' : 'Use the invited account or provide its password');
           res.setHeader('Set-Cookie', cookie(result.session, 43_200));
           return send(res, 200, { id: result.merchant });
         }
         const creating = path.endsWith('/signup');
-        const input = await json(req, ['email', 'password']);
+        const input = await json(req, ['email', 'password', 'code']);
         const address = email(input.email);
         const password = string(input.password, 'password', 128, creating ? 12 : 1);
-        const merchant = creating ? await signup(db, address, password) : await login(db, address, password);
-        if (!merchant) throw new ApiError(creating ? 409 : 401, creating ? 'Email already registered' : 'Invalid credentials');
-        res.setHeader('Set-Cookie', cookie(await session(db, merchant), 43_200));
-        return send(res, creating ? 201 : 200, { id: merchant });
+        const code = input.code === undefined ? undefined : string(input.code, 'code', 24);
+        const issue = async (client: PoolClient, user: string) => {
+          if (!await verifyTotp(client, user, code, encryptionKey)) throw factorError();
+          return { id: user, credential: await session(client, user) };
+        };
+        const result = creating
+          ? await signup(db, address, password, issue)
+          : await transaction(db, async (client) => {
+            const user = await login(client, address, password);
+            if (!user) return;
+            return issue(client, user);
+          });
+        if (!result) throw new ApiError(creating ? 409 : 401, creating ? 'Email already registered' : 'Invalid credentials');
+        res.setHeader('Set-Cookie', cookie(result.credential, 43_200));
+        return send(res, creating ? 201 : 200, { id: result.id });
       } finally {
         activeAuth--;
       }
@@ -214,13 +282,14 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     if (!dashboard && !path.startsWith('/api/v1/')) throw new ApiError(404, 'Not found');
     const credential = dashboard ? authCookie(req) : req.headers.authorization?.match(/^Bearer (\S+)$/i)?.[1];
     const resource = path.slice(dashboard ? '/dashboard/v1/'.length : '/api/v1/'.length);
+    const keyAuth = dashboard ? undefined : await authenticateKey(db, credential);
     if (!dashboard) {
       const route = matchPublicRoute(method, resource);
+      if (!(route?.anonymous || !keyAuth ? publicLimit(ip, res) : apiLimit(keyAuth.id, res))) throw limited();
       if (!route) throw new ApiError(404, 'Not found');
       if (route.anonymous) return send(res, 200, openApi());
     }
     const auth = dashboard ? await authenticateSession(db, credential) : undefined;
-    const keyAuth = dashboard ? undefined : await authenticateKey(db, credential);
     if (!auth && !keyAuth) throw new ApiError(401, 'Authentication required');
     const actor: Actor = { kind: auth ? 'user' : 'api_key', id: auth?.user_id ?? keyAuth!.id, ip: req.socket.remoteAddress ?? null };
 
@@ -232,7 +301,9 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     if (auth && resource === 'me' && method === 'GET') {
       const { rows } = await db.query(`SELECT m.id, m.email AS name, mm.role FROM merchant_members mm
         JOIN merchants m ON m.id = mm.merchant_id WHERE mm.user_id = $1 ORDER BY m.email, m.id`, [auth.user_id]);
-      return send(res, 200, { id: auth.merchant_id, email: auth.email, role: auth.role, merchants: rows, user_id: auth.user_id });
+      const factor = await db.query('SELECT 1 FROM user_totp WHERE user_id = $1 AND confirmed', [auth.user_id]);
+      return send(res, 200, { id: auth.merchant_id, email: auth.email, role: auth.role, merchants: rows, user_id: auth.user_id,
+        totp_enabled: Boolean(factor.rowCount) });
     }
     if (auth && resource === 'switch-merchant' && method === 'POST') {
       const { merchant_id: target } = await json(req, ['merchant_id']);
@@ -276,6 +347,8 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       const result = await resendDelivery(db, merchant, id, actor);
       if (result.error === 'rate') {
         res.setHeader('Retry-After', '60');
+        res.setHeader('RateLimit', '"resend";r=0;t=60');
+        res.setHeader('RateLimit-Policy', '"resend";q=10;w=60');
         throw new ApiError(429, 'Too many manual resends');
       }
       if (result.error === 'disabled') throw new ApiError(409, 'Webhook endpoint disabled');
@@ -332,7 +405,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       }
       if (collection === 'invites' && !id && method === 'POST') {
         const input = await json(req, ['email', 'role']);
-        const invite = await createInvite(db, merchant, actor, email(input.email), role(input.role), baseUrl);
+        const invite = await createInvite(db, merchant, actor, email(input.email), role(input.role), baseUrl, encryptionKey);
         if (!invite) throw new ApiError(403, 'Owner role required');
         return send(res, 201, invite);
       }
@@ -430,7 +503,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         const { charge, created, conflict, customerMissing } = await createCharge(db, providers, merchant, key, {
           kind, amount_cents: amount, method: paymentMethod, provider, payer_email: payer,
           customer_id: customer,
-        });
+        }, encryptionKey);
         if (conflict) throw new ApiError(409, 'Idempotency key already used with another request');
         if (customerMissing) throw new ApiError(404, 'Customer not found');
         if (!charge) throw new ApiError(503, 'Provider disabled or unavailable');
@@ -506,10 +579,23 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
   }
 
   return createServer({ requestTimeout: 15_000, headersTimeout: 10_000 }, (req, res) => {
+    const requestId = randomUUID();
+    const start = performance.now();
+    res.setHeader('X-Request-Id', requestId);
+    if (secure) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
+    const method = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'].includes(req.method ?? '') ? req.method : 'OTHER';
+    res.once('finish', () => {
+      const duration = performance.now() - start;
+      metrics.observe(res.statusCode, duration / 1000);
+      log?.({ event: 'request', request_id: requestId, method, status: res.statusCode, duration_ms: Math.round(duration) });
+    });
     void handle(req, res).catch((error: unknown) => {
       req.resume();
-      if (error instanceof ApiError) return send(res, error.status, { error: error.message, code: error.code });
-      console.error('Request failed');
+      if (error instanceof ApiError) {
+        if (error.status === 429 && !res.hasHeader('Retry-After')) res.setHeader('Retry-After', 60);
+        return send(res, error.status, { error: error.message, code: error.code });
+      }
+      log?.({ event: 'request_error', request_id: requestId });
       return send(res, 500, { error: 'Internal error' });
     });
   });

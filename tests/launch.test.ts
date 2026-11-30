@@ -1,0 +1,155 @@
+import assert from 'node:assert/strict';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { digest, signup } from '../backend/auth.ts';
+import { migrate, openDatabase } from '../backend/db.ts';
+import { sendMailOne } from '../backend/email.ts';
+import { sandbox } from '../backend/providers.ts';
+import { createSaasServer } from '../backend/saas.ts';
+import { totp } from '../backend/totp.ts';
+import { deliverOne } from '../backend/webhooks.ts';
+
+test('TOTP matches the RFC 6238 SHA-1 vectors', () => {
+  const secret = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
+  for (const [seconds, expected] of [[59, '94287082'], [1111111109, '07081804'], [1111111111, '14050471'],
+    [1234567890, '89005924'], [2000000000, '69279037'], [20000000000, '65353130']] as const) {
+    assert.equal(totp(secret, Math.floor(seconds / 30), 8), expected);
+  }
+});
+
+const connection = process.env.TEST_DATABASE_URL;
+test('launch routes, account step-up, delivery and health telemetry', { skip: !connection }, async (t) => {
+  const schema = 'launch_test_' + randomUUID().replaceAll('-', '');
+  const admin = openDatabase(connection!);
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  const url = new URL(connection!);
+  url.searchParams.set('options', [url.searchParams.get('options'), `-c search_path=${schema}`].filter(Boolean).join(' '));
+  const db = openDatabase(url.href);
+  t.after(async () => {
+    await db.end();
+    try { await admin.query(`DROP SCHEMA ${schema} CASCADE`); } finally { await admin.end(); }
+  });
+  await migrate(db);
+  const encryptedWith = randomBytes(32);
+  const token = randomBytes(32).toString('hex');
+  const logs: Record<string, unknown>[] = [];
+  const baseUrl = 'https://example.test';
+  const server = createSaasServer({ db, providers: { sandbox: sandbox(baseUrl) }, baseUrl, encryptionKey: encryptedWith,
+    dashboardDir: join(import.meta.dirname, '../frontend'), metricsToken: token, log: (entry) => logs.push(entry) });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const address = server.address();
+  assert(address && typeof address !== 'string');
+  const origin = `http://127.0.0.1:${address.port}`;
+  const request = (path: string, method = 'GET', data?: object, headers: Record<string, string> = {}) => fetch(origin + path, {
+    method, headers: { ...(data ? { 'content-type': 'application/json' } : {}), ...headers },
+    body: data ? JSON.stringify(data) : undefined, redirect: 'manual',
+  });
+  const landing = await request('/?sensitive=private@example.test', 'GET', undefined, { 'x-request-id': 'not-for-logs' });
+  assert.equal(landing.status, 200);
+  assert.match(await landing.text(), /og:title.*Pagamentos sandbox/);
+  assert.equal(landing.headers.get('strict-transport-security'), 'max-age=31536000');
+  assert.equal(landing.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(landing.headers.get('referrer-policy'), 'no-referrer');
+  assert.match(landing.headers.get('content-security-policy')!, /frame-ancestors 'none'/);
+  assert.equal(logs[0].request_id, landing.headers.get('x-request-id'));
+  assert.doesNotMatch(JSON.stringify(logs), /private@example\.test|not-for-logs/);
+  assert.match(await (await request('/app')).text(), /id="root"/);
+  assert.equal((await request('/?screen=charges&selected=test')).headers.get('location'), '/app?screen=charges&selected=test');
+  assert.equal((await request('/metrics')).status, 401);
+  assert.equal((await request('/metrics', 'GET', undefined, { authorization: 'Bearer wrong' })).status, 401);
+
+  const auth = { email: 'launch@example.test', password: 'sandbox-password-123' };
+  const user = (await signup(db, auth.email, auth.password))!;
+  const login = (code?: string) => request('/dashboard/v1/login', 'POST', { ...auth, ...(code ? { code } : {}) });
+  const cookie = (r: Response) => ({ cookie: r.headers.get('set-cookie')!.split(';')[0] });
+  const oldSession = cookie(await login());
+  const session = cookie(await login());
+  const factor = (action: string, data: object) => request(`/dashboard/v1/2fa/${action}`, 'POST', data, session);
+  const enrollment = await (await factor('start', { password: auth.password })).json();
+  assert.match(enrollment.uri, /otpauth:\/\/totp\//);
+  const step = Math.floor(Date.now() / 30_000);
+  const code = totp(enrollment.secret, step);
+  const confirmation = await factor('confirm', { code });
+  assert.equal(confirmation.status, 200);
+  const { recovery_codes: backups } = await confirmation.json();
+  const { rows: [stored] } = await db.query('SELECT secret_ciphertext, backups FROM user_totp WHERE user_id = $1', [user]);
+  assert(!stored.secret_ciphertext.includes(enrollment.secret));
+  assert.deepEqual(stored.backups, backups.map(digest));
+  assert.equal((await request('/dashboard/v1/me', 'GET', undefined, oldSession)).status, 401);
+  const noFactor = await login();
+  assert.equal(noFactor.status, 401);
+  assert.equal(noFactor.headers.get('set-cookie'), null);
+  assert.equal((await noFactor.json()).code, 'totp_required');
+  assert.equal((await login(code)).status, 401);
+  assert.equal((await login(backups[0])).status, 200);
+  assert.equal((await login(backups[0])).status, 401);
+
+  const merchant = { ...session, 'x-merchant-id': user };
+  const endpoint = await request('/dashboard/v1/webhook-endpoints', 'POST', { url: 'https://hooks.example.test/' }, merchant);
+  assert.equal(endpoint.status, 201);
+  const invite = await request('/dashboard/v1/invites', 'POST', { email: 'invite@example.test', role: 'viewer' }, merchant);
+  assert.equal(invite.status, 201);
+  assert.equal(new URL((await invite.json()).url).pathname, '/app');
+  const customer = await request('/dashboard/v1/customers', 'POST', { email: 'payer@example.test', name: 'Sandbox' }, merchant);
+  const charge = await request('/dashboard/v1/charges', 'POST',
+    { amount_cents: 1500, method: 'PIX', customer_id: (await customer.json()).id }, { ...merchant, 'idempotency-key': 'launch' });
+  assert.equal(charge.status, 201);
+  const checkout = new URL((await charge.json()).checkout_url).pathname;
+  for (let i = 0; i < 2; i++) {
+    assert.match(await (await fetch(origin + checkout, { method: 'POST', body: new URLSearchParams({ outcome: 'approved' }) })).text(),
+      /Pagamento aprovado/);
+  }
+  assert.equal(await sendMailOne(db, encryptedWith), undefined);
+  assert.equal(await sendMailOne(db, encryptedWith, async () => { throw new Error('SMTP offline'); }), 'retry');
+  const { rows: queued } = await db.query('SELECT id, attempts, next_attempt_at > now() AS delayed, message_ciphertext FROM email_outbox');
+  assert.equal(queued.length, 2);
+  assert.equal(queued.filter((row) => row.attempts === 1 && row.delayed).length, 1);
+  assert(!JSON.stringify(queued).includes('@example.test'));
+  await db.query('UPDATE email_outbox SET next_attempt_at = now()');
+  const received: string[] = [];
+  const send = async (mail: { to: string }) => { received.push(mail.to); };
+  await Promise.all([sendMailOne(db, encryptedWith, send), sendMailOne(db, encryptedWith, send)]);
+  assert.deepEqual(received.sort(), ['invite@example.test', 'payer@example.test']);
+  assert.equal(await deliverOne(db, encryptedWith, async () => 204), true);
+  assert.equal(await deliverOne(db, encryptedWith, async () => 503), true);
+  const scrape = await request('/metrics', 'GET', undefined, { authorization: 'Bearer ' + token });
+  const metrics = await scrape.text();
+  assert.match(metrics, /payment_http_request_duration_seconds_bucket\{le="\+Inf"\} \d+/);
+  assert.match(metrics, /payment_charge_status_total\{status="approved"\} 1/);
+  assert.match(metrics, /payment_webhook_delivery_total\{outcome="delivered"\} 1/);
+  assert.match(metrics, /payment_webhook_delivery_total\{outcome="failed"\} 1/);
+  assert.match(metrics, /payment_worker_lag_seconds [\d.]+/);
+
+  assert.equal((await factor('disable', { password: 'wrong', code })).status, 401);
+  assert.equal((await factor('disable', { password: auth.password, code: backups[1] })).status, 401);
+  assert.equal((await factor('disable', { password: auth.password, code: totp(enrollment.secret, step + 1) })).status, 204);
+  assert.equal((await login()).status, 200);
+  let blocked: Response | undefined;
+  for (let i = 0; i < 17; i++) {
+    const result = await request('/dashboard/v1/2fa/confirm', 'POST', { code: '000000' }, session);
+    if (result.status === 429) { blocked = result; break; }
+  }
+  assert(blocked);
+  assert(Number(blocked.headers.get('retry-after')) >= 1);
+  assert.match(blocked.headers.get('ratelimit')!, /r=0/);
+
+  const addKey = async (name: string) => (await (await request('/dashboard/v1/api-keys', 'POST', { name }, merchant)).json()).key;
+  const firstKey = await addKey('launch A');
+  const secondKey = await addKey('launch B');
+  const getCharges = (key: string) => request('/api/v1/charges', 'GET', undefined, { authorization: 'Bearer ' + key });
+  for (let i = 0; i < 120; i++) assert.equal((await getCharges(firstKey)).status, 200);
+  const rate = await getCharges(firstKey);
+  assert.equal(rate.status, 429);
+  assert.match(rate.headers.get('ratelimit')!, /r=0/);
+  assert.equal((await getCharges(secondKey)).status, 200);
+  const remaining = Number((await request('/api/v1/openapi.json')).headers.get('ratelimit-remaining'));
+  assert(remaining > 0);
+  for (let i = 0; i < remaining; i++) assert.equal((await request('/api/v1/openapi.json')).status, 200);
+  const publicRate = await request('/api/v1/openapi.json', 'GET', undefined, { 'x-forwarded-for': '192.0.2.5' });
+  assert.equal(publicRate.status, 429);
+  assert.match(publicRate.headers.get('ratelimit')!, /r=0/);
+});
