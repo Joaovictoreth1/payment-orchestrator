@@ -26,10 +26,11 @@ export async function migrate(db: Pool) {
     await client.query('CREATE TABLE IF NOT EXISTS schema_migrations (version integer PRIMARY KEY)');
     const { rows } = await client.query<{ version: number }>('SELECT version FROM schema_migrations');
     const applied = new Set(rows.map(({ version }) => version));
-    for (const [index, sql] of migrations.entries()) {
-      if (applied.has(index + 1)) continue;
+    for (const [index, migration] of migrations.entries()) {
+      const { version, sql } = typeof migration === 'string' ? { version: index + 1, sql: migration } : migration;
+      if (applied.has(version)) continue;
       await client.query(sql);
-      await client.query('INSERT INTO schema_migrations (version) VALUES ($1)', [index + 1]);
+      await client.query('INSERT INTO schema_migrations (version) VALUES ($1)', [version]);
     }
   });
 }

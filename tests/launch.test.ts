@@ -3,12 +3,13 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { digest, signup } from '../backend/auth.ts';
+import { digest, session as issueSession, signup } from '../backend/auth.ts';
 import { migrate, openDatabase } from '../backend/db.ts';
 import { sendMailOne, smtp } from '../backend/email.ts';
 import { sandbox } from '../backend/providers.ts';
 import { createSaasServer } from '../backend/saas.ts';
 import { createInvite } from '../backend/teams.ts';
+import { validateAccess } from '../frontend/dashboard-data.ts';
 import { totp } from '../backend/totp.ts';
 import { deliverOne } from '../backend/webhooks.ts';
 
@@ -158,6 +159,7 @@ test('launch routes, account step-up, delivery and health telemetry', { skip: !c
 
   const inviter = (await signup(db, 'inviter@example.test', auth.password))!;
   const invitation = (await createInvite(db, inviter, { id: inviter, kind: 'user', ip: null }, auth.email, 'viewer', baseUrl, encryptedWith))!;
+  assert('url' in invitation);
   const inviteToken = new URL(invitation.url).hash.slice('#invite='.length);
   const accept = (code?: string) => request('/dashboard/v1/accept-invite', 'POST', { token: inviteToken, ...(code ? { code } : {}) }, session);
   const noInviteFactor = await accept();
@@ -217,4 +219,52 @@ test('launch routes, account step-up, delivery and health telemetry', { skip: !c
   const publicRate = await request('/api/v1/openapi.json', 'GET', undefined, { 'x-forwarded-for': '192.0.2.5' });
   assert.equal(publicRate.status, 429);
   assert.match(publicRate.headers.get('ratelimit')!, /r=0/);
+  const queries = t.mock.method(db, 'query');
+  const rateLimitedInvalidCredential = await getCharges('sk_test_' + randomBytes(32).toString('base64url'));
+  assert.equal(rateLimitedInvalidCredential.status, 429);
+  assert.equal(queries.mock.callCount(), 0);
+  queries.mock.restore();
+
+  const sendInvite = (email: string) => request('/dashboard/v1/invites', 'POST', { email, role: 'viewer' }, merchant);
+  const repeated = await Promise.all(Array.from({ length: 4 }, () => sendInvite('repeat@example.test')));
+  assert.deepEqual(repeated.map(({ status }) => status).sort(), [201, 201, 201, 429]);
+  for (let i = 0; i < 5; i++) assert.equal((await sendInvite(`invite-${i}@example.test`)).status, 201);
+  assert.equal((await sendInvite('over-quota@example.test')).status, 429);
+  assert.equal((await db.query("SELECT id FROM email_outbox WHERE id LIKE 'invite:%'")).rowCount, 10);
+  const duplicateRecipient = await request('/dashboard/v1/invites', 'POST', { email: 'REPEAT@example.test', role: 'viewer' },
+    { cookie: 'payment_session=' + await issueSession(db, inviter), 'x-merchant-id': inviter });
+  assert.equal(duplicateRecipient.status, 429);
+  assert(Number(duplicateRecipient.headers.get('retry-after')) > 0);
+});
+
+test('legacy account identifiers still work for login but not signup', { skip: !connection }, async (t) => {
+  const admin = openDatabase(connection!);
+  const schema = 'legacy_login_' + randomUUID().replaceAll('-', '');
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  const url = new URL(connection!);
+  url.searchParams.set('options', [url.searchParams.get('options'), `-c search_path=${schema}`].filter(Boolean).join(' '));
+  const db = openDatabase(url.href);
+  t.after(async () => {
+    await db.end();
+    try { await admin.query(`DROP SCHEMA ${schema} CASCADE`); } finally { await admin.end(); }
+  });
+  await migrate(db);
+  const baseUrl = 'http://127.0.0.1';
+  const encryptionKey = randomBytes(32);
+  const server = createSaasServer({ db, providers: { sandbox: sandbox(baseUrl, encryptionKey) }, baseUrl, encryptionKey });
+  server.listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await once(server, 'listening');
+  const address = server.address();
+  assert(address && typeof address !== 'string');
+  const legacy = { email: 'billing,team@example.test', password: 'sandbox-password-123' };
+  await signup(db, legacy.email, legacy.password);
+  const request = (action: string) => fetch(`${baseUrl}:${address.port}/dashboard/v1/${action}`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(legacy),
+  });
+  const login = await request('login');
+  assert.equal(login.status, 200);
+  assert(login.headers.get('set-cookie'));
+  assert.equal((await request('signup')).status, 400);
+  assert.equal(validateAccess(legacy.email, legacy.password, false).email, '');
 });
