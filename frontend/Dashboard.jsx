@@ -54,7 +54,7 @@ function Access({ onAccess }) {
     </div>
     <section className="panel"><h2>{signup ? 'Criar conta de lojista' : 'Acessar o painel'}</h2>
       <form className="stack" onSubmit={submit} noValidate>
-        <label>E-mail<input name="email" type="email" autoComplete="username" maxLength={254} required {...fieldErrorProps('email', errors)} />
+        <label>E-mail<input name="email" type={signup ? 'email' : 'text'} inputMode="email" autoComplete="username" maxLength={254} required {...fieldErrorProps('email', errors)} />
           {createElement(FieldError, { name: 'email', message: errors.email })}</label>
         <label>Senha<input name="password" type="password" autoComplete={signup ? 'new-password' : 'current-password'} minLength={signup ? 12 : 1}
           maxLength={128} required {...fieldErrorProps('password', errors, signup ? 'password-hint' : undefined)} />
