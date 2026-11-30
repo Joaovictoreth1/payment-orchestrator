@@ -74,7 +74,7 @@ export function emailError(value: string) {
 
 export function validateAccess(email: string, password: string, signup: boolean) {
   return {
-    email: emailError(email),
+    email: signup ? emailError(email) : !email.trim() || email.length > 254 ? 'Digite seu e-mail.' : '',
     password: password.length < (signup ? 12 : 1) || password.length > 128 || password.includes('\0')
       ? (signup ? 'Use de 12 a 128 caracteres.' : 'Digite sua senha (até 128 caracteres).') : '',
   };

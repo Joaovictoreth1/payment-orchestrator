@@ -9,6 +9,7 @@ import { sendMailOne, smtp } from '../backend/email.ts';
 import { sandbox } from '../backend/providers.ts';
 import { createSaasServer } from '../backend/saas.ts';
 import { createInvite } from '../backend/teams.ts';
+import { validateAccess } from '../frontend/dashboard-data.ts';
 import { totp } from '../backend/totp.ts';
 import { deliverOne } from '../backend/webhooks.ts';
 
@@ -198,4 +199,35 @@ test('launch routes, account step-up, delivery and health telemetry', { skip: !c
     { cookie: 'payment_session=' + await issueSession(db, inviter), 'x-merchant-id': inviter });
   assert.equal(duplicateRecipient.status, 429);
   assert(Number(duplicateRecipient.headers.get('retry-after')) > 0);
+});
+
+test('legacy account identifiers still work for login but not signup', { skip: !connection }, async (t) => {
+  const admin = openDatabase(connection!);
+  const schema = 'legacy_login_' + randomUUID().replaceAll('-', '');
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  const url = new URL(connection!);
+  url.searchParams.set('options', [url.searchParams.get('options'), `-c search_path=${schema}`].filter(Boolean).join(' '));
+  const db = openDatabase(url.href);
+  t.after(async () => {
+    await db.end();
+    try { await admin.query(`DROP SCHEMA ${schema} CASCADE`); } finally { await admin.end(); }
+  });
+  await migrate(db);
+  const baseUrl = 'http://127.0.0.1';
+  const server = createSaasServer({ db, providers: { sandbox: sandbox(baseUrl) }, baseUrl, encryptionKey: randomBytes(32) });
+  server.listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await once(server, 'listening');
+  const address = server.address();
+  assert(address && typeof address !== 'string');
+  const legacy = { email: 'billing,team@example.test', password: 'sandbox-password-123' };
+  await signup(db, legacy.email, legacy.password);
+  const request = (action: string) => fetch(`${baseUrl}:${address.port}/dashboard/v1/${action}`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(legacy),
+  });
+  const login = await request('login');
+  assert.equal(login.status, 200);
+  assert(login.headers.get('set-cookie'));
+  assert.equal((await request('signup')).status, 400);
+  assert.equal(validateAccess(legacy.email, legacy.password, false).email, '');
 });
