@@ -46,6 +46,12 @@ Em **Configurações → Autenticação em dois fatores**, digite a senha atual,
 
 Chaves existentes mantêm acesso completo. No painel, selecione `read` para consultas, `charges:write` para cobranças e links, `refunds:write` para reembolsos, `customers:write` para cadastro de clientes ou `billing:write` para alterações de cobrança recorrente. Os escopos são independentes; operações de escrita não concedem leitura. Uma chave sem o escopo necessário recebe `403 insufficient_scope`; uma chave expirada não autentica. Configurar endpoints de webhook continua sendo exclusivo do painel.
 
+### Cupons, retentativas e portal
+
+- Em **Cupons** ou `/api/v1/coupons`, cadastre descontos percentuais inteiros ou fixos em centavos. `periods: 1` vale para um período; `null` vale para todos. O cadastro aceita limite de resgates e expiração. Passe `coupon_code` ao criar a assinatura; editar ou arquivar o cupom não altera os descontos já concedidos. O desconto percentual é arredondado para baixo no centavo; um período gratuito não abre checkout.
+- Depois de uma recusa no checkout de assinatura, o worker notifica o cliente e agenda três retentativas sandbox (normalmente nos dias 1, 3 e 5, com pelo menos dois dias entre tentativas efetivas). O mesmo período e desconto são mantidos. Uma aprovação encerra as retentativas; se ainda estiver em atraso dois dias após a última tentativa, a assinatura é cancelada como não paga. Webhooks incluem `subscription.past_due`, `subscription.retry`, `subscription.active`, `subscription.unpaid` e `subscription.canceled`. Não há débito automático.
+- Em **Clientes → Ver histórico**, proprietários e administradores podem gerar um link assinado, válido por uma hora. O portal exibe apenas as últimas cem cobranças e assinaturas do cliente e permite agendar cancelamento. O link é uma credencial de acesso: compartilhe em privado e exclua a rota `/portal/` de logs de acesso do proxy. Não há revogação individual antes da expiração.
+
 ```sh
 BASE_URL=http://127.0.0.1:3000
 read -rs API_KEY # Bash: cole a chave de teste gerada no painel

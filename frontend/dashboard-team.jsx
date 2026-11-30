@@ -49,6 +49,7 @@ export function InviteAccess({ token, signedIn, onAccess, onClose }) {
 }
 
 const actions = {
+  'customer.portal_created': 'Link do portal criado',
   'key.created': 'Chave criada', 'key.revoked': 'Chave revogada', 'webhook.created': 'Webhook cadastrado',
   'webhook.disabled': 'Webhook desativado', 'webhook.resent': 'Webhook reenviado', 'refund.requested': 'Reembolso solicitado',
   'member.invited': 'Convite criado', 'member.accepted': 'Convite aceito', 'member.removed': 'Membro removido',

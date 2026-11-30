@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { api, loadScreen } from './dashboard-api.jsx';
 import { ApiReference } from './dashboard-api-reference.jsx';
 import { CustomerDetails, Customers } from './dashboard-customers.jsx';
+import { CouponForm, Coupons } from './dashboard-coupons.jsx';
 import { emptyFilters, readDashboardUrl, validateAccess, writeDashboardUrl } from './dashboard-data.ts';
 import { TwoFactor } from './dashboard-2fa.jsx';
 import { FieldError, fieldErrorProps, focusInvalid, Skeleton, ToastStack } from './dashboard-feedback.jsx';
@@ -16,7 +17,7 @@ import './dashboard.css';
 
 const navigation = [
   ['OPERAÇÃO', [['overview', 'Visão geral', 'grid'], ['charges', 'Cobranças', 'wallet'], ['payment-links', 'Links', 'link'], ['customers', 'Clientes', 'people'],
-    ['plans', 'Planos', 'list'], ['subscriptions', 'Assinaturas', 'wallet']]],
+    ['plans', 'Planos', 'list'], ['subscriptions', 'Assinaturas', 'wallet'], ['coupons', 'Cupons', 'list']]],
   ['DESENVOLVEDOR', [['quickstart', 'Comece aqui', 'start'], ['api-reference', 'Documentação da API', 'start'], ['api-keys', 'Chaves de API', 'key'],
     ['webhook-endpoints', 'Webhooks', 'webhook'], ['webhook-deliveries', 'Entregas', 'list']]],
   ['EQUIPE', [['members', 'Equipe', 'people'], ['audit-log', 'Auditoria', 'list']]],
@@ -354,6 +355,9 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
             reload(); notify('Reenvio agendado. O registro original foi mantido.');
           }) : null })}
         {data && screen === 'customers' && createElement(Customers, { data, open: openRecord, onCreate: canWrite ? () => show({ kind: 'customer', title: 'Novo cliente' }) : null })}
+        {data && screen === 'coupons' && createElement(Coupons, { data,
+          create: canWrite ? () => show({ kind: 'coupon', title: 'Novo cupom' }) : null,
+          edit: canWrite ? (row) => show({ kind: 'coupon', title: 'Editar cupom', row }) : null })}
         {data && ['plans', 'subscriptions'].includes(screen) && createElement(Billing, { key: screen, screen, data, busy,
           onCharge: (id) => navigate(() => ({ screen: 'charges', filters: emptyFilters, page: 0, selected: id }), true),
           onCreate: canWrite ? () => show({ kind: 'billing', title: screen === 'plans' ? 'Novo plano' : 'Nova assinatura' }) : null,
@@ -372,10 +376,17 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
       error && <p role="alert" className="notice error">{error}</p>,
       activeModal.kind === 'payment' && createElement(PaymentForm, { disabled: busy, onSubmit: submitPayment, customers: data?.customers }),
       activeModal.kind === 'detail' && (selectedDetail?.row ? (screen === 'customers'
-        ? createElement(CustomerDetails, { key: selected, row: selectedDetail.row })
+        ? createElement(CustomerDetails, { key: selected, row: selectedDetail.row, copy, busy,
+          issuePortal: canWrite ? () => write(`customers/${selected}/portal`, { method: 'POST' }) : null })
         : createElement(PaymentDetails, { row: selectedDetail.row, copy, onRefund: canWrite ? (row) => show({ kind: 'refund', row, title: 'Reembolsar cobrança' }) : null }))
         : selectedDetail?.error ? <p role="alert" className="notice error">{selectedDetail.error}</p> : createElement(Skeleton, { compact: true })),
       activeModal.kind === 'refund' && createElement(RefundForm, { row: modal.row, disabled: busy, onSubmit: submitRefund }),
+      activeModal.kind === 'coupon' && createElement(CouponForm, { row: modal.row, busy, save: (data) => run(async () => {
+        await write(modal.row ? `coupons/${modal.row.id}` : 'coupons', { method: modal.row ? 'PUT' : 'POST', data });
+        show(null); reload(); notify('Cupom salvo.');
+      }), archive: () => run(async () => {
+        await write(`coupons/${modal.row.id}`, { method: 'DELETE' }); show(null); reload(); notify('Cupom arquivado.');
+      }) }),
       activeModal.kind === 'billing' && createElement(BillingForm, { plans: screen === 'plans', data, busy, onSubmit: (data) => run(async () => {
         await write(screen, { method: 'POST', data }); show(null); reload(); notify('Cadastro concluído.');
       }) }),

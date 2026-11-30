@@ -18,9 +18,12 @@ export function Customers({ data, open, onCreate }) {
   </section>;
 }
 
-export function CustomerDetails({ row }) {
+export function CustomerDetails({ row, issuePortal, copy, busy }) {
   const [offset, setOffset] = useState(0);
   const [result, setResult] = useState(null);
+  const [portal, setPortal] = useState(null);
+  const [portalError, setPortalError] = useState('');
+  const [issuing, setIssuing] = useState(false);
   useEffect(() => {
     if (!offset) return;
     const controller = new AbortController();
@@ -35,6 +38,16 @@ export function CustomerDetails({ row }) {
   const charges = !offset ? row.charges : current?.charges;
   return <>
     <h3>{row.name}</h3>
+    {issuePortal && <div className="stack">
+      <button className="secondary" disabled={busy || issuing} onClick={async () => {
+        setIssuing(true); setPortalError('');
+        try { setPortal(await issuePortal()); } catch (error) { setPortalError(error.message); } finally { setIssuing(false); }
+      }}>Gerar link do portal</button>
+      {portalError && <p role="alert" className="notice error">{portalError}</p>}
+      {portal && <><p className="muted">Expira em {dateTime(portal.expires_at)}. Compartilhe apenas com este cliente.</p>
+        <div className="actions"><button className="secondary" onClick={() => copy(portal.url)}>Copiar link do portal</button>
+          <a href={portal.url} target="_blank" rel="noreferrer">Abrir portal</a></div></>}
+    </div>}
     <dl className="detail-list">
       <div><dt>E-mail</dt><dd>{row.email}</dd></div>
       {row.document && <div><dt>Documento</dt><dd>{row.document}</dd></div>}

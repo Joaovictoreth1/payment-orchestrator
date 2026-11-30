@@ -1,0 +1,130 @@
+import assert from 'node:assert/strict';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { test } from 'node:test';
+import { session, signup } from '../backend/auth.ts';
+import { discountedAmount } from '../backend/coupons.ts';
+import { migrate, openDatabase } from '../backend/db.ts';
+import { createPortalLink, verifyPortal } from '../backend/portal.ts';
+import { sandbox } from '../backend/providers.ts';
+import { createSaasServer } from '../backend/saas.ts';
+import { billSubscriptionOne, retrySubscriptionOne } from '../backend/subscriptions.ts';
+
+test('coupon durations, rounding and free periods', () => {
+  assert.equal(discountedAmount(999, 0, 'percent', 50, 1), 500);
+  assert.equal(discountedAmount(999, 1, 'percent', 50, 1), 999);
+  assert.equal(discountedAmount(999, 200, 'fixed', 1200, null), 0);
+});
+
+test('portal capabilities expire at their deadline and reject a different signing key', () => {
+  const key = randomBytes(32);
+  const [merchant, customer] = [randomUUID(), randomUUID()];
+  const now = Date.now();
+  const { url, expires_at } = createPortalLink('https://example.test', key, merchant, customer, now);
+  const token = new URL(url).pathname.split('/').at(-1)!;
+  assert.deepEqual(verifyPortal(key, token, now), { merchant, customer });
+  assert.equal(verifyPortal(key, token, expires_at.getTime()), undefined);
+  assert.equal(verifyPortal(randomBytes(32), token, now), undefined);
+});
+
+const connection = process.env.TEST_DATABASE_URL;
+test('merchant coupons, dunning and portal preserve tenant and customer boundaries', { skip: !connection }, async (t) => {
+  const schema = 'billing_test_' + randomUUID().replaceAll('-', '');
+  const admin = openDatabase(connection!);
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  const connectionUrl = new URL(connection!);
+  connectionUrl.searchParams.set('options', `-c search_path=${schema}`);
+  const db = openDatabase(connectionUrl.href);
+  const key = randomBytes(32);
+  const base = 'http://127.0.0.1';
+  await migrate(db);
+  const app = createSaasServer({ db, encryptionKey: key, baseUrl: base, providers: { sandbox: sandbox(base) } });
+  app.listen(0, '127.0.0.1');
+  await once(app, 'listening');
+  t.after(async () => {
+    await new Promise<void>((resolve) => app.close(() => resolve()));
+    await db.end();
+    try { await admin.query(`DROP SCHEMA ${schema} CASCADE`); } finally { await admin.end(); }
+  });
+  const address = app.address();
+  assert(address && typeof address !== 'string');
+  const origin = `${base}:${address.port}`;
+  const merchant = (await signup(db, 'shop@example.test', 'integration password'))!;
+  const other = (await signup(db, 'other@example.test', 'integration password'))!;
+  const headers = async (id: string) => ({ cookie: 'payment_session=' + await session(db, id), 'x-merchant-id': id,
+    'content-type': 'application/json' });
+  const owner = await headers(merchant);
+  const stranger = await headers(other);
+  const request = (path: string, method = 'GET', body?: object, auth = owner) => fetch(origin + '/dashboard/v1/' + path, {
+    method, headers: auth, body: body && JSON.stringify(body),
+  });
+  async function create(path: string, data: object, auth = owner) {
+    const response = await request(path, 'POST', data, auth);
+    const body = await response.json();
+    assert.equal(response.status, 201, JSON.stringify(body));
+    return body;
+  }
+  const buyer = await create('customers', { name: 'Teste <privado>', email: 'buyer@example.test' });
+  const another = await create('customers', { name: 'Outro cliente', email: 'another@example.test' });
+  const foreign = await create('customers', { name: 'Outer tenant', email: 'foreign@example.test' }, stranger);
+  const plan = await create('plans', { name: 'Plano interno', amount_cents: 2000, interval: 'month' });
+  const code = { code: 'FIRST', kind: 'percent', value: 25, periods: 1, max_redemptions: 1 };
+  const coupon = await create('coupons', code);
+  assert.equal((await request('coupons/' + coupon.id, 'GET', undefined, stranger)).status, 404);
+  const expired = await create('coupons', { ...code, code: 'EXPIRED' });
+  await db.query("UPDATE coupons SET expires_at = now() - interval '1 second' WHERE id = $1", [expired.id]);
+  const input = { plan_id: plan.id, customer_id: buyer.id, coupon_code: 'FIRST' };
+  assert.equal((await request('subscriptions', 'POST', { ...input, coupon_code: 'EXPIRED' })).status, 409);
+  const redeem = await Promise.all([request('subscriptions', 'POST', input), request('subscriptions', 'POST', input)]);
+  assert.deepEqual(redeem.map((r) => r.status).sort(), [201, 409]);
+  const subscription = await redeem.find((r) => r.status === 201)!.json();
+  assert.equal((await request('coupons/' + coupon.id, 'PUT', { ...code, value: 75 })).status, 200);
+  assert.equal((await request('coupons/' + coupon.id, 'DELETE')).status, 204);
+  assert.equal(await billSubscriptionOne(db, base), true);
+  const load = async () => (await (await request('subscriptions/' + subscription.id)).json());
+  const current = async () => (await load()).current_charge_id;
+  const charge = async (id: string) => (await (await request('charges/' + id)).json());
+  const initial = await current();
+  assert.equal((await charge(initial)).amount_cents, 1500);
+
+  const portal = await create('customers/' + buyer.id + '/portal', {});
+  assert.equal((await request('customers/' + foreign.id + '/portal', 'POST', {})).status, 404);
+  const otherSub = await create('subscriptions', { customer_id: another.id, plan_id: plan.id });
+  await db.query("UPDATE subscriptions SET next_bill_at = now() + interval '1 month' WHERE id = $1", [otherSub.id]);
+  const portalPath = new URL(portal.url).pathname;
+  const view = await fetch(origin + portalPath);
+  assert.equal(view.status, 200);
+  assert.equal(view.headers.get('cache-control'), 'no-store');
+  const html = await view.text();
+  assert.match(html, /Teste &lt;privado&gt;/);
+  assert.match(html, /15,00/);
+  assert(!html.includes(otherSub.id));
+  const cancel = (id: string) => fetch(origin + portalPath, { method: 'POST',
+    body: new URLSearchParams({ subscription_id: id }), redirect: 'manual' });
+  assert.equal((await cancel(otherSub.id)).status, 404);
+  assert.equal((await cancel(subscription.id)).status, 303);
+  assert.match(await (await fetch(origin + portalPath)).text(), /Cancelamento agendado/);
+
+  const checkout = (id: string, outcome: string) => fetch(origin + '/checkout/' + id, {
+    method: 'POST', body: new URLSearchParams({ outcome }),
+  });
+  assert.equal((await checkout(initial, 'declined')).status, 200);
+  assert.equal((await load()).status, 'past_due');
+  assert.equal(await retrySubscriptionOne(db, base, key), false);
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const previous = await current();
+    await db.query('UPDATE subscriptions SET dunning_at = now() WHERE id = $1', [subscription.id]);
+    assert.deepEqual((await Promise.all([retrySubscriptionOne(db, base, key), retrySubscriptionOne(db, base, key)])).sort(), [false, true]);
+    const next = await current();
+    assert.notEqual(previous, next);
+    assert.equal((await charge(next)).amount_cents, 1500);
+    if (attempt < 3) assert.equal((await checkout(next, 'declined')).status, 200);
+  }
+  const last = await current();
+  await db.query('UPDATE subscriptions SET dunning_at = now() WHERE id = $1', [subscription.id]);
+  assert.equal(await retrySubscriptionOne(db, base, key), true);
+  assert.equal((await load()).status, 'canceled');
+  assert.equal((await charge(last)).status, 'declined');
+  assert.equal((await db.query("SELECT 1 FROM email_outbox WHERE id LIKE 'dunning:%'")).rowCount, 4);
+  assert.equal((await db.query('SELECT 1 FROM subscription_periods WHERE subscription_id = $1', [subscription.id])).rowCount, 1);
+});
