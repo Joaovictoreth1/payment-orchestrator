@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import type { Pool } from 'pg';
-import { createSandboxBillingCharge, publicCharge } from './charges.ts';
+import type { Pool, PoolClient } from 'pg';
+import { createSandboxBillingCharge, publicCharge, type Charge } from './charges.ts';
 import { recordEvent } from './charge-events.ts';
 import { discountedAmount } from './coupons.ts';
 import { transaction } from './db.ts';
@@ -51,6 +51,15 @@ export async function scheduleCancellation(db: Pool, merchant: string, id: strin
   });
 }
 
+async function closePendingCharge(client: PoolClient, merchant: string, chargeId: string) {
+  const { rows: [closed] } = await client.query<Charge>(`
+    UPDATE charges SET status = 'declined', updated_at = now()
+    WHERE merchant_id = $1 AND id = $2 AND status = 'pending' RETURNING *`, [merchant, chargeId]);
+  if (!closed) return;
+  await recordEvent(client, merchant, closed.id, 'declined');
+  await queueEvent(client, merchant, 'charge.updated', publicCharge(closed));
+}
+
 export async function billSubscriptionOne(db: Pool, baseUrl: string, key: Buffer) {
   return transaction(db, async (client) => {
     const { rows: [job] } = await client.query<Subscription & {
@@ -64,6 +73,7 @@ export async function billSubscriptionOne(db: Pool, baseUrl: string, key: Buffer
       ORDER BY s.next_bill_at, s.id LIMIT 1 FOR UPDATE OF s SKIP LOCKED`);
     if (!job) return false;
     if (job.cancel_at_period_end && (job.period_number > 0 || job.trial_days > 0)) {
+      if (job.current_charge_id) await closePendingCharge(client, job.merchant_id, job.current_charge_id);
       const { rows: [canceled] } = await client.query<Subscription>(`
         UPDATE subscriptions SET status = 'canceled', next_bill_at = NULL, dunning_at = NULL
         WHERE merchant_id = $1 AND id = $2 RETURNING ${subscriptionFields}`, [job.merchant_id, job.id]);
@@ -103,13 +113,7 @@ export async function retrySubscriptionOne(db: Pool, baseUrl: string, key: Buffe
     const attempt = job.dunning_attempt + 1;
     const ids = [job.merchant_id, job.id];
     if (attempt > 3) {
-      const { rows: [closed] } = await client.query<Parameters<typeof publicCharge>[0]>(`
-        UPDATE charges SET status = 'declined', updated_at = now()
-        WHERE merchant_id = $1 AND id = $2 AND status = 'pending' RETURNING *`, [job.merchant_id, job.current_charge_id]);
-      if (closed) {
-        await recordEvent(client, job.merchant_id, closed.id, 'declined');
-        await queueEvent(client, job.merchant_id, 'charge.updated', publicCharge(closed));
-      }
+      await closePendingCharge(client, job.merchant_id, job.current_charge_id);
       const { rows: [canceled] } = await client.query<Subscription>(`
         UPDATE subscriptions SET status = 'canceled', dunning_at = NULL, next_bill_at = NULL
         WHERE merchant_id = $1 AND id = $2 RETURNING ${subscriptionFields}`, ids);
