@@ -1,217 +1,205 @@
-import { createElement, useRef, useState } from 'react';
+import { createElement, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-
 import './dashboard.css';
-import { addHistory, filterHistory, parseAmount, requestSimulation, simulationStatus } from './simulation.ts';
 
-const statusLabels = {
-  approved: 'Aprovado',
-  declined: 'Recusado',
-  unavailable: 'Gateways indisponíveis',
+const money = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
+const labels = { processing: 'Em processamento', pending: 'Pendente', approved: 'Aprovada', declined: 'Recusada', unknown: 'Em reconciliação' };
+const tabs = {
+  charges: 'Cobranças', 'payment-links': 'Links de pagamento', 'api-keys': 'Chaves de API',
+  'webhook-endpoints': 'Endpoints de webhook', 'webhook-deliveries': 'Entregas',
 };
-const methodLabels = { PIX: 'Pix', CREDIT_CARD: 'Cartão simulado' };
-const attemptLabels = {
-  SUCCESS: 'Aprovada',
-  DECLINED: 'Recusada',
-  TECHNICAL_ERROR: 'Erro técnico',
-  CIRCUIT_OPEN: 'Gateway temporariamente suspenso',
-};
-const timeFormat = new Intl.DateTimeFormat('pt-BR', { timeStyle: 'medium' });
 
-function ResultDetails({ result }) {
-  const { data } = result;
-  return (
-    <>
-      <dl>
-        <div><dt>Gateway</dt><dd>{data.gatewayUsed}</dd></div>
-        <div><dt>Tempo total</dt><dd>{data.processingTimeMs} ms</dd></div>
-        <div><dt>Tentativas adicionais</dt><dd>{data.retries}</dd></div>
-      </dl>
-      {data.attempts.length > 0 && (
-        <ol className="attempts" aria-label="Tentativas">
-          {data.attempts.map((item, index) => (
-            <li key={index}>
-              <span>{item.gateway}</span><strong>{attemptLabels[item.outcome]}</strong>
-            </li>
-          ))}
-        </ol>
-      )}
-    </>
-  );
+async function api(path, { method = 'GET', data, key } = {}) {
+  const response = await fetch(`/dashboard/v1/${path}`, {
+    method,
+    headers: { ...(data ? { 'Content-Type': 'application/json' } : {}), ...(key ? { 'Idempotency-Key': key } : {}) },
+    body: data ? JSON.stringify(data) : undefined,
+  });
+  if (response.status === 204) return null;
+  const result = await response.json();
+  if (!response.ok) throw Object.assign(new Error(result.error ?? 'Não foi possível concluir a operação.'), { status: response.status });
+  return result;
 }
 
-function History({ entries, onClear }) {
-  const [status, setStatus] = useState('all');
-  const [method, setMethod] = useState('all');
-  const filtered = filterHistory(entries, status, method);
-
-  return (
-    <section className="panel history" aria-labelledby="history-heading">
-      <div className="section-header">
-        <div>
-          <h2 id="history-heading">Histórico da página</h2>
-          <p className="muted">Até 25 resultados nesta aba. Recarregar a página apaga a lista.</p>
-        </div>
-        <button type="button" className="secondary" disabled={!entries.length} onClick={onClear}>
-          Limpar histórico
-        </button>
-      </div>
-      <div className="history-filters">
-        <label>Resultado
-          <select value={status} onChange={(event) => setStatus(event.target.value)}>
-            <option value="all">Todos</option>
-            {Object.entries(statusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-          </select>
-        </label>
-        <label>Método no histórico
-          <select value={method} onChange={(event) => setMethod(event.target.value)}>
-            <option value="all">Todos</option>
-            {Object.entries(methodLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-          </select>
-        </label>
-      </div>
-      <p role="status" className="history-count">
-        {!entries.length ? 'Nenhuma simulação registrada.' :
-          !filtered.length ? 'Nenhum resultado corresponde aos filtros.' :
-            `Exibindo ${filtered.length} de ${entries.length} simulações.`}
-      </p>
-      <ul className="history-list">
-        {filtered.map(({ id, time, payment, result }) => {
-          const state = simulationStatus(result);
-          const amount = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: payment.currency }).format(payment.amount);
-          return (
-            <li key={id}>
-              <details>
-                <summary>
-                  <strong>{amount}</strong>{' · '}{methodLabels[payment.method]}{' · '}
-                  <time dateTime={new Date(time).toISOString()}>{timeFormat.format(time)}</time>
-                  <span className={`history-status ${state === 'approved' ? 'success' : 'error'}`}>
-                    {statusLabels[state]}
-                  </span>
-                </summary>
-                {createElement(ResultDetails, { result })}
-              </details>
-            </li>
-          );
-        })}
-      </ul>
-    </section>
-  );
-}
-
-function Dashboard() {
-  const [amount, setAmount] = useState('25,00');
-  const [currency, setCurrency] = useState('BRL');
-  const [method, setMethod] = useState('PIX');
-  const [pending, setPending] = useState(false);
-  const [reply, setReply] = useState(null);
-  const [amountError, setAmountError] = useState(false);
-  const [history, setHistory] = useState([]);
-  const amountInput = useRef(null);
-  const attempt = useRef(null);
-  const busy = useRef(false);
-
-  async function simulate(event) {
+function Access({ onAccess }) {
+  const [signup, setSignup] = useState(false);
+  const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState(false);
+  async function submit(event) {
     event.preventDefault();
-    if (busy.current) return;
-    const value = parseAmount(amount);
-    if (value === null) {
-      setAmountError(true);
-      amountInput.current.focus();
-      return;
-    }
-    busy.current = true;
-    if (!attempt.current) {
-      attempt.current = { payment: { amount: value, currency, method }, key: crypto.randomUUID() };
-    }
-    setPending(true);
-    setReply(null);
-
+    const { email, password } = Object.fromEntries(new FormData(event.currentTarget));
+    setBusy(true);
+    setMessage('');
     try {
-      const { payment, key } = attempt.current;
-      const result = await requestSimulation(payment, key);
-      if (!result.retryable) attempt.current = null;
-      if ('data' in result) {
-        const entry = { id: key, time: Date.now(), payment, result };
-        setHistory((entries) => addHistory(entries, entry));
-      }
-      setReply(result);
+      await api(signup ? 'signup' : 'login', { method: 'POST', data: { email, password } });
+      onAccess(await api('me'));
+    } catch (error) {
+      setMessage(error.message);
     } finally {
-      busy.current = false;
-      setPending(false);
+      setBusy(false);
     }
   }
-
-  return (
-    <main className="shell">
-      <header className="top">
-        <span className="brand">Orquestrador <span>/</span> Pagamentos</span>
-        <span className="badge">AMBIENTE SIMULADO</span>
-      </header>
-      <section className="intro">
-        <p className="eyebrow">LABORATÓRIO DE PAGAMENTOS</p>
-        <h1>Simule um pagamento</h1>
-        <p>Experimente o fluxo entre o gateway primário e o de contingência. Nenhum valor é cobrado.</p>
-      </section>
-      <div className="workspace">
-        <section className="panel" aria-labelledby="request-heading">
-          <h2 id="request-heading">Dados da simulação</h2>
-          <p className="muted">Não insira informações reais de pagamento.</p>
-          <form noValidate onSubmit={simulate}>
-            <fieldset disabled={pending || Boolean(reply?.retryable)}>
-              <div className="inputs">
-                <label>Valor
-                  <input type="text" inputMode="decimal" required
-                    ref={amountInput}
-                    aria-invalid={amountError}
-                    aria-describedby="amount-hint"
-                    value={amount} onChange={(event) => {
-                      setAmount(event.target.value);
-                      setAmountError(false);
-                    }} />
-                </label>
-                <label>Moeda
-                  <select value={currency} onChange={(event) => setCurrency(event.target.value)}>
-                    <option value="BRL">BRL</option><option value="USD">USD</option><option value="EUR">EUR</option>
-                  </select>
-                </label>
-              </div>
-              <p id="amount-hint" className={amountError ? 'hint invalid' : 'hint'} role={amountError ? 'alert' : undefined}>
-                {amountError ? 'Informe um valor de 0,01 a 1.000.000, com até duas casas decimais.' : 'Exemplo: 25,00.'}
-              </p>
-              <label>Método
-                <select value={method} onChange={(event) => setMethod(event.target.value)}>
-                  <option value="PIX">Pix</option><option value="CREDIT_CARD">Cartão simulado</option>
-                </select>
-              </label>
-            </fieldset>
-            <button className="submit" type="submit" disabled={pending}>
-              {pending ? 'Simulando…' : reply?.retryable ? 'Tentar novamente' : 'Simular pagamento'}
-            </button>
-            {reply?.retryable && (
-              <button className="secondary" type="button" onClick={() => {
-                attempt.current = null;
-                setReply(null);
-              }}>
-                Descartar tentativa sem resultado
-              </button>
-            )}
-          </form>
-        </section>
-        <section className="panel result" aria-labelledby="result-heading">
-          <h2 id="result-heading">Resultado</h2>
-          <p role="status" className={reply ? `notice ${reply.data?.success ? 'success' : 'error'}` : 'empty'}>
-            {pending ? 'Aguardando resposta dos gateways…' :
-              reply?.error ?? (reply ? statusLabels[simulationStatus(reply)] :
-                'O resultado e as tentativas aparecerão aqui após a simulação.')}
-          </p>
-          {reply?.data && createElement(ResultDetails, { result: reply })}
-        </section>
-      </div>
-      {createElement(History, { entries: history, onClear: () => setHistory([]) })}
-      <footer>DEMONSTRAÇÃO LOCAL <span>·</span> SEM INTEGRAÇÃO COM PROVEDORES REAIS</footer>
-    </main>
-  );
+  return <section className="panel login">
+    <h2>{signup ? 'Criar conta de lojista' : 'Acessar o painel'}</h2>
+    <form onSubmit={submit}>
+      <label>E-mail<input name="email" type="email" autoComplete="username" maxLength={254} required /></label>
+      <label>Senha<input name="password" type="password" autoComplete={signup ? 'new-password' : 'current-password'} minLength={signup ? 12 : 1} maxLength={128} required /></label>
+      <button disabled={busy}>{signup ? 'Criar conta' : 'Entrar'}</button>
+    </form>
+    <button type="button" className="secondary" disabled={busy} onClick={() => { setSignup(!signup); setMessage(''); }}>
+      {signup ? 'Já tenho uma conta' : 'Criar uma conta'}
+    </button>
+    {message && <p role="alert" className="notice error">{message}</p>}
+  </section>;
 }
 
-createRoot(document.getElementById('root')).render(createElement(Dashboard));
+function ChargeDetails({ charge }) {
+  return <div className="record">
+    <p><strong>{money.format(charge.amount_cents / 100)}</strong> · {charge.method} · {labels[charge.status]}</p>
+    <p>ID: <code>{charge.id}</code></p>
+    <p>Provedor: {charge.provider} · {new Date(charge.created_at).toLocaleString('pt-BR')}</p>
+    {charge.checkout_url && <a href={charge.checkout_url} target="_blank" rel="noreferrer">Abrir checkout de teste</a>}
+  </div>;
+}
+
+function Workspace({ merchant, onLogout }) {
+  const [tab, setTab] = useState('charges');
+  const [offset, setOffset] = useState(0);
+  const [revision, setRevision] = useState(0);
+  const [list, setList] = useState(null);
+  const [detail, setDetail] = useState(null);
+  const [metrics, setMetrics] = useState([]);
+  const [message, setMessage] = useState('');
+  const [secret, setSecret] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [method, setMethod] = useState('PIX');
+  const [provider, setProvider] = useState('sandbox');
+  const retry = useRef(new Map());
+  const paymentTab = tab === 'charges' || tab === 'payment-links';
+
+  useEffect(() => {
+    let live = true;
+    Promise.all([api(`${tab}?offset=${offset}`), api('metrics')]).then(([data, totals]) => {
+      if (live) {
+        setList(data);
+        setMetrics(totals);
+      }
+    }).catch((error) => {
+      if (live) setMessage(error.message);
+    });
+    return () => { live = false; };
+  }, [tab, offset, revision]);
+
+  const rows = list?.items ?? list ?? [];
+  const approved = metrics.find((entry) => entry.status === 'approved');
+  function reload() { setRevision((value) => value + 1); }
+  function changeTab(value) {
+    setList(null); setDetail(null); setSecret(''); setMessage(''); setOffset(0); setTab(value);
+  }
+  async function perform(work) {
+    setBusy(true); setMessage('');
+    try {
+      await work();
+    } catch (error) {
+      setMessage(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  function create(event) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const values = new FormData(form);
+    const data = paymentTab ? {
+      amount_cents: Number(values.get('amount_cents')), method, provider,
+      ...(method === 'PIX' && provider === 'mercado_pago' ? { payer_email: values.get('payer_email') } : {}),
+    } : Object.fromEntries(values);
+    const fingerprint = JSON.stringify([tab, data]);
+    let key;
+    if (paymentTab) {
+      key = retry.current.get(fingerprint) ?? crypto.randomUUID();
+      retry.current.set(fingerprint, key);
+    }
+    void perform(async () => {
+      const result = await api(tab, { method: 'POST', data, key });
+      retry.current.delete(fingerprint);
+      if (paymentTab) setDetail(result);
+      else { setSecret(result.key ?? result.secret); form.reset(); }
+      setOffset(0);
+      reload();
+    });
+  }
+  return <>
+    <section className="panel">
+      <div className="section-header">
+        <h2>{merchant.email}</h2>
+        <button className="secondary" disabled={busy} onClick={() => perform(async () => {
+          await api('logout', { method: 'POST' });
+          onLogout();
+        })}>Sair</button>
+      </div>
+      <dl className="totals">
+        <div><dt>Total de cobranças e links</dt><dd>{metrics.reduce((total, row) => total + row.count, 0)}</dd></div>
+        <div><dt>Aprovadas</dt><dd>{approved?.count ?? 0} · {money.format(Number(approved?.amount_cents ?? 0) / 100)}</dd></div>
+      </dl>
+    </section>
+    <nav aria-label="Áreas do painel" className="topics">
+      {Object.entries(tabs).map(([value, label]) => <button type="button" className="secondary" key={value}
+        aria-pressed={tab === value} disabled={busy} onClick={() => changeTab(value)}>{label}</button>)}
+    </nav>
+    <section className="panel">
+      <div className="section-header"><h2>{tabs[tab]}</h2>
+        <button className="secondary" disabled={busy} onClick={() => perform(async () => {
+          if (detail) setDetail(await api(`${tab}/${detail.id}`));
+          reload();
+        })}>Atualizar</button>
+      </div>
+      {message && <p role="alert" className="notice error">{message}</p>}
+      {tab !== 'webhook-deliveries' && <form key={tab} className="create-form" onSubmit={create}>
+        {paymentTab ? <>
+          <label>Valor em centavos<input name="amount_cents" type="number" min="1" max="100000000" required /></label>
+          <label>Método<select value={method} onChange={(event) => setMethod(event.target.value)}><option value="PIX">Pix</option><option value="CARD">Cartão</option></select></label>
+          <label>Provedor<select value={provider} onChange={(event) => setProvider(event.target.value)}><option value="sandbox">Sandbox local</option><option value="mercado_pago">Mercado Pago (teste)</option></select></label>
+          {provider === 'mercado_pago' && method === 'PIX' && <label>E-mail de teste do pagador<input name="payer_email" type="email" maxLength={254} required /></label>}
+        </> : tab === 'api-keys'
+          ? <label>Nome da chave<input name="name" maxLength={80} required /></label>
+          : <label>URL HTTPS do endpoint<input name="url" type="url" maxLength={2048} required /></label>}
+        <button disabled={busy}>{paymentTab ? 'Criar no sandbox' : 'Criar'}</button>
+      </form>}
+      {secret && <p role="status" className="notice success">Copie agora; não será exibido novamente: <code>{secret}</code></p>}
+      {detail && createElement(ChargeDetails, { charge: detail })}
+      {list === null ? <p role="status">Carregando…</p> : rows.length === 0 ? <p className="empty">Nenhum registro.</p> :
+        <ul className="saas-list">{rows.map((row) => <li key={row.id}>
+          {paymentTab ? <>
+            <span>{money.format(row.amount_cents / 100)} · {row.method} · {labels[row.status]}</span>
+            <button className="secondary" disabled={busy} onClick={() => perform(async () => setDetail(await api(`${tab}/${row.id}`)))}>Detalhes</button>
+          </> : tab === 'webhook-deliveries' ? <span>
+            {row.event.type} · {row.attempts} tentativa(s) · {row.delivered_at ? 'Entregue' : row.disabled_at ? 'Desativada' : row.attempts >= 6 ? 'Esgotada' : 'Aguardando'} {row.last_error && `· ${row.last_error}`} · <code>{row.id}</code>
+          </span> : <>
+            <span>{row.name ? `${row.name} · ${row.prefix}…` : row.url} {row.revoked_at || row.disabled_at ? '· Inativo' : ''}</span>
+            {!row.revoked_at && !row.disabled_at && <button className="secondary" disabled={busy} onClick={() => perform(async () => {
+              await api(`${tab}/${row.id}`, { method: 'DELETE' }); setSecret(''); reload();
+            })}>{tab === 'api-keys' ? 'Revogar' : 'Desativar'}</button>}
+          </>}
+        </li>)}</ul>}
+      <div className="topics">
+        {offset > 0 && <button className="secondary" onClick={() => setOffset(offset - 25)}>Anterior</button>}
+        {list?.next_offset != null && <button className="secondary" onClick={() => setOffset(list.next_offset)}>Próxima</button>}
+      </div>
+    </section>
+  </>;
+}
+
+function App() {
+  const [merchant, setMerchant] = useState(undefined);
+  useEffect(() => { api('me').then(setMerchant).catch(() => setMerchant(null)); }, []);
+  return <main className="shell saas-shell">
+    <header className="top"><span className="brand">Orquestrador <span>/</span> Pagamentos</span><span className="badge">AMBIENTE DE TESTE</span></header>
+    <section className="intro"><p className="eyebrow">PORTAL DO LOJISTA</p><h1>Pagamentos sandbox</h1><p>Crie cobranças Pix ou cartão, acompanhe resultados e teste integrações sem dados reais.</p></section>
+    {merchant === undefined ? <p role="status">Carregando…</p>
+      : merchant ? createElement(Workspace, { merchant, onLogout: () => setMerchant(null) })
+        : createElement(Access, { onAccess: setMerchant })}
+  </main>;
+}
+
+createRoot(document.getElementById('root')).render(createElement(App));

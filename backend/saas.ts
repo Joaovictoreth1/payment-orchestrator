@@ -1,0 +1,303 @@
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import type { Pool } from 'pg';
+import { authenticate, createApiKey, digest, login, session, signup } from './auth.ts';
+import { applyResult, createCharge, publicCharge, type Charge, type Providers } from './charges.ts';
+import { validMercadoSignature, type MercadoPago } from './providers.ts';
+import { endpointUrl, registerEndpoint } from './webhooks.ts';
+
+type Options = {
+  db: Pool; providers: Providers; baseUrl: string; encryptionKey: Buffer;
+  dashboardDir?: string; mercado?: MercadoPago; mercadoSecret?: string;
+};
+
+class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const media = {
+  json: 'application/json; charset=utf-8',
+  html: 'text/html; charset=utf-8',
+};
+const staticFiles = new Map([
+  ['/', ['index.html', media.html]],
+  ['/assets/dashboard.js', ['dashboard.js', 'text/javascript; charset=utf-8']],
+  ['/assets/dashboard.css', ['dashboard.css', 'text/css; charset=utf-8']],
+]);
+
+function send(res: ServerResponse, status: number, value: unknown, type = media.json) {
+  res.writeHead(status, {
+    'Content-Type': type, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': "default-src 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'",
+  });
+  res.end(status === 204 ? undefined : type === media.json ? JSON.stringify(value) : value as string | Buffer);
+}
+
+async function read(req: IncomingMessage, type: string) {
+  if (req.headers['content-type']?.split(';', 1)[0].trim().toLowerCase() !== type) {
+    throw new ApiError(415, 'Unsupported content type');
+  }
+  const limit = 16_384;
+  if (Number(req.headers['content-length']) > limit) throw new ApiError(413, 'Body too large');
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  // Do not destroy the socket before returning a structured error.
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    bytes += chunk.length;
+    if (bytes > limit) throw new ApiError(413, 'Body too large');
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString();
+}
+
+async function json(req: IncomingMessage, fields: string[]) {
+  const text = await read(req, 'application/json');
+  let value: Record<string, unknown>;
+  try {
+    value = JSON.parse(text);
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error();
+  } catch {
+    throw new ApiError(400, 'Invalid JSON object');
+  }
+  if (Object.keys(value).some((key) => !fields.includes(key))) throw new ApiError(400, 'Unexpected field');
+  return value;
+}
+
+function string(value: unknown, label: string, max: number, min = 1) {
+  if (typeof value !== 'string' || value.length < min || value.length > max || value.includes('\0')) {
+    throw new ApiError(400, `Invalid ${label}`);
+  }
+  return value;
+}
+
+function email(value: unknown) {
+  const normalized = string(value, 'email', 254).trim().toLowerCase();
+  if (!emailPattern.test(normalized)) throw new ApiError(400, 'Invalid email');
+  return normalized;
+}
+
+function page(search: URLSearchParams) {
+  const limit = Number(search.get('limit') ?? 25);
+  const offset = Number(search.get('offset') ?? 0);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100 || !Number.isInteger(offset) || offset < 0 || offset > 1_000_000) {
+    throw new ApiError(400, 'Invalid pagination');
+  }
+  return { limit, offset };
+}
+
+function paginated<T>(rows: T[], { limit, offset }: ReturnType<typeof page>) {
+  return { items: rows.slice(0, limit), next_offset: rows.length > limit ? offset + limit : null };
+}
+
+function authCookie(req: IncomingMessage) {
+  return req.headers.cookie?.split(';').map((part) => part.trim()).find((part) => part.startsWith('payment_session='))?.slice(16);
+}
+
+function checkout(res: ServerResponse, charge: Charge) {
+  const amount = (charge.amount_cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+  const message = { pending: 'Aguardando pagamento', processing: 'Preparando cobrança', approved: 'Pagamento aprovado', declined: 'Pagamento recusado', unknown: 'Status desconhecido' }[charge.status];
+  const buttons = charge.status === 'pending' ? `<form method="post">
+    <button name="outcome" value="approved">${charge.method === 'PIX' ? 'Simular Pix pago' : 'Simular aprovação'}</button>
+    <button name="outcome" value="declined">Simular recusa</button></form>` : '';
+  send(res, 200, `<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Checkout de teste</title><link rel="stylesheet" href="/assets/dashboard.css"><main class="saas-shell"><section class="panel"><h1>Checkout de teste</h1><p>Nenhum dinheiro será movimentado.</p><p>${amount} · ${charge.method === 'PIX' ? 'Pix' : 'Cartão'}</p><p role="status">${message}</p>${buttons}</section></main></html>`, media.html);
+}
+
+export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashboardDir, mercado, mercadoSecret }: Options) {
+  const secure = new URL(baseUrl).protocol === 'https:' ? '; Secure' : '';
+  const cookie = (value: string, maxAge: number) => `payment_session=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure}`;
+  const authAttempts = new Map<string, { count: number; reset: number }>();
+  let activeAuth = 0;
+
+  async function handle(req: IncomingMessage, res: ServerResponse) {
+    if (!req.url?.startsWith('/')) throw new ApiError(404, 'Not found');
+    const { pathname: path, searchParams } = new URL(req.url, baseUrl);
+    const method = req.method;
+    if (method === 'GET' && path === '/health') {
+      await db.query('SELECT 1');
+      return send(res, 200, { status: 'ok' });
+    }
+    const asset = method === 'GET' && dashboardDir ? staticFiles.get(path) : undefined;
+    if (asset && dashboardDir) return send(res, 200, await readFile(join(dashboardDir, asset[0])), asset[1]);
+
+    if (method === 'POST' && path === '/webhooks/mercado-pago') {
+      if (!mercado || !mercadoSecret) throw new ApiError(404, 'Not found');
+      const id = searchParams.get('data.id') ?? '';
+      const signature = req.headers['x-signature'];
+      const requestId = req.headers['x-request-id'];
+      if (!validMercadoSignature(mercadoSecret, typeof signature === 'string' ? signature : undefined,
+        typeof requestId === 'string' ? requestId : undefined, id)) throw new ApiError(401, 'Invalid signature');
+      const payment = await mercado.getPayment(id);
+      if (uuid.test(payment.external_reference)) {
+        const { rows } = await db.query<Charge>(
+          "SELECT * FROM charges WHERE id = $1 AND provider = 'mercado_pago'", [payment.external_reference],
+        );
+        if (rows[0]) await applyResult(db, rows[0], mercado.webhookResult(rows[0], payment));
+      }
+      return send(res, 204, null);
+    }
+
+    const checkoutId = path.match(/^\/checkout\/([^/]+)$/)?.[1];
+    if (checkoutId && uuid.test(checkoutId) && (method === 'GET' || method === 'POST')) {
+      const { rows } = await db.query<Charge>("SELECT * FROM charges WHERE id = $1 AND provider = 'sandbox'", [checkoutId]);
+      const charge = rows[0];
+      if (!charge) throw new ApiError(404, 'Not found');
+      if (method === 'GET') return checkout(res, charge);
+      const result = new URLSearchParams(await read(req, 'application/x-www-form-urlencoded')).get('outcome');
+      if (result !== 'approved' && result !== 'declined') throw new ApiError(400, 'Invalid outcome');
+      if (charge.status !== 'processing') await applyResult(db, charge, { status: result });
+      return checkout(res, (await db.query<Charge>('SELECT * FROM charges WHERE id = $1', [checkoutId])).rows[0]);
+    }
+
+    const dashboard = path.startsWith('/dashboard/v1/');
+    if (dashboard && method !== 'GET' && req.headers.origin && req.headers.origin !== baseUrl) {
+      throw new ApiError(403, 'Invalid origin');
+    }
+    if (method === 'POST' && (path === '/dashboard/v1/signup' || path === '/dashboard/v1/login')) {
+      const ip = req.socket.remoteAddress ?? 'unknown';
+      const now = Date.now();
+      for (const [address, attempt] of authAttempts) if (attempt.reset <= now) authAttempts.delete(address);
+      const attempt = authAttempts.get(ip) ?? { count: 0, reset: now + 60_000 };
+      if (attempt.count >= 15 || activeAuth >= 4 || (!authAttempts.has(ip) && authAttempts.size >= 20_000)) {
+        throw new ApiError(429, 'Too many authentication attempts');
+      }
+      attempt.count++;
+      authAttempts.set(ip, attempt);
+      activeAuth++;
+      try {
+        const creating = path.endsWith('/signup');
+        const input = await json(req, ['email', 'password']);
+        const address = email(input.email);
+        const password = string(input.password, 'password', 128, creating ? 12 : 1);
+        const merchant = creating ? await signup(db, address, password) : await login(db, address, password);
+        if (!merchant) throw new ApiError(creating ? 409 : 401, creating ? 'Email already registered' : 'Invalid credentials');
+        res.setHeader('Set-Cookie', cookie(await session(db, merchant), 43_200));
+        return send(res, creating ? 201 : 200, { id: merchant });
+      } finally {
+        activeAuth--;
+      }
+    }
+
+    if (!dashboard && !path.startsWith('/api/v1/')) throw new ApiError(404, 'Not found');
+    const credential = dashboard ? authCookie(req) : req.headers.authorization?.match(/^Bearer (\S+)$/i)?.[1];
+    const merchant = await authenticate(db, credential, dashboard ? 'session' : 'api');
+    if (!merchant) throw new ApiError(401, 'Authentication required');
+    const resource = path.slice(dashboard ? '/dashboard/v1/'.length : '/api/v1/'.length);
+
+    if (dashboard && resource === 'logout' && method === 'POST') {
+      await db.query('DELETE FROM sessions WHERE token_hash = $1', [digest(credential!)]);
+      res.setHeader('Set-Cookie', cookie('', 0));
+      return send(res, 204, null);
+    }
+    if (dashboard && resource === 'me' && method === 'GET') {
+      const { rows } = await db.query('SELECT id, email FROM merchants WHERE id = $1', [merchant]);
+      return send(res, 200, rows[0]);
+    }
+    if (dashboard && resource === 'metrics' && method === 'GET') {
+      const { rows } = await db.query(`
+        SELECT status, count(*)::int AS count, sum(amount_cents)::text AS amount_cents
+        FROM charges WHERE merchant_id = $1 GROUP BY status ORDER BY status`, [merchant]);
+      return send(res, 200, rows);
+    }
+
+    const [collection, id, ...rest] = resource.split('/');
+    if (rest.length || (id !== undefined && !uuid.test(id))) throw new ApiError(404, 'Not found');
+    if (collection === 'charges' || collection === 'payment-links') {
+      const kind = collection === 'charges' ? 'charge' : 'payment_link';
+      if (method === 'GET' && id) {
+        const { rows } = await db.query<Charge>('SELECT * FROM charges WHERE merchant_id = $1 AND kind = $2 AND id = $3', [merchant, kind, id]);
+        if (!rows[0]) throw new ApiError(404, 'Not found');
+        return send(res, 200, publicCharge(rows[0]));
+      }
+      if (method === 'GET') {
+        const paging = page(searchParams);
+        const { rows } = await db.query<Charge>(`
+          SELECT * FROM charges WHERE merchant_id = $1 AND kind = $2
+          ORDER BY created_at DESC, id DESC LIMIT $3 OFFSET $4`, [merchant, kind, paging.limit + 1, paging.offset]);
+        return send(res, 200, paginated(rows.map(publicCharge), paging));
+      }
+      if (method === 'POST' && !id) {
+        const key = req.headers['idempotency-key'];
+        if (typeof key !== 'string' || !/^[\w.:-]{1,128}$/.test(key)) throw new ApiError(400, 'Valid Idempotency-Key required');
+        const input = await json(req, ['amount_cents', 'method', 'provider', 'payer_email']);
+        const amount = input.amount_cents;
+        const paymentMethod = input.method;
+        const provider = input.provider ?? 'sandbox';
+        if (typeof amount !== 'number' || !Number.isInteger(amount) || amount < 1 || amount > 100_000_000) throw new ApiError(400, 'Invalid amount_cents');
+        if (paymentMethod !== 'PIX' && paymentMethod !== 'CARD') throw new ApiError(400, 'Invalid payment method');
+        if (provider !== 'sandbox' && provider !== 'mercado_pago') throw new ApiError(400, 'Invalid provider');
+        const payer = provider === 'mercado_pago' && paymentMethod === 'PIX' ? email(input.payer_email) : null;
+        if (payer === null && input.payer_email !== undefined) throw new ApiError(400, 'payer_email is only used for Mercado Pago Pix');
+        const { charge, created, conflict } = await createCharge(db, providers, merchant, key, {
+          kind, amount_cents: amount, method: paymentMethod, provider, payer_email: payer,
+        });
+        if (conflict) throw new ApiError(409, 'Idempotency key already used with another request');
+        if (!charge) throw new ApiError(503, 'Provider disabled or unavailable');
+        return send(res, created ? 201 : 200, publicCharge(charge));
+      }
+    }
+
+    if (dashboard && collection === 'api-keys') {
+      if (method === 'POST' && !id) {
+        const input = await json(req, ['name']);
+        return send(res, 201, await createApiKey(db, merchant, string(input.name, 'name', 80)));
+      }
+      if (method === 'GET' && !id) {
+        const { rows } = await db.query('SELECT id, name, prefix, created_at, revoked_at FROM api_keys WHERE merchant_id = $1 ORDER BY created_at DESC', [merchant]);
+        return send(res, 200, rows);
+      }
+      if (method === 'DELETE' && id) {
+        const { rowCount } = await db.query('UPDATE api_keys SET revoked_at = COALESCE(revoked_at, now()) WHERE merchant_id = $1 AND id = $2', [merchant, id]);
+        if (rowCount) return send(res, 204, null);
+      }
+    }
+
+    if (dashboard && collection === 'webhook-endpoints') {
+      if (method === 'GET' && !id) {
+        const { rows } = await db.query('SELECT id, url, created_at, disabled_at FROM webhook_endpoints WHERE merchant_id = $1 ORDER BY created_at DESC', [merchant]);
+        return send(res, 200, rows);
+      }
+      if (method === 'POST' && !id) {
+        const input = await json(req, ['url']);
+        let url: URL;
+        try {
+          url = endpointUrl(string(input.url, 'url', 2048));
+        } catch {
+          throw new ApiError(400, 'Use an HTTPS public hostname without credentials, port, or fragment');
+        }
+        return send(res, 201, await registerEndpoint(db, merchant, url, encryptionKey));
+      }
+      if (method === 'DELETE' && id) {
+        const { rowCount } = await db.query('UPDATE webhook_endpoints SET disabled_at = COALESCE(disabled_at, now()) WHERE merchant_id = $1 AND id = $2', [merchant, id]);
+        if (rowCount) return send(res, 204, null);
+      }
+    }
+
+    if (dashboard && collection === 'webhook-deliveries' && method === 'GET' && !id) {
+      const paging = page(searchParams);
+      const { rows } = await db.query(`
+        SELECT d.id, e.id AS endpoint_id, d.payload::jsonb AS event, d.attempts, d.next_attempt_at,
+        d.delivered_at, d.last_error, d.last_status, d.created_at, e.disabled_at
+        FROM webhook_deliveries d JOIN webhook_endpoints e ON e.id = d.endpoint_id
+        WHERE e.merchant_id = $1 ORDER BY d.created_at DESC, d.id DESC LIMIT $2 OFFSET $3`, [merchant, paging.limit + 1, paging.offset]);
+      return send(res, 200, paginated(rows, paging));
+    }
+    throw new ApiError(404, 'Not found');
+  }
+
+  return createServer({ requestTimeout: 15_000, headersTimeout: 10_000 }, (req, res) => {
+    void handle(req, res).catch((error: unknown) => {
+      req.resume();
+      if (error instanceof ApiError) return send(res, error.status, { error: error.message });
+      console.error('Request failed');
+      return send(res, 500, { error: 'Internal error' });
+    });
+  });
+}
