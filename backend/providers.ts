@@ -20,14 +20,20 @@ export interface Provider {
   reconcileRefund?(paymentId: string, amountCents: number, key: string, refundId: string | null): Promise<RefundResult>;
 }
 
-export function sandboxCheckoutUrl(baseUrl: string, id: string) {
-  return `${baseUrl}/checkout/${id}`;
+const checkoutSignature = (key: Buffer, id: string) => createHmac('sha256', key).update('sandbox-checkout:v1:' + id).digest('base64url');
+
+export function sandboxCheckoutUrl(baseUrl: string, id: string, key: Buffer) {
+  return `${baseUrl}/checkout/${id}.${checkoutSignature(key, id)}`;
 }
 
-export function sandbox(baseUrl: string): Provider {
+export function validSandboxCheckout(id: string, signature: string, key: Buffer) {
+  return /^[\w-]{43}$/.test(signature) && timingSafeEqual(Buffer.from(signature), Buffer.from(checkoutSignature(key, id)));
+}
+
+export function sandbox(baseUrl: string, key: Buffer): Provider {
   return {
     async create({ id }) {
-      return { status: 'pending', checkout_url: sandboxCheckoutUrl(baseUrl, id) };
+      return { status: 'pending', checkout_url: sandboxCheckoutUrl(baseUrl, id, key) };
     },
     async reconcile() {
       return undefined;

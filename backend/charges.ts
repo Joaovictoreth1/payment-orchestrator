@@ -75,12 +75,12 @@ export async function applyResult(db: Pool, charge: Charge, result: ProviderResu
   });
 }
 
-export async function createSandboxBillingCharge(client: PoolClient, baseUrl: string, merchant: string, customer: string, amount: number) {
+export async function createSandboxBillingCharge(client: PoolClient, baseUrl: string, merchant: string, customer: string, amount: number, key: Buffer) {
   const id = randomUUID();
   const { rows: [charge] } = await client.query<Charge>(`
     INSERT INTO charges (id, merchant_id, amount_cents, method, provider, kind, status, checkout_url, customer_id)
     VALUES ($1, $2, $3, 'PIX', 'sandbox', 'charge', $4, $5, $6) RETURNING *`,
-  [id, merchant, amount, amount === 0 ? 'approved' : 'pending', amount === 0 ? null : sandboxCheckoutUrl(baseUrl, id), customer]);
+  [id, merchant, amount, amount === 0 ? 'approved' : 'pending', amount === 0 ? null : sandboxCheckoutUrl(baseUrl, id, key), customer]);
   await recordEvent(client, merchant, id, 'created');
   if (amount > 0) await recordEvent(client, merchant, id, 'provider_submitted', { provider: 'sandbox' });
   await recordEvent(client, merchant, id, amount === 0 ? 'paid' : 'pending');

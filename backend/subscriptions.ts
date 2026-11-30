@@ -5,6 +5,7 @@ import { recordEvent } from './charge-events.ts';
 import { discountedAmount } from './coupons.ts';
 import { transaction } from './db.ts';
 import { queueMail } from './email.ts';
+import { sandboxCheckoutUrl } from './providers.ts';
 import { queueEvent } from './webhooks.ts';
 
 type Subscription = {
@@ -50,7 +51,7 @@ export async function scheduleCancellation(db: Pool, merchant: string, id: strin
   });
 }
 
-export async function billSubscriptionOne(db: Pool, baseUrl: string) {
+export async function billSubscriptionOne(db: Pool, baseUrl: string, key: Buffer) {
   return transaction(db, async (client) => {
     const { rows: [job] } = await client.query<Subscription & {
       merchant_id: string; amount_cents: number; interval: 'month' | 'year'; trial_days: number; period_number: number; charge_status: string | null;
@@ -69,7 +70,7 @@ export async function billSubscriptionOne(db: Pool, baseUrl: string) {
       return true;
     }
     const amount = discountedAmount(job.amount_cents, job.period_number, job.discount_kind, job.discount_value, job.discount_periods);
-    const charge = await createSandboxBillingCharge(client, baseUrl, job.merchant_id, job.customer_id, amount);
+    const charge = await createSandboxBillingCharge(client, baseUrl, job.merchant_id, job.customer_id, amount, key);
     await client.query(`INSERT INTO subscription_periods (merchant_id, subscription_id, period_number, period_start, charge_id)
       VALUES ($1, $2, $3, $4, $5)`, [job.merchant_id, job.id, job.period_number, job.next_bill_at, charge.id]);
     const missed = job.current_charge_id && !['approved', 'partially_refunded', 'refunded'].includes(job.charge_status ?? '');
@@ -88,10 +89,10 @@ export async function retrySubscriptionOne(db: Pool, baseUrl: string, key: Buffe
   return transaction(db, async (client) => {
     const { rows: [job] } = await client.query<{
       id: string; merchant_id: string; customer_id: string; current_charge_id: string; dunning_attempt: number;
-      charge_status: string; amount_cents: number; checkout_url: string; email: string;
+      charge_status: string; amount_cents: number; email: string;
     }>(`
       SELECT s.id, s.merchant_id, s.customer_id, s.current_charge_id, s.dunning_attempt, c.status AS charge_status,
-        c.amount_cents, c.checkout_url, COALESCE(c.payer_email, customer.email) AS email
+        c.amount_cents, COALESCE(c.payer_email, customer.email) AS email
       FROM subscriptions s JOIN charges c ON c.merchant_id = s.merchant_id AND c.id = s.current_charge_id
       JOIN customers customer ON customer.merchant_id = s.merchant_id AND customer.id = s.customer_id
       WHERE s.status = 'past_due' AND s.dunning_at <= now()
@@ -114,7 +115,7 @@ export async function retrySubscriptionOne(db: Pool, baseUrl: string, key: Buffe
       await queueEvent(client, job.merchant_id, 'subscription.canceled', canceled, null);
     } else {
       const replacement = job.charge_status === 'declined'
-        ? await createSandboxBillingCharge(client, baseUrl, job.merchant_id, job.customer_id, job.amount_cents) : null;
+        ? await createSandboxBillingCharge(client, baseUrl, job.merchant_id, job.customer_id, job.amount_cents, key) : null;
       const current = replacement?.id ?? job.current_charge_id;
       await client.query(`
         UPDATE subscriptions SET dunning_attempt = $3, current_charge_id = $4,
@@ -123,7 +124,7 @@ export async function retrySubscriptionOne(db: Pool, baseUrl: string, key: Buffe
       await queueEvent(client, job.merchant_id, 'subscription.retry', { id: job.id, charge_id: current, attempt }, null);
       if (job.email) await queueMail(client, key, job.merchant_id, `dunning:retry:${job.id}:${job.current_charge_id}:${attempt}`, {
         to: job.email, subject: 'Nova tentativa de pagamento de teste · Orquestrador',
-        text: `Tentativa sandbox ${attempt} de 3. Abra o checkout de teste:\n${replacement?.checkout_url ?? job.checkout_url}`,
+        text: `Tentativa sandbox ${attempt} de 3. Abra o checkout de teste:\n${sandboxCheckoutUrl(baseUrl, current, key)}`,
       });
     }
     return true;
