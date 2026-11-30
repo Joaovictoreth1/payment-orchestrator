@@ -4,6 +4,7 @@ import { digest } from './auth.ts';
 import { recordEvent } from './charge-events.ts';
 import { transaction } from './db.ts';
 import type { Payment, Provider, ProviderResult, Status } from './providers.ts';
+import { sandboxCheckoutUrl } from './providers.ts';
 import { queueEvent } from './webhooks.ts';
 
 export type Charge = Payment & {
@@ -48,15 +49,12 @@ export async function applyResult(db: Pool, charge: Charge, result: ProviderResu
   });
 }
 
-export async function createBillingCharge(client: PoolClient, provider: Provider, merchant: string, customer: string, amount: number) {
+export async function createSandboxBillingCharge(client: PoolClient, baseUrl: string, merchant: string, customer: string, amount: number) {
   const id = randomUUID();
-  const payment: Payment = { id, amount_cents: amount, method: 'PIX', payer_email: null };
-  const result = await provider.create(payment);
-  if (result.status !== 'pending' || !result.checkout_url) throw new Error('Expected hosted sandbox checkout');
   const { rows: [charge] } = await client.query<Charge>(`
     INSERT INTO charges (id, merchant_id, amount_cents, method, provider, kind, status, checkout_url, customer_id)
     VALUES ($1, $2, $3, 'PIX', 'sandbox', 'charge', 'pending', $4, $5) RETURNING *`,
-  [id, merchant, amount, result.checkout_url, customer]);
+  [id, merchant, amount, sandboxCheckoutUrl(baseUrl, id), customer]);
   await recordEvent(client, merchant, id, 'created');
   await recordEvent(client, merchant, id, 'provider_submitted', { provider: 'sandbox' });
   await recordEvent(client, merchant, id, 'pending');

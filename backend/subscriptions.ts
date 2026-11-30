@@ -1,8 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
-import { createBillingCharge, publicCharge } from './charges.ts';
+import { createSandboxBillingCharge, publicCharge } from './charges.ts';
 import { transaction } from './db.ts';
-import type { Provider } from './providers.ts';
 import { queueEvent } from './webhooks.ts';
 
 type Subscription = {
@@ -37,7 +36,7 @@ export async function scheduleCancellation(db: Pool, merchant: string, id: strin
   });
 }
 
-export async function billSubscriptionOne(db: Pool, sandbox: Provider) {
+export async function billSubscriptionOne(db: Pool, baseUrl: string) {
   return transaction(db, async (client) => {
     const { rows: [job] } = await client.query<Subscription & {
       merchant_id: string; amount_cents: number; interval: 'month' | 'year'; period_number: number; charge_status: string | null;
@@ -54,7 +53,7 @@ export async function billSubscriptionOne(db: Pool, sandbox: Provider) {
       await queueEvent(client, job.merchant_id, 'subscription.canceled', canceled, null);
       return true;
     }
-    const charge = await createBillingCharge(client, sandbox, job.merchant_id, job.customer_id, job.amount_cents);
+    const charge = await createSandboxBillingCharge(client, baseUrl, job.merchant_id, job.customer_id, job.amount_cents);
     await client.query(`INSERT INTO subscription_periods (merchant_id, subscription_id, period_number, period_start, charge_id)
       VALUES ($1, $2, $3, $4, $5)`, [job.merchant_id, job.id, job.period_number, job.next_bill_at, charge.id]);
     const missed = job.current_charge_id && !['approved', 'partially_refunded', 'refunded'].includes(job.charge_status ?? '');

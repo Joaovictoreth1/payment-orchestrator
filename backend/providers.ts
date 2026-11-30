@@ -20,10 +20,14 @@ export interface Provider {
   reconcileRefund?(paymentId: string, amountCents: number, key: string, refundId: string | null): Promise<RefundResult>;
 }
 
+export function sandboxCheckoutUrl(baseUrl: string, id: string) {
+  return `${baseUrl}/checkout/${id}`;
+}
+
 export function sandbox(baseUrl: string): Provider {
   return {
     async create({ id }) {
-      return { status: 'pending', checkout_url: `${baseUrl}/checkout/${id}` };
+      return { status: 'pending', checkout_url: sandboxCheckoutUrl(baseUrl, id) };
     },
     async reconcile() {
       return undefined;

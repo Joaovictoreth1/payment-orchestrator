@@ -49,7 +49,7 @@ let working: Promise<unknown> | undefined;
 const worker = setInterval(() => {
   if (working) return;
   working = Promise.allSettled([deliverOne(db, encryptionKey), reconcileOne(db, providers), reconcileRefundOne(db, providers),
-    billSubscriptionOne(db, providers.sandbox)])
+    billSubscriptionOne(db, baseUrl)])
     .then((results) => {
       if (results.some(({ status }) => status === 'rejected')) console.error('Background database job failed');
     }).finally(() => { working = undefined; });

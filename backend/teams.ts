@@ -43,7 +43,7 @@ export async function acceptInvite(db: Pool, secret: string, password: string | 
       user = (await client.query<{ id: string }>('SELECT id FROM users WHERE id = $1 AND email = $2', [currentUser, invite.email])).rows[0]?.id;
     } else if (password) {
       const exists = (await client.query('SELECT 1 FROM users WHERE email = $1', [invite.email])).rowCount;
-      user = exists ? await login(client, invite.email, password) : password.length >= 12 ? await insertUser(client, invite.email, password) : undefined;
+      user = exists || password.length < 12 ? await login(client, invite.email, password) : await insertUser(client, invite.email, password);
     }
     if (!user) return { error: 'credentials' as const };
     await lockMerchant(client, invite.merchant_id);
