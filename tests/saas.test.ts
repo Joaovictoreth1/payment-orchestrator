@@ -208,11 +208,20 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
       request(`/api/v1/charges/${id}/refunds`, { key, idempotency, body: amount === undefined ? {} : { amount_cents: amount } });
     assert.equal((await refund(first.id, 'refund-a', 800, bKey.key)).status, 404);
     assert.equal((await refund(link.id, 'refund-a', 800)).status, 404);
+    const dashboardRefund = (idempotency?: string) => request(`/dashboard/v1/charges/${first.id}/refunds`, {
+      cookie: a.cookie, idempotency, body: { amount_cents: 800 },
+    });
+    assert.equal((await dashboardRefund()).status, 400);
     const partials = await Promise.all([refund(first.id, 'refund-a', 800), refund(first.id, 'refund-b', 800)]);
     assert.deepEqual(partials.map(({ status }) => status).sort(), [201, 409]);
     const successfulKey = partials[0].status === 201 ? 'refund-a' : 'refund-b';
     const partial = await partials.find(({ status }) => status === 201)!.json();
     assert.deepEqual(await (await refund(first.id, successfulKey, 800)).json(), partial);
+    const replays = await Promise.all([dashboardRefund(successfulKey), dashboardRefund(successfulKey)]);
+    for (const replay of replays) {
+      assert.equal(replay.status, 200);
+      assert.deepEqual(await replay.json(), partial);
+    }
     assert.equal((await refund(first.id, successfulKey, 801)).status, 409);
     assert.equal((await (await request(`/api/v1/charges/${first.id}`, { key: aKey.key })).json()).status, 'partially_refunded');
     assert.equal((await (await refund(first.id, 'remainder')).json()).amount_cents, 450);

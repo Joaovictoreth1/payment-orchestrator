@@ -26,9 +26,10 @@ export async function insertUser(db: PoolClient, email: string, password: string
 
 export async function signup(db: Pool, email: string, password: string) {
   return transaction(db, async (client) => {
-    const user = await insertUser(client, email, password);
+    const user = await insertUser(client, email, password) ?? await login(client, email, password);
     if (!user) return;
-    await client.query('INSERT INTO merchants (id, email) VALUES ($1, $2)', [user, email]);
+    const merchant = await client.query('INSERT INTO merchants (id, email) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING', [user, email]);
+    if (!merchant.rowCount) return;
     await client.query("INSERT INTO merchant_members VALUES ($1, $1, 'owner')", [user]);
     return user;
   });

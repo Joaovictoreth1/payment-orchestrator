@@ -84,6 +84,12 @@ test('teams enforce roles, one-use invites, tenant switching and append-only aud
     const accept = (token: string, cookie?: string, provided?: string) => req('accept-invite', {
       cookie, data: { token, ...(provided ? { password: provided } : {}) },
     });
+    const unused = await invite(a.cookie, `${randomUUID()}@example.com`, 'viewer');
+    const wrongExisting = await accept(inviteViewer.token, undefined, 'short');
+    const invalidNew = await accept(unused.token, undefined, 'short');
+    assert.equal(wrongExisting.status, 401);
+    assert.equal(invalidNew.status, 401);
+    assert.deepEqual(await wrongExisting.json(), await invalidNew.json());
     assert.equal((await accept(inviteViewer.token, a.cookie)).status, 401);
     const joined = await accept(inviteViewer.token, b.cookie);
     assert.equal(joined.status, 200);
@@ -104,6 +110,11 @@ test('teams enforce roles, one-use invites, tenant switching and append-only aud
     assert.equal((await req('switch-merchant', { cookie: guest, data: { merchant_id: b.id } })).status, 204);
     assert.equal((await (await req('me', { cookie: guest })).json()).role, 'owner');
     assert.equal((await req(`members/${a.id}`, { cookie: a.cookie, method: 'DELETE' })).status, 409);
+    assert.equal((await req('switch-merchant', { cookie: guest, data: { merchant_id: a.id } })).status, 204);
+    assert.equal((await req(`members/${b.id}`, { cookie: a.cookie, method: 'DELETE' })).status, 204);
+    assert.equal((await req('charges', { cookie: guest })).status, 403);
+    assert.equal((await req('switch-merchant', { cookie: guest, data: { merchant_id: a.id } })).status, 404);
+    assert.equal((await req('switch-merchant', { cookie: guest, data: { merchant_id: b.id } })).status, 204);
 
     const expired = await invite(a.cookie, `${randomUUID()}@example.com`, 'viewer');
     await db.query("UPDATE merchant_invites SET expires_at = now() - interval '1 minute' WHERE id = $1", [expired.id]);
@@ -116,9 +127,20 @@ test('teams enforce roles, one-use invites, tenant switching and append-only aud
     const adminAccount = await (await req('me', { cookie: admin })).json();
     assert.equal(adminAccount.email, adminEmail);
     assert.equal(adminAccount.role, 'admin');
+    const createOwnMerchant = (password: string) => req('signup', { data: { email: adminEmail, password } });
+    assert.equal((await createOwnMerchant('an incorrect password')).status, 409);
+    const attempts = await Promise.all([createOwnMerchant(password), createOwnMerchant(password)]);
+    assert.deepEqual(attempts.map(({ status }) => status).sort(), [201, 409]);
+    const newOwner = cookieOf(attempts.find(({ status }) => status === 201)!);
+    const newAccount = await (await req('me', { cookie: newOwner })).json();
+    assert.equal(newAccount.user_id, adminAccount.user_id);
+    assert.equal(newAccount.id, adminAccount.user_id);
+    assert.equal(newAccount.role, 'owner');
+    assert.equal(newAccount.merchants.find(({ id }: { id: string }) => id === a.id).role, 'admin');
     assert.equal((await req('invites', { cookie: admin, data: { email: b.email, role: 'owner' } })).status, 403);
     assert.equal((await req(`members/${b.id}`, { cookie: admin, method: 'PATCH', data: { role: 'owner' } })).status, 403);
     const key = await item('api-keys', admin, { name: 'API de teste' });
+    assert.equal((await req('members', { key: key.key })).status, 404);
     const endpoint = await item('webhook-endpoints', admin, { url: 'https://example.com/events' });
     const filtered = await (await req(`audit-log?action=key.created&actor_id=${adminAccount.user_id}`, { cookie: admin })).json();
     assert.deepEqual(filtered.items.map((row: { actor_id: string; target_id: string; ip: string }) => [row.actor_id, row.target_id, row.ip]),
@@ -139,13 +161,20 @@ test('teams enforce roles, one-use invites, tenant switching and append-only aud
     assert.equal(started.status, 201);
     const subscription = await started.json();
     assert.equal((await req(`subscriptions/${subscription.id}/cancel`, { cookie: b.cookie, method: 'POST' })).status, 404);
-    const runBill = () => billSubscriptionOne(db, options.providers.sandbox);
+    const runBill = () => billSubscriptionOne(db, origin);
     assert.deepEqual((await Promise.all([runBill(), runBill()])).sort(), [false, true]);
     const getSub = async () => (await req(`subscriptions/${subscription.id}`, { key: key.key })).json();
     const initialPeriod = await getSub();
     assert.ok(initialPeriod.current_charge_id);
-    assert.equal(await runBill(), false);
-    assert.equal((await (await req(`charges/${initialPeriod.current_charge_id}`, { key: key.key })).json()).amount_cents, 2500);
+    const restarted = openDatabase(connection!);
+    try {
+      assert.equal(await billSubscriptionOne(restarted, origin), false);
+    } finally {
+      await restarted.end();
+    }
+    const billedCharge = await (await req(`charges/${initialPeriod.current_charge_id}`, { key: key.key })).json();
+    assert.equal(billedCharge.amount_cents, 2500);
+    assert.equal(billedCharge.checkout_url, `${origin}/checkout/${billedCharge.id}`);
     const checkout = (id: string, outcome: string) => fetch(app.url + `/checkout/${id}`, {
       method: 'POST', body: new URLSearchParams({ outcome }),
     });
