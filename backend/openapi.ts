@@ -7,16 +7,22 @@ const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
 const nullable = (schema: object) => ({ anyOf: [schema, { type: 'null' }] });
 const paged = (schema: object) => shape({ items: { type: 'array', items: schema }, next_offset: nullable({ type: 'integer' }) }, ['items', 'next_offset']);
 const statuses = ['processing', 'pending', 'approved', 'declined', 'unknown', 'partially_refunded', 'refunded'];
-const payment = shape({
-  amount_cents: amount, customer_id: id, method: { enum: ['PIX', 'CARD'] }, provider: { enum: ['sandbox', 'mercado_pago'], default: 'sandbox' },
-  payer_email: { type: 'string', format: 'email', description: 'Obrigatório somente para Pix no Mercado Pago.' },
-}, ['amount_cents', 'method']);
+const paymentFields = { amount_cents: amount, method: { enum: ['PIX', 'CARD'] }, provider: { enum: ['sandbox', 'mercado_pago'] } };
+const payment = {
+  ...shape({
+    ...paymentFields, customer_id: id, provider: { enum: [...paymentFields.provider.enum, null], default: 'sandbox' },
+    payer_email: { type: 'string', format: 'email', maxLength: 254, description: 'Obrigatório para Pix no Mercado Pago; não envie nos demais casos.' },
+  }, ['amount_cents', 'method']),
+  if: { required: ['provider', 'method'], properties: { provider: { const: 'mercado_pago' }, method: { const: 'PIX' } } },
+  then: { required: ['payer_email'] },
+  else: { not: { required: ['payer_email'] } },
+};
 const customer = shape({ name: { type: 'string', maxLength: 120 }, email: { type: 'string', format: 'email' },
   document: nullable({ type: 'string', maxLength: 40 }) }, ['name', 'email']);
 const plan = shape({ name: { type: 'string', maxLength: 120 }, amount_cents: amount, interval: { enum: ['month', 'year'] },
   trial_days: { type: 'integer', minimum: 0, maximum: 365, default: 0 } }, ['name', 'amount_cents', 'interval']);
 const schemas = {
-  Charge: shape({ id, ...payment.properties, customer_id: nullable(id), currency: { const: 'BRL' },
+  Charge: shape({ id, ...paymentFields, customer_id: nullable(id), currency: { const: 'BRL' },
     kind: { enum: ['charge', 'payment_link'] }, status: { enum: statuses }, checkout_url: nullable(text),
     refunded_cents: { type: 'integer' }, created_at: timestamp, updated_at: timestamp }),
   Refund: shape({ id, charge_id: id, amount_cents: amount, currency: { const: 'BRL' },
