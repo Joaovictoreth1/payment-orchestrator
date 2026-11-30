@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 
 import type { PaymentRequest } from '../backend/payment_orchestrator.ts';
@@ -13,6 +14,14 @@ const unavailable = {
   message: 'Pagamento Recusado.',
   data: { ...approved.data, success: false, errorCode: 'GATEWAY_UNAVAILABLE' as const },
 };
+
+test('secondary hover excludes selected dashboard tabs', async () => {
+  const css = await readFile(new URL('../frontend/dashboard.css', import.meta.url), 'utf8');
+  const hoverRules = css.match(/^\.secondary:hover[^\n{]+/gm);
+  assert.deepEqual(hoverRules?.map((selector) => selector.trim()), [
+    '.secondary:hover:not(:disabled, [aria-pressed="true"])',
+  ]);
+});
 
 test('amount supports comma or dot decimal without accepting ambiguous notation', () => {
   for (const [text, expected] of [[' 25,01 ', 25.01], ['1.2', 1.2], ['1000000,00', 1_000_000], ['0,01', 0.01]] as const) {
