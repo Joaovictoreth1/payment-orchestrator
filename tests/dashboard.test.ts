@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 
 import type { PaymentRequest } from '../backend/payment_orchestrator.ts';
-import { approvedTrend, emptyFilters, filterPayments, paymentCsv } from '../frontend/dashboard-data.ts';
+import { approvedTrend, collectPages, emptyFilters, filterPayments, parseBrl, paymentCsv, readDashboardUrl, validateAccess, validatePayment, writeDashboardUrl } from '../frontend/dashboard-data.ts';
 import { addHistory, filterHistory, parseAmount, requestSimulation } from '../frontend/simulation.ts';
 
 const payment: PaymentRequest = { amount: 25, currency: 'BRL', method: 'PIX' };
@@ -45,6 +45,51 @@ test('weekly dashboard charts count only approved payments in the same displayed
   const { days, split } = approvedTrend(demoRows, new Date('2026-11-30T15:00:00'));
   assert.deepEqual(days.map(({ cents }) => cents), [0, 1000, 0, 0, 0, 0, 3200]);
   assert.deepEqual(split, { PIX: 1000, CARD: 3200 });
+});
+
+test('page collection limits concurrency, preserves order, and stops at the display cap', async () => {
+  let active = 0;
+  let peak = 0;
+  const offsets: number[] = [];
+  const fetchPages = (total: number) => collectPages(async (offset) => {
+    offsets.push(offset);
+    peak = Math.max(peak, ++active);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    active--;
+    return { items: Array.from({ length: Math.max(0, Math.min(100, total - offset)) }, (_, index) => offset + index),
+      next_offset: offset + 100 < total ? offset + 100 : null };
+  });
+  const capped = await fetchPages(1100);
+  assert.deepEqual(capped, { items: Array.from({ length: 1000 }, (_, index) => index), truncated: true });
+  assert.equal(peak, 3);
+  assert.deepEqual(offsets, [0, 100, 200, 300, 400, 500, 600, 700, 800, 900]);
+  const partial = await fetchPages(145);
+  assert.deepEqual(partial, { items: Array.from({ length: 145 }, (_, index) => index), truncated: false });
+});
+
+test('dashboard URLs restore valid payment state but sanitize invalid filters and selections', () => {
+  const selected = '12345678-1234-1234-1234-123456789abc';
+  const params = new URLSearchParams(`source=docs&screen=charges&query=Pix+demo&status=pending&method=PIX&from=2026-11-25&to=2026-11-30&sort=highest&page=3&selected=${selected}`);
+  const state = readDashboardUrl(params);
+  assert.deepEqual(state, { screen: 'charges', filters: { query: 'Pix demo', status: 'pending', method: 'PIX', from: '2026-11-25', to: '2026-11-30', sort: 'highest' }, page: 2, selected });
+  assert.equal(writeDashboardUrl(params, state).toString(), params.toString());
+  const invalid = readDashboardUrl(new URLSearchParams('screen=charges&status=constructor&method=USD&sort=random&from=2026-02-30&page=-1&selected=secret'));
+  assert.deepEqual(invalid, { screen: 'charges', filters: emptyFilters, page: 0, selected: '' });
+  assert.equal(writeDashboardUrl(params, { ...state, screen: 'settings' }).toString(), 'source=docs&screen=settings');
+});
+
+test('BRL and field validation use exact cents and reject out-of-range or ambiguous amounts', () => {
+  assert.equal(parseBrl('R$ 25,90'), 2590);
+  assert.equal(parseBrl('R$\u00a01.234,5'), 123450);
+  assert.equal(parseBrl('25'), 2500);
+  assert.equal(parseBrl('0,01'), 1);
+  for (const malformed of ['1.23', '100,001', '-25,90', '1e2', '25,']) assert.equal(parseBrl(malformed), null);
+  assert.ok(validatePayment('1.000.000,01', 'PIX', 'sandbox', '').errors.amount);
+  assert.ok(validatePayment('25,90', 'PIX', 'mercado_pago', 'bad').errors.payer_email);
+  assert.deepEqual(validatePayment('25,90', 'CARD', 'mercado_pago', ''), { cents: 2590, errors: { amount: '', payer_email: '' } });
+  assert.ok(validateAccess('bad', 'short', true).email);
+  assert.ok(validateAccess('me@example.com', 'short', true).password);
+  assert.deepEqual(validateAccess('me@example.com', 'short', false), { email: '', password: '' });
 });
 
 test('amount supports comma or dot decimal without accepting ambiguous notation', () => {

@@ -146,6 +146,9 @@ small { font-size: .77rem; }
 .chart .muted { margin-top: .25rem; }
 .bars { height: 8rem; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); grid-template-rows: minmax(0, 1fr); gap: .5rem; margin-top: .65rem; }
 .bar-column { min-width: 0; min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: .25rem; text-align: center; color: var(--muted); font-size: .71rem; }
+.bar-column, .bar-column:hover:not(:disabled) { border: 0; background: transparent; padding: 0; font-weight: 650; }
+.bar-column:is(:hover, :focus-visible) .bar-track { outline: 2px solid var(--focus); }
+.chart-tooltip { min-height: 1.4rem; margin-top: .55rem; color: var(--accent); font-size: .79rem; font-weight: 700; }
 .bar-track { width: 74%; height: 100%; min-height: 0; justify-self: center; border-radius: .32rem; background: var(--soft); }
 .bar-fill { fill: var(--bar); }
 .mix { display: flex; flex-wrap: wrap; gap: .4rem; margin: 1.25rem 0 .65rem; }
@@ -189,6 +192,21 @@ legend { color: var(--ink); font-weight: 700; }
 fieldset .actions { margin-top: .5rem; }
 .toast-region { position: fixed; right: .9rem; bottom: .9rem; z-index: 2; max-width: calc(100% - 1.8rem); }
 .toast { padding: .75rem .95rem; border: 1px solid var(--line); border-radius: .7rem; color: var(--ink); background: var(--surface); box-shadow: var(--shadow); }
+.toast-stack { display: grid; gap: .4rem; }
+.toast-stack:empty { display: none; }
+.toast { display: flex; align-items: center; justify-content: space-between; gap: .6rem; }
+.field-error { color: var(--danger); }
+[aria-invalid="true"] { border-color: var(--danger); }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.skeleton-layout { display: grid; gap: 1rem; }
+.skeleton-layout span, .skeleton-list span { display: block; height: .8rem; border-radius: .45rem; background: var(--soft); }
+.skeleton-layout span:first-child, .skeleton-list span:first-child { width: 42%; }
+.skeleton-layout span + span { margin-top: .8rem; width: 72%; }
+.skeleton-hero { min-height: 9rem; }
+.skeleton-kpi { min-height: 6.6rem; }
+.skeleton-chart { min-height: 14rem; }
+.skeleton-list { display: grid; gap: 1rem; }
+.skeleton-list span:not(:first-child) { height: 2.5rem; }
 footer { padding: .75rem 0; color: var(--muted); font-size: .7rem; }
 .access { display: grid; grid-template-columns: 1fr minmax(0, 27rem); align-items: center; gap: 2rem; max-width: 69rem; min-height: 100vh; margin: auto; padding: 1.4rem; }
 .access h1 { margin: .5rem 0; font-size: clamp(2rem, 5vw, 3.5rem); }

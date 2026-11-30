@@ -1,3 +1,5 @@
+import { collectPages } from './dashboard-data.ts';
+
 export async function api(path, { method = 'GET', data, key, signal } = {}) {
   const response = await fetch(`/dashboard/v1/${path}`, {
     method, signal,
@@ -11,14 +13,7 @@ export async function api(path, { method = 'GET', data, key, signal } = {}) {
 }
 
 async function collect(path, signal) {
-  const items = [];
-  let offset = 0;
-  while (offset !== null && items.length < 1000) {
-    const page = await api(`${path}?limit=100&offset=${offset}`, { signal });
-    items.push(...page.items);
-    offset = page.next_offset;
-  }
-  return { items, truncated: offset !== null };
+  return collectPages((offset) => api(`${path}?limit=100&offset=${offset}`, { signal }));
 }
 
 export async function loadScreen(screen, signal) {
