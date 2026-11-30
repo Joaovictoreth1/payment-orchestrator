@@ -133,4 +133,19 @@ test('merchant coupons, dunning and portal preserve tenant and customer boundari
   assert.equal((await charge(last)).status, 'declined');
   assert.equal((await db.query("SELECT 1 FROM email_outbox WHERE id LIKE 'dunning:%'")).rowCount, 4);
   assert.equal((await db.query('SELECT 1 FROM subscription_periods WHERE subscription_id = $1', [subscription.id])).rowCount, 1);
+
+  const ending = await create('subscriptions', { plan_id: plan.id, customer_id: buyer.id });
+  assert.equal(await billSubscriptionOne(db, base, key), true);
+  const getEnding = async () => (await request('subscriptions/' + ending.id)).json();
+  const firstCharge = (await getEnding()).current_charge_id;
+  assert.equal((await checkout(firstCharge, 'declined')).status, 200);
+  assert.equal((await request('subscriptions/' + ending.id + '/cancel', 'POST')).status, 200);
+  await db.query('UPDATE subscriptions SET next_bill_at = now(), dunning_at = now() WHERE id = $1', [ending.id]);
+  assert.equal(await retrySubscriptionOne(db, base, key), false);
+  assert.equal(await billSubscriptionOne(db, base, key), true);
+  const canceled = await getEnding();
+  assert.equal(canceled.status, 'canceled');
+  assert.equal(canceled.current_charge_id, firstCharge);
+  assert.equal(canceled.dunning_at, null);
+  assert.equal(canceled.next_bill_at, null);
 });
