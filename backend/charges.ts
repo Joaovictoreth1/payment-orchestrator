@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { digest } from './auth.ts';
 import { recordEvent } from './charge-events.ts';
 import { transaction } from './db.ts';
@@ -36,9 +36,32 @@ export async function applyResult(db: Pool, charge: Charge, result: ProviderResu
     if (old.status !== result.status) {
       await recordEvent(client, charge.merchant_id, charge.id, result.status === 'approved' && charge.method === 'PIX' ? 'paid' : result.status);
       await queueEvent(client, charge.merchant_id, 'charge.updated', publicCharge(rows[0]));
+      if (result.status === 'declined' || result.status === 'approved') {
+        const status = result.status === 'declined' ? 'past_due' : 'active';
+        const { rows: [subscription] } = await client.query<{ id: string; status: string }>(`
+          UPDATE subscriptions SET status = $3 WHERE merchant_id = $1 AND current_charge_id = $2
+          AND status <> 'canceled' AND status <> $3 RETURNING id, status`, [charge.merchant_id, charge.id, status]);
+        if (subscription) await queueEvent(client, charge.merchant_id, `subscription.${status}`, subscription, null);
+      }
     }
     return rows[0];
   });
+}
+
+export async function createBillingCharge(client: PoolClient, provider: Provider, merchant: string, customer: string, amount: number) {
+  const id = randomUUID();
+  const payment: Payment = { id, amount_cents: amount, method: 'PIX', payer_email: null };
+  const result = await provider.create(payment);
+  if (result.status !== 'pending' || !result.checkout_url) throw new Error('Expected hosted sandbox checkout');
+  const { rows: [charge] } = await client.query<Charge>(`
+    INSERT INTO charges (id, merchant_id, amount_cents, method, provider, kind, status, checkout_url, customer_id)
+    VALUES ($1, $2, $3, 'PIX', 'sandbox', 'charge', 'pending', $4, $5) RETURNING *`,
+  [id, merchant, amount, result.checkout_url, customer]);
+  await recordEvent(client, merchant, id, 'created');
+  await recordEvent(client, merchant, id, 'provider_submitted', { provider: 'sandbox' });
+  await recordEvent(client, merchant, id, 'pending');
+  await queueEvent(client, merchant, 'charge.created', publicCharge(charge));
+  return charge;
 }
 
 export async function createCharge(db: Pool, providers: Providers, merchant: string, key: string, input: ChargeInput) {

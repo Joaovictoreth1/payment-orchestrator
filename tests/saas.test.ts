@@ -80,7 +80,7 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
     const b = await signup();
     assert.equal((await request('/dashboard/v1/login', { body: { ...a.credentials, password: 'wrong' } })).status, 401);
     assert.equal((await request('/dashboard/v1/login', { body: a.credentials })).status, 200);
-    const { rows: [merchant] } = await db.query('SELECT password_hash FROM merchants WHERE id=$1', [a.id]);
+    const { rows: [merchant] } = await db.query('SELECT password_hash FROM users WHERE id=$1', [a.id]);
     assert.match(merchant.password_hash, /^[a-f0-9]{32}:[a-f0-9]{128}$/);
     const aKey = await makeKey(a.cookie);
     const bKey = await makeKey(b.cookie);

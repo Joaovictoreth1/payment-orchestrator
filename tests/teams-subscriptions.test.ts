@@ -1,0 +1,184 @@
+import assert from 'node:assert/strict';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { test } from 'node:test';
+import { digest } from '../backend/auth.ts';
+import { migrate, openDatabase } from '../backend/db.ts';
+import { matchPublicRoute, publicRoutes } from '../backend/openapi.ts';
+import { sandbox } from '../backend/providers.ts';
+import { createSaasServer } from '../backend/saas.ts';
+import { billSubscriptionOne } from '../backend/subscriptions.ts';
+
+const connection = process.env.TEST_DATABASE_URL;
+const origin = 'http://127.0.0.1';
+const options = { encryptionKey: randomBytes(32), providers: { sandbox: sandbox(origin) }, baseUrl: origin };
+const password = 'only a test password';
+
+async function serve(db: ReturnType<typeof openDatabase>) {
+  const server = createSaasServer({ ...options, db });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  return {
+    url: `${origin}:${address.port}`,
+    close: () => new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())),
+  };
+}
+
+test('the served OpenAPI 3.1 document covers every registered public method and path', async () => {
+  const db = openDatabase('postgresql://unused@127.0.0.1:1/unused');
+  const app = await serve(db);
+  try {
+    const response = await fetch(app.url + '/api/v1/openapi.json');
+    assert.equal(response.status, 200);
+    const spec = await response.json();
+    assert.equal(spec.openapi, '3.1.0');
+    const documented = Object.entries(spec.paths).flatMap(([url, methods]) =>
+      Object.keys(methods as object).map((method) => `${method.toUpperCase()} ${url}`));
+    assert.deepEqual(documented.sort(), publicRoutes.map((route) => `${route.method} /api/v1/${route.resource}`).sort());
+    for (const route of publicRoutes) assert.equal(matchPublicRoute(route.method, route.resource.replace('{id}', randomUUID())), route);
+    assert.equal((await fetch(app.url + '/api/v1/members')).status, 404);
+    assert.equal((await fetch(app.url + '/api/v1/subscriptions')).status, 401);
+  } finally {
+    await app.close();
+    await db.end();
+  }
+});
+
+test('teams enforce roles, one-use invites, tenant switching and append-only audit; subscription periods bill once', { skip: !connection }, async () => {
+  const db = openDatabase(connection!);
+  await migrate(db);
+  const app = await serve(db);
+  const req = (resource: string, { cookie, data, method = data ? 'POST' : 'GET', key }: {
+    cookie?: string; data?: object; method?: string; key?: string;
+  } = {}) => fetch(app.url + (key ? '/api/v1/' : '/dashboard/v1/') + resource, {
+    method, headers: { ...(cookie ? { Cookie: cookie } : {}), ...(data ? { 'Content-Type': 'application/json' } : {}),
+      ...(key ? { Authorization: `Bearer ${key}` } : {}) }, body: data ? JSON.stringify(data) : undefined,
+  });
+  const cookieOf = (response: Response) => response.headers.get('set-cookie')!.split(';')[0];
+  async function signup() {
+    const email = `${randomUUID()}@example.com`;
+    const response = await req('signup', { data: { email, password } });
+    assert.equal(response.status, 201);
+    return { email, cookie: cookieOf(response), id: (await response.json()).id };
+  }
+  async function invite(cookie: string, email: string, role: string) {
+    const response = await req('invites', { cookie, data: { email, role } });
+    assert.equal(response.status, 201);
+    const { url, id } = await response.json();
+    const token = new URL(url).hash.slice('#invite='.length);
+    const { rows: [record] } = await db.query('SELECT token_hash FROM merchant_invites WHERE id = $1', [id]);
+    assert.equal(record.token_hash, digest(token));
+    return { token, id };
+  }
+  async function item(resource: string, cookie: string, data: object) {
+    const response = await req(resource, { cookie, data });
+    assert.equal(response.status, 201);
+    return response.json();
+  }
+  try {
+    const a = await signup();
+    const b = await signup();
+    const inviteViewer = await invite(a.cookie, b.email, 'viewer');
+    const accept = (token: string, cookie?: string, provided?: string) => req('accept-invite', {
+      cookie, data: { token, ...(provided ? { password: provided } : {}) },
+    });
+    assert.equal((await accept(inviteViewer.token, a.cookie)).status, 401);
+    const joined = await accept(inviteViewer.token, b.cookie);
+    assert.equal(joined.status, 200);
+    const guest = cookieOf(joined);
+    assert.equal((await accept(inviteViewer.token, b.cookie)).status, 404);
+    const me = await (await req('me', { cookie: guest })).json();
+    assert.equal(me.id, a.id);
+    assert.equal(me.role, 'viewer');
+    assert.deepEqual(new Set(me.merchants.map(({ id }: { id: string }) => id)), new Set([a.id, b.id]));
+    assert.equal((await req('charges', { cookie: guest })).status, 200);
+    for (const resource of ['charges', 'customers', 'api-keys', 'webhook-endpoints', 'plans', 'subscriptions',
+      `charges/${randomUUID()}/refunds`, `webhook-deliveries/${randomUUID()}/resend`]) {
+      assert.equal((await req(resource, { cookie: guest, data: {} })).status, 403, resource);
+    }
+    assert.equal((await req('audit-log', { cookie: guest })).status, 403);
+    assert.equal((await req('members', { cookie: guest })).status, 403);
+    assert.equal((await req('switch-merchant', { cookie: guest, data: { merchant_id: randomUUID() } })).status, 404);
+    assert.equal((await req('switch-merchant', { cookie: guest, data: { merchant_id: b.id } })).status, 204);
+    assert.equal((await (await req('me', { cookie: guest })).json()).role, 'owner');
+    assert.equal((await req(`members/${a.id}`, { cookie: a.cookie, method: 'DELETE' })).status, 409);
+
+    const expired = await invite(a.cookie, `${randomUUID()}@example.com`, 'viewer');
+    await db.query("UPDATE merchant_invites SET expires_at = now() - interval '1 minute' WHERE id = $1", [expired.id]);
+    assert.equal((await accept(expired.token, undefined, password)).status, 404);
+    const adminEmail = `${randomUUID()}@example.com`;
+    const inviteAdmin = await invite(a.cookie, adminEmail, 'admin');
+    const raced = await Promise.all([accept(inviteAdmin.token, undefined, password), accept(inviteAdmin.token, undefined, password)]);
+    assert.deepEqual(raced.map(({ status }) => status).sort(), [200, 404]);
+    const admin = cookieOf(raced.find(({ status }) => status === 200)!);
+    const adminAccount = await (await req('me', { cookie: admin })).json();
+    assert.equal(adminAccount.email, adminEmail);
+    assert.equal(adminAccount.role, 'admin');
+    assert.equal((await req('invites', { cookie: admin, data: { email: b.email, role: 'owner' } })).status, 403);
+    assert.equal((await req(`members/${b.id}`, { cookie: admin, method: 'PATCH', data: { role: 'owner' } })).status, 403);
+    const key = await item('api-keys', admin, { name: 'API de teste' });
+    const endpoint = await item('webhook-endpoints', admin, { url: 'https://example.com/events' });
+    const filtered = await (await req(`audit-log?action=key.created&actor_id=${adminAccount.user_id}`, { cookie: admin })).json();
+    assert.deepEqual(filtered.items.map((row: { actor_id: string; target_id: string; ip: string }) => [row.actor_id, row.target_id, row.ip]),
+      [[adminAccount.user_id, key.id, '127.0.0.1']]);
+    assert.deepEqual((await (await req('audit-log', { cookie: b.cookie })).json()).items, []);
+    await assert.rejects(db.query('UPDATE audit_log SET action = $1 WHERE merchant_id = $2', ['modified', a.id]), /append-only/);
+
+    const customer = await item('customers', admin, { name: 'Ana', email: 'ana@example.com' });
+    const foreignCustomer = await item('customers', b.cookie, { name: 'Bia', email: 'bia@example.com' });
+    const planData = { name: 'Plano mensal', amount_cents: 2500, interval: 'month' };
+    const plan = await item('plans', admin, planData);
+    assert.equal((await req(`plans/${plan.id}`, { cookie: b.cookie })).status, 404);
+    assert.equal((await req('subscriptions', { key: key.key, data: { plan_id: plan.id, customer_id: foreignCustomer.id } })).status, 404);
+    const trial = await item('plans', admin, { ...planData, interval: 'year', trial_days: 14 });
+    const trialSub = await item('subscriptions', admin, { plan_id: trial.id, customer_id: customer.id });
+    assert.equal(Date.parse(trialSub.next_bill_at) - Date.parse(trialSub.created_at), 14 * 86_400_000);
+    const started = await req('subscriptions', { key: key.key, data: { plan_id: plan.id, customer_id: customer.id } });
+    assert.equal(started.status, 201);
+    const subscription = await started.json();
+    assert.equal((await req(`subscriptions/${subscription.id}/cancel`, { cookie: b.cookie, method: 'POST' })).status, 404);
+    const runBill = () => billSubscriptionOne(db, options.providers.sandbox);
+    assert.deepEqual((await Promise.all([runBill(), runBill()])).sort(), [false, true]);
+    const getSub = async () => (await req(`subscriptions/${subscription.id}`, { key: key.key })).json();
+    const initialPeriod = await getSub();
+    assert.ok(initialPeriod.current_charge_id);
+    assert.equal(await runBill(), false);
+    assert.equal((await (await req(`charges/${initialPeriod.current_charge_id}`, { key: key.key })).json()).amount_cents, 2500);
+    const checkout = (id: string, outcome: string) => fetch(app.url + `/checkout/${id}`, {
+      method: 'POST', body: new URLSearchParams({ outcome }),
+    });
+    assert.equal((await checkout(initialPeriod.current_charge_id, 'declined')).status, 200);
+    assert.equal((await getSub()).status, 'past_due');
+    const makeDue = () => db.query(`UPDATE subscriptions SET next_bill_at = now(), billing_anchor = now() - interval '1 month' WHERE id = $1`, [subscription.id]);
+    await makeDue();
+    assert.equal(await runBill(), true);
+    const nextPeriod = await getSub();
+    assert.notEqual(nextPeriod.current_charge_id, initialPeriod.current_charge_id);
+    assert.equal((await checkout(nextPeriod.current_charge_id, 'approved')).status, 200);
+    assert.equal((await getSub()).status, 'active');
+    assert.equal((await req(`subscriptions/${subscription.id}/cancel`, { key: key.key, method: 'POST' })).status, 200);
+    await makeDue();
+    assert.equal(await runBill(), true);
+    assert.equal((await getSub()).status, 'canceled');
+    const { rows: periods } = await db.query('SELECT period_number FROM subscription_periods WHERE subscription_id = $1 ORDER BY period_number', [subscription.id]);
+    assert.deepEqual(periods, [{ period_number: 0 }, { period_number: 1 }]);
+    const { rows: events } = await db.query(`SELECT payload::jsonb ->> 'type' AS type FROM webhook_deliveries
+      WHERE endpoint_id = $1 AND payload::jsonb #>> '{data,id}' = $2`, [endpoint.id, subscription.id]);
+    assert.deepEqual(events.map(({ type }) => type).sort(), [
+      'subscription.active', 'subscription.billed', 'subscription.billed', 'subscription.cancel_scheduled',
+      'subscription.canceled', 'subscription.created', 'subscription.past_due',
+    ]);
+
+    assert.equal((await req(`members/${adminAccount.user_id}`, { cookie: a.cookie, method: 'PATCH', data: { role: 'owner' } })).status, 204);
+    const removals = await Promise.all([req(`members/${a.id}`, { cookie: a.cookie, method: 'DELETE' }),
+      req(`members/${adminAccount.user_id}`, { cookie: admin, method: 'PATCH', data: { role: 'viewer' } })]);
+    assert.deepEqual(removals.map(({ status }) => status).sort(), [204, 409]);
+    const { rows: [count] } = await db.query("SELECT count(*)::int FROM merchant_members WHERE merchant_id = $1 AND role = 'owner'", [a.id]);
+    assert.equal(count.count, 1);
+  } finally {
+    await app.close();
+    await db.end();
+  }
+});
