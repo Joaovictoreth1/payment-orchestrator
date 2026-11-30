@@ -1,6 +1,8 @@
 import { createElement, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { api, loadScreen } from './dashboard-api.jsx';
+import { emptyFilters, readDashboardUrl, validateAccess, writeDashboardUrl } from './dashboard-data.ts';
+import { FieldError, fieldErrorProps, focusInvalid, Skeleton, ToastStack } from './dashboard-feedback.jsx';
 import { Deliveries, Integrations, Payload } from './dashboard-integrations.jsx';
 import { Overview } from './dashboard-overview.jsx';
 import { PaymentDetails, PaymentForm, Payments } from './dashboard-payments.jsx';
@@ -29,11 +31,18 @@ function Access({ onAccess }) {
   const [signup, setSignup] = useState(false);
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
+  const [errors, setErrors] = useState({});
   async function submit(event) {
     event.preventDefault();
-    setBusy(true); setMessage('');
+    setMessage('');
+    const form = event.currentTarget;
+    const { email, password } = Object.fromEntries(new FormData(form));
+    const invalid = validateAccess(email, password, signup);
+    setErrors(invalid);
+    if (Object.values(invalid).some(Boolean)) { focusInvalid(form, invalid); return; }
+    setBusy(true);
     try {
-      await api(signup ? 'signup' : 'login', { method: 'POST', data: Object.fromEntries(new FormData(event.currentTarget)) });
+      await api(signup ? 'signup' : 'login', { method: 'POST', data: { email: email.trim(), password } });
       onAccess(await api('me'));
     } catch (error) { setMessage(error.message); } finally { setBusy(false); }
   }
@@ -44,13 +53,16 @@ function Access({ onAccess }) {
       <span className="badge">SANDBOX · SEM DINHEIRO REAL</span>
     </div>
     <section className="panel"><h2>{signup ? 'Criar conta de lojista' : 'Acessar o painel'}</h2>
-      <form className="stack" onSubmit={submit}>
-        <label>E-mail<input name="email" type="email" autoComplete="username" maxLength={254} required /></label>
-        <label>Senha<input name="password" type="password" autoComplete={signup ? 'new-password' : 'current-password'} minLength={signup ? 12 : 1} maxLength={128} required /></label>
-        {signup && <p className="muted">Use pelo menos 12 caracteres.</p>}
+      <form className="stack" onSubmit={submit} noValidate>
+        <label>E-mail<input name="email" type="email" autoComplete="username" maxLength={254} required {...fieldErrorProps('email', errors)} />
+          {createElement(FieldError, { name: 'email', message: errors.email })}</label>
+        <label>Senha<input name="password" type="password" autoComplete={signup ? 'new-password' : 'current-password'} minLength={signup ? 12 : 1}
+          maxLength={128} required {...fieldErrorProps('password', errors, signup ? 'password-hint' : undefined)} />
+          {createElement(FieldError, { name: 'password', message: errors.password })}</label>
+        {signup && <p id="password-hint" className="muted">Use pelo menos 12 caracteres.</p>}
         <button className="primary" disabled={busy}>{signup ? 'Criar conta' : 'Entrar'}</button>
       </form>
-      <button className="text-button" disabled={busy} onClick={() => { setSignup(!signup); setMessage(''); }}>{signup ? 'Já tenho uma conta' : 'Criar uma conta'}</button>
+      <button className="text-button" disabled={busy} onClick={() => { setSignup(!signup); setMessage(''); setErrors({}); }}>{signup ? 'Já tenho uma conta' : 'Criar uma conta'}</button>
       {message && <p role="alert" className="notice error">{message}</p>}
     </section>
   </main>;
@@ -58,6 +70,7 @@ function Access({ onAccess }) {
 
 function Dialog({ title, children, onClose, drawer, busy }) {
   const ref = useRef(null);
+  const heading = useRef(null);
   useEffect(() => {
     const dialog = ref.current;
     const opener = document.activeElement;
@@ -67,11 +80,12 @@ function Dialog({ title, children, onClose, drawer, busy }) {
       if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
     };
   }, []);
+  useEffect(() => { heading.current?.focus(); }, [title]);
   return <dialog ref={ref} className={drawer ? 'drawer' : ''} aria-labelledby="dialog-heading" onCancel={(event) => {
     event.preventDefault();
     if (!busy) onClose();
   }}>
-    <div className="dialog-body"><div className="section-header"><h2 id="dialog-heading">{title}</h2>
+    <div className="dialog-body"><div className="section-header"><h2 ref={heading} id="dialog-heading" tabIndex="-1">{title}</h2>
       <button className="secondary" aria-label="Fechar janela" onClick={onClose} disabled={busy}>×</button></div>
       {children}</div>
   </dialog>;
@@ -87,19 +101,31 @@ function Settings({ merchant, theme, setTheme }) {
     </fieldset></section>;
 }
 
+const stateFromLocation = () => readDashboardUrl(new URLSearchParams(location.search));
+
 function Workspace({ merchant, onLogout, theme, setTheme }) {
-  const [screen, setScreen] = useState('overview');
+  const [view, setView] = useState(stateFromLocation);
+  const { screen, selected } = view;
   const [mobile, setMobile] = useState(false);
   const [revision, setRevision] = useState(0);
   const [result, setResult] = useState(null);
   const [modal, setModal] = useState(null);
+  const [detail, setDetail] = useState(null);
   const [error, setError] = useState('');
-  const [toast, setToast] = useState('');
+  const [toasts, setToasts] = useState([]);
   const [busy, setBusy] = useState(false);
   const retry = useRef(new Map());
   const heading = useRef(null);
   const menu = useRef(null);
 
+  useEffect(() => {
+    function restore() {
+      setView(stateFromLocation());
+      setModal(null); setMobile(false); setError('');
+    }
+    window.addEventListener('popstate', restore);
+    return () => window.removeEventListener('popstate', restore);
+  }, []);
   useEffect(() => {
     const controller = new AbortController();
     loadScreen(screen, controller.signal).then((data) => {
@@ -110,14 +136,43 @@ function Workspace({ merchant, onLogout, theme, setTheme }) {
     return () => controller.abort();
   }, [screen, revision]);
   useEffect(() => {
-    if (!toast) return;
-    const timer = setTimeout(() => setToast(''), 3500);
+    if (!selected) return;
+    const controller = new AbortController();
+    api(`${screen}/${selected}`, { signal: controller.signal }).then((row) => {
+      if (!controller.signal.aborted) setDetail({ screen, selected, row });
+    }).catch((failure) => {
+      if (!controller.signal.aborted) setDetail({ screen, selected, error: failure.message });
+    });
+    return () => controller.abort();
+  }, [screen, selected, revision]);
+  useEffect(() => {
+    if (!toasts.length) return;
+    const timer = setTimeout(() => setToasts((items) => items.filter((item) => item.expires > Date.now())),
+      Math.max(0, toasts[0].expires - Date.now()));
     return () => clearTimeout(timer);
-  }, [toast]);
+  }, [toasts]);
 
+  function notify(message) {
+    const item = { id: crypto.randomUUID(), message, expires: Date.now() + 6000 };
+    setToasts((items) => [...items.slice(-3), item]);
+  }
+  function dismiss(id) { setToasts((items) => items.filter((item) => item.id !== id)); }
+  function navigate(update, push = false) {
+    const url = new URL(location.href);
+    url.search = writeDashboardUrl(url.searchParams, update(stateFromLocation())).toString();
+    if (url.href !== location.href) history[push ? 'pushState' : 'replaceState'](null, '', url);
+    setView((previous) => {
+      const next = readDashboardUrl(url.searchParams);
+      if (Object.keys(next.filters).every((key) => next.filters[key] === previous.filters[key])) next.filters = previous.filters;
+      return next;
+    });
+  }
   function go(next) {
     setMobile(false);
-    if (next !== screen) { setResult(null); setScreen(next); }
+    if (next !== screen) {
+      setResult(null); setModal(null); setError('');
+      navigate(() => ({ screen: next, filters: emptyFilters, page: 0, selected: '' }), true);
+    }
     heading.current?.focus();
   }
   function reload() { setRevision((value) => value + 1); }
@@ -127,12 +182,12 @@ function Workspace({ merchant, onLogout, theme, setTheme }) {
     try { await action(); } catch (failure) { setError(failure.message); } finally { setBusy(false); }
   }
   async function copy(text) {
-    try { await navigator.clipboard.writeText(text); setToast('Copiado para a área de transferência.'); }
-    catch { setToast('Não foi possível copiar automaticamente. Selecione e copie o texto.'); }
+    try { await navigator.clipboard.writeText(text); notify('Copiado para a área de transferência.'); }
+    catch { notify('Não foi possível copiar automaticamente. Selecione e copie o texto.'); }
   }
   function openPayment(row) {
-    show({ kind: 'detail', title: 'Detalhes da operação' });
-    void run(async () => setModal({ kind: 'detail', title: 'Detalhes da operação', row: await api(`${screen}/${row.id}`) }));
+    setError(''); setDetail(null);
+    navigate((current) => ({ ...current, selected: row.id }), true);
   }
   function createPayment(resource) {
     show({ kind: 'payment', resource, title: resource === 'charges' ? 'Nova cobrança' : 'Novo link de pagamento' });
@@ -145,8 +200,10 @@ function Workspace({ merchant, onLogout, theme, setTheme }) {
     void run(async () => {
       const row = await api(resource, { method: 'POST', key, data });
       retry.current.delete(fingerprint);
-      setToast('Operação criada no sandbox.');
-      setModal({ kind: 'detail', title: 'Detalhes da operação', row: { ...row, idempotency_key: key } });
+      notify('Operação criada no sandbox.');
+      setDetail({ screen: resource, selected: row.id, row: { ...row, idempotency_key: key } });
+      setModal(null);
+      navigate((current) => ({ ...current, screen: resource, selected: row.id }), true);
       reload();
     });
   }
@@ -162,6 +219,12 @@ function Workspace({ merchant, onLogout, theme, setTheme }) {
   const keys = screen === 'api-keys';
   const current = result?.screen === screen ? result : null;
   const data = current?.data;
+  const selectedDetail = detail?.screen === screen && detail.selected === selected ? detail : null;
+  const activeModal = modal ?? (selected ? { kind: 'detail', title: 'Detalhes da operação' } : null);
+  function closeModal() {
+    if (selected && !modal) navigate((current) => ({ ...current, selected: '' }));
+    show(null);
+  }
   function toggleMenu() {
     if (mobile) { setMobile(false); return; }
     setMobile(true);
@@ -190,11 +253,17 @@ function Workspace({ merchant, onLogout, theme, setTheme }) {
       <main id="painel" className="content" tabIndex="-1">
         <div className="page-title"><div><p className="eyebrow">PAINEL DO LOJISTA</p><h1 ref={heading} tabIndex="-1">{labels[screen]}</h1></div>
           {screen !== 'settings' && <button className="secondary" onClick={reload}>↻ Atualizar</button>}</div>
-        {!modal && error && <p role="alert" className="notice error">{error}</p>}
-        {!current && <p className="panel" role="status">Carregando…</p>}
+        {!activeModal && error && <p role="alert" className="notice error">{error}</p>}
+        {!current && createElement(Skeleton, { overview: screen === 'overview' })}
         {current?.error && <p className="notice error" role="alert">Não foi possível carregar. {current.error} Tente atualizar.</p>}
         {data && screen === 'overview' && createElement(Overview, { data, onCharges: () => go('charges'), onCreate: () => createPayment('charges') })}
-        {data && ['charges', 'payment-links'].includes(screen) && createElement(Payments, { key: screen, data, screen, copy, open: openPayment, onCreate: () => createPayment(screen) })}
+        {data && ['charges', 'payment-links'].includes(screen) && createElement(Payments, { key: screen, data, screen, copy, open: openPayment, onCreate: () => createPayment(screen),
+          filters: view.filters, index: view.page,
+          onFilter: (key, value) => navigate((current) => current.screen === screen
+            ? { ...current, filters: { ...current.filters, [key]: value }, page: 0 } : current),
+          onPage: (page) => navigate((current) => ({ ...current, page }), true),
+          onReset: () => navigate((current) => ({ ...current, filters: emptyFilters, page: 0 })),
+        })}
         {data && ['api-keys', 'webhook-endpoints'].includes(screen) && createElement(Integrations, { data, screen, onCreate: () => show({ kind: 'integration', title: keys ? 'Nova chave de API' : 'Novo endpoint' }),
           onRemove: (row) => show({ kind: 'confirm', title: keys ? 'Revogar chave?' : 'Desativar endpoint?', row }), onDeliveries: () => go('webhook-deliveries') })}
         {data && screen === 'webhook-deliveries' && createElement(Deliveries, { data, open: (row) => show({ kind: 'payload', title: 'Payload da entrega', row }) })}
@@ -202,24 +271,25 @@ function Workspace({ merchant, onLogout, theme, setTheme }) {
         <footer>ORQUESTRADOR <span>·</span> Ambiente de testes</footer>
       </main>
     </div>
-    {modal && createElement(Dialog, { title: modal.title, drawer: ['detail', 'payment', 'payload'].includes(modal.kind), onClose: () => show(null), busy },
+    {activeModal && createElement(Dialog, { title: activeModal.title, drawer: ['detail', 'payment', 'payload'].includes(activeModal.kind), onClose: closeModal, busy },
       error && <p role="alert" className="notice error">{error}</p>,
-      toast && <p role="status" className="notice">{toast}</p>,
-      modal.kind === 'payment' && createElement(PaymentForm, { disabled: busy, onSubmit: submitPayment }),
-      modal.kind === 'detail' && (modal.row ? createElement(PaymentDetails, { row: modal.row, copy }) : busy && <p role="status">Carregando detalhes…</p>),
-      modal.kind === 'payload' && createElement(Payload, { row: modal.row, copy }),
-      modal.kind === 'integration' && <form className="stack" onSubmit={submitIntegration}>
+      activeModal.kind === 'payment' && createElement(PaymentForm, { disabled: busy, onSubmit: submitPayment }),
+      activeModal.kind === 'detail' && (selectedDetail?.row ? createElement(PaymentDetails, { row: selectedDetail.row, copy })
+        : selectedDetail?.error ? <p role="alert" className="notice error">{selectedDetail.error}</p> : createElement(Skeleton, { compact: true })),
+      activeModal.kind === 'payload' && createElement(Payload, { row: modal.row, copy }),
+      activeModal.kind === 'integration' && <form className="stack" onSubmit={submitIntegration}>
         {keys ? <label>Nome da chave<input name="name" required maxLength={80} /></label> : <label>URL HTTPS do endpoint<input name="url" type="url" required maxLength={2048} /></label>}
         <button className="primary" disabled={busy}>Criar {keys ? 'chave' : 'endpoint'}</button></form>,
-      modal.kind === 'secret' && <><p className="info">Salve este valor agora. Ele não poderá ser exibido novamente.</p>
+      activeModal.kind === 'secret' && <><p className="info">Salve este valor agora. Ele não poderá ser exibido novamente.</p>
         <p><code className="secret">{modal.secret}</code></p><button className="primary" onClick={() => copy(modal.secret)}>Copiar segredo</button></>,
-      modal.kind === 'confirm' && <><p>Esta ação é definitiva. {keys ? 'A integração deixará de autenticar com esta chave.' : 'Este endpoint deixará de receber novos eventos.'}</p>
+      activeModal.kind === 'confirm' && <><p>Esta ação é definitiva. {keys ? 'A integração deixará de autenticar com esta chave.' : 'Este endpoint deixará de receber novos eventos.'}</p>
         <div className="actions"><button className="secondary" disabled={busy} onClick={() => show(null)}>Cancelar</button>
           <button className="danger" disabled={busy} onClick={() => run(async () => {
             await api(`${screen}/${modal.row.id}`, { method: 'DELETE' });
-            show(null); reload(); setToast(keys ? 'Chave revogada.' : 'Endpoint desativado.');
-          })}>{keys ? 'Revogar chave' : 'Desativar endpoint'}</button></div></>)}
-    {!modal && <div className="toast-region" role="status">{toast && <p className="toast">{toast}</p>}</div>}
+            show(null); reload(); notify(keys ? 'Chave revogada.' : 'Endpoint desativado.');
+          })}>{keys ? 'Revogar chave' : 'Desativar endpoint'}</button></div></>,
+      createElement(ToastStack, { items: toasts, onDismiss: dismiss, inline: true }))}
+    {!activeModal && createElement(ToastStack, { items: toasts, onDismiss: dismiss })}
   </div>;
 }
 

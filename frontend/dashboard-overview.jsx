@@ -1,6 +1,9 @@
+import { useState } from 'react';
 import { approvedTrend, currency } from './dashboard-data.ts';
 
 export function Overview({ data, onCharges, onCreate }) {
+  const [focused, setFocused] = useState(null);
+  const [hovered, setHovered] = useState(null);
   const byStatus = Object.fromEntries(data.metrics.map((row) => [row.status, row]));
   const approved = byStatus.approved?.count ?? 0;
   const declined = byStatus.declined?.count ?? 0;
@@ -17,6 +20,7 @@ export function Overview({ data, onCharges, onCreate }) {
     ['Ticket médio', approved ? currency(volume / approved) : '—', 'Entre pagamentos aprovados', '≈'],
   ];
   const { days, split } = approvedTrend(data.items);
+  const active = days[hovered ?? focused];
   const peak = Math.max(1, ...days.map((day) => day.cents));
   const share = split.PIX + split.CARD ? Math.round(100 * split.PIX / (split.PIX + split.CARD)) : 0;
   return <>
@@ -30,13 +34,18 @@ export function Overview({ data, onCharges, onCreate }) {
     </section>)}</div>
     <div className="charts">
       <section className="panel chart"><h3>Volume por dia</h3><p className="muted">Valor aprovado por data de criação · últimos 7 dias</p>
-        <div className="bars" role="img" aria-label={days.map((day) => day.day + ': ' + currency(day.cents)).join('; ')}>
-          {days.map((day) => <div className="bar-column" key={day.day} title={day.day + ': ' + currency(day.cents)} aria-hidden="true">
-            <svg className="bar-track" viewBox="0 0 32 100" preserveAspectRatio="none">
+        <p className="chart-tooltip" aria-hidden="true">{active
+          ? `${active.day.split('-').reverse().join('/')} · ${currency(active.cents)}` : 'Selecione uma barra para ver o valor.'}</p>
+        <div className="bars" role="group" aria-label="Valores por dia">
+          {days.map((day, index) => <button type="button" className="bar-column" key={day.day}
+            aria-label={day.day.split('-').reverse().join('/') + ': ' + currency(day.cents)}
+            onPointerEnter={() => setHovered(index)} onPointerLeave={() => setHovered(null)}
+            onFocus={() => setFocused(index)} onBlur={() => setFocused(null)} onClick={() => setFocused(index)}>
+            <svg className="bar-track" viewBox="0 0 32 100" preserveAspectRatio="none" aria-hidden="true">
               <rect className="bar-fill" x="0" y={100 - (day.cents ? Math.max(4, day.cents / peak * 100) : 2)} width="32" height="100" />
             </svg>
             <span>{day.label}</span>
-          </div>)}
+          </button>)}
         </div>
         {!split.PIX && !split.CARD && <p className="muted">Nenhum volume aprovado neste período.</p>}
       </section>

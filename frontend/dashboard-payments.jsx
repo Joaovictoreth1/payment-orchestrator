@@ -1,5 +1,6 @@
-import { createElement, useState } from 'react';
-import { currency, emptyFilters, filterPayments, methods, paymentCsv, statuses } from './dashboard-data.ts';
+import { createElement, useEffect, useMemo, useRef, useState } from 'react';
+import { currency, emptyFilters, filterPayments, methods, parseBrl, paymentCsv, statuses, validatePayment } from './dashboard-data.ts';
+import { FieldError, fieldErrorProps, focusInvalid } from './dashboard-feedback.jsx';
 
 export const dateTime = (value) => new Date(value).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
 
@@ -19,19 +20,34 @@ export function Pager({ page, total, onPage, size = 10 }) {
 function download(rows, screen) {
   const url = URL.createObjectURL(new Blob([paymentCsv(rows)], { type: 'text/csv;charset=utf-8' }));
   const link = Object.assign(document.createElement('a'), { href: url, download: screen === 'charges' ? 'cobrancas.csv' : 'links.csv' });
+  document.body.append(link);
   link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  setTimeout(() => { link.remove(); URL.revokeObjectURL(url); }, 1000);
 }
 
-export function Payments({ data, screen, open, copy, onCreate }) {
-  const [filters, setFilters] = useState(emptyFilters);
-  const [index, setIndex] = useState(0);
+export function Payments({ data, screen, open, copy, onCreate, filters, index, onFilter, onReset, onPage }) {
+  const [draft, setDraft] = useState(filters.query);
+  const timer = useRef(null);
+  useEffect(() => {
+    function sync() {
+      clearTimeout(timer.current);
+      setDraft(filters.query);
+    }
+    sync();
+    window.addEventListener('popstate', sync);
+    return () => { clearTimeout(timer.current); window.removeEventListener('popstate', sync); };
+  }, [filters.query]);
   const links = screen === 'payment-links';
-  const rows = filterPayments(data.items, filters);
+  const rows = useMemo(() => filterPayments(data.items, filters), [data.items, filters]);
   const page = Math.min(index, Math.max(0, Math.ceil(rows.length / 10) - 1));
   function change(event) {
-    setIndex(0);
-    setFilters({ ...filters, [event.target.name]: event.target.value });
+    onFilter(event.target.name, event.target.value);
+  }
+  function search(event) {
+    const value = event.target.value;
+    setDraft(value);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => onFilter('query', value), 250);
   }
   return <section className="panel records">
     <div className="section-header"><div><h2>{links ? 'Seus links' : 'Todas as cobranças'}</h2>
@@ -39,7 +55,7 @@ export function Payments({ data, screen, open, copy, onCreate }) {
       <div className="actions"><button className="secondary" disabled={!rows.length} onClick={() => download(rows, screen)}>↓ Exportar CSV</button>
         <button className="primary" onClick={onCreate}>{links ? '+ Novo link' : '+ Nova cobrança'}</button></div></div>
     <div className="filters">
-      <label>Buscar<input type="search" name="query" value={filters.query} onChange={change} placeholder="ID ou provedor" /></label>
+      <label>Buscar<input type="search" name="query" value={draft} onChange={search} maxLength={128} placeholder="ID ou provedor" /></label>
       <label>Status<select name="status" value={filters.status} onChange={change}><option value="">Todos</option>
         {Object.entries(statuses).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>
       <label>Método<select name="method" value={filters.method} onChange={change}><option value="">Todos</option>
@@ -50,7 +66,9 @@ export function Payments({ data, screen, open, copy, onCreate }) {
         <option value="oldest">Mais antigas</option><option value="highest">Maior valor</option><option value="lowest">Menor valor</option></select></label>
     </div>
     <div className="results"><span>{rows.length} resultado(s){data.truncated ? ' · filtrando os mil registros mais recentes' : ''}</span>
-      {Object.keys(filters).some((key) => filters[key] !== emptyFilters[key]) && <button className="text-button" onClick={() => { setFilters(emptyFilters); setIndex(0); }}>Limpar filtros</button>}</div>
+      {(draft || Object.keys(filters).some((key) => filters[key] !== emptyFilters[key])) && <button className="text-button" onClick={() => {
+        clearTimeout(timer.current); setDraft(''); onReset();
+      }}>Limpar filtros</button>}</div>
     {rows.length ? <div className="table-wrap" tabIndex="0" role="region" aria-label={links ? 'Tabela de links' : 'Tabela de cobranças'}>
       <table><thead><tr><th scope="col">Operação</th><th scope="col">Valor</th><th scope="col">Método</th><th scope="col">Status</th><th scope="col">Ações</th></tr></thead>
         <tbody>{rows.slice(page * 10, page * 10 + 10).map((row) => <tr key={row.id}>
@@ -61,25 +79,36 @@ export function Payments({ data, screen, open, copy, onCreate }) {
             {links && row.checkout_url && <a href={row.checkout_url} target="_blank" rel="noreferrer">Abrir checkout</a>}</div></td>
         </tr>)}</tbody></table>
     </div> : <p className="empty">{data.items.length ? 'Nenhum resultado para estes filtros.' : 'Nenhum registro ainda. Crie a primeira operação para começar.'}</p>}
-    {createElement(Pager, { page, total: rows.length, onPage: setIndex })}
+    {createElement(Pager, { page, total: rows.length, onPage })}
   </section>;
 }
 
 export function PaymentForm({ onSubmit, disabled }) {
   const [method, setMethod] = useState('PIX');
   const [provider, setProvider] = useState('sandbox');
+  const [amount, setAmount] = useState('');
+  const [payerEmail, setPayerEmail] = useState('');
+  const [attempted, setAttempted] = useState(false);
+  const { cents, errors } = validatePayment(amount, method, provider, payerEmail);
+  const shown = attempted ? errors : {};
   function submit(event) {
     event.preventDefault();
-    const values = new FormData(event.currentTarget);
-    onSubmit({ amount_cents: Number(values.get('amount_cents')), method, provider,
-      ...(method === 'PIX' && provider === 'mercado_pago' ? { payer_email: values.get('payer_email') } : {}) });
+    setAttempted(true);
+    if (Object.values(errors).some(Boolean)) { focusInvalid(event.currentTarget, errors); return; }
+    onSubmit({ amount_cents: cents, method, provider,
+      ...(method === 'PIX' && provider === 'mercado_pago' ? { payer_email: payerEmail.trim() } : {}) });
   }
-  return <form className="stack" onSubmit={submit}>
-    <label>Valor em centavos<input name="amount_cents" type="number" min="1" max="100000000" required /></label>
-    <p className="muted">Exemplo: 2590 equivale a R$ 25,90.</p>
+  return <form className="stack" onSubmit={submit} noValidate>
+    <label>Valor em reais<input name="amount" type="text" inputMode="decimal" value={amount} onChange={(event) => setAmount(event.target.value)}
+      onBlur={() => { const value = parseBrl(amount); if (value !== null) setAmount(currency(value)); }}
+      placeholder="R$ 25,90" maxLength={24} required {...fieldErrorProps('amount', shown, 'amount-hint')} />
+      {createElement(FieldError, { name: 'amount', message: shown.amount })}</label>
+    <p id="amount-hint" className="muted">Digite o valor em reais, por exemplo 25,90.</p>
     <label>Método<select value={method} onChange={(event) => setMethod(event.target.value)}><option value="PIX">Pix</option><option value="CARD">Cartão</option></select></label>
     <label>Provedor<select value={provider} onChange={(event) => setProvider(event.target.value)}><option value="sandbox">Sandbox local</option><option value="mercado_pago">Mercado Pago (teste)</option></select></label>
-    {method === 'PIX' && provider === 'mercado_pago' && <label>E-mail de teste do pagador<input name="payer_email" type="email" maxLength={254} required /></label>}
+    {method === 'PIX' && provider === 'mercado_pago' && <label>E-mail de teste do pagador<input name="payer_email" type="email" maxLength={254}
+      value={payerEmail} onChange={(event) => setPayerEmail(event.target.value)} required {...fieldErrorProps('payer_email', shown)} />
+      {createElement(FieldError, { name: 'payer_email', message: shown.payer_email })}</label>}
     <p className="info">Sem dinheiro real. Dados de cartão nunca são solicitados no painel.</p>
     <button className="primary" disabled={disabled}>{disabled ? 'Salvando…' : 'Criar no sandbox'}</button>
   </form>;
