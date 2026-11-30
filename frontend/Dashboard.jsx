@@ -419,7 +419,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
       activeModal.kind === 'integration' && <form className="stack" onSubmit={submitIntegration}>
         {keys ? <><label>Nome da chave<input name="name" required maxLength={80} /></label>
           <fieldset><legend>Permissões</legend>{[['read', 'Leitura'], ['charges:write', 'Cobranças e links'], ['refunds:write', 'Reembolsos'],
-            ['customers:write', 'Clientes'], ['billing:write', 'Planos e assinaturas']].map(([scope, label]) =>
+            ['customers:write', 'Clientes'], ['billing:write', 'Planos, assinaturas e cupons'], ['webhooks:read', 'Consultar webhooks']].map(([scope, label]) =>
             <label key={scope}><input type="checkbox" name="scope" value={scope} defaultChecked={scope === 'read'} /> {label}</label>)}</fieldset>
           <label>Expiração (opcional, hora local)<input type="datetime-local" name="expires_at" /></label></>
           : <label>URL HTTPS do endpoint<input name="url" type="url" required maxLength={2048} /></label>}

@@ -9,6 +9,7 @@ import { MercadoPago, sandbox } from './providers.ts';
 import { reconcileRefundOne } from './refunds.ts';
 import { createSaasServer } from './saas.ts';
 import { billSubscriptionOne, retrySubscriptionOne } from './subscriptions.ts';
+import { parseTrustProxy } from './trusted-proxy.ts';
 import { deliverOne } from './webhooks.ts';
 
 const host = process.env.HOST ?? '127.0.0.1';
@@ -39,6 +40,7 @@ if ((accessToken || mercadoSecret) && (!accessToken?.startsWith('TEST-') || !mer
 const mercado = accessToken ? new MercadoPago(accessToken, baseUrl) : undefined;
 const providers = { sandbox: sandbox(baseUrl), mercado_pago: mercado };
 const mail = smtp(process.env.SMTP_URL, process.env.SMTP_FROM);
+const trustProxy = parseTrustProxy(process.env.TRUST_PROXY);
 const metrics = createMetrics();
 const metricsToken = process.env.METRICS_TOKEN || undefined;
 if (metricsToken && !/^[\w.-]{32,}$/.test(metricsToken)) throw new Error('METRICS_TOKEN must contain at least 32 token characters.');
@@ -47,7 +49,7 @@ const db = openDatabase(databaseUrl);
 db.on('error', () => log({ event: 'database_idle_error' }));
 await migrate(db);
 if (!mail) log({ event: 'email_queued_only' });
-const server = createSaasServer({ db, providers, baseUrl, encryptionKey, mercado, mercadoSecret, log, metrics, metricsToken,
+const server = createSaasServer({ db, providers, baseUrl, encryptionKey, mercado, mercadoSecret, log, metrics, metricsToken, trustProxy,
   dashboardDir: join(import.meta.dirname, 'public') });
 server.listen(Number(port), host, () => {
   console.info(JSON.stringify({ event: 'listening', host, port: Number(port), mode: 'sandbox' }));
@@ -63,6 +65,7 @@ const worker = setInterval(() => {
       if (results.some(({ status }) => status === 'rejected')) log({ event: 'worker_error' });
       else metrics.tick();
       if (results[4].status === 'fulfilled' && results[4].value === 'retry') log({ event: 'email_retry_scheduled' });
+      if (results[4].status === 'fulfilled' && results[4].value === 'held') log({ event: 'email_held_for_review' });
     }).finally(() => { working = undefined; });
 }, 1_000);
 

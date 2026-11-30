@@ -4,7 +4,7 @@ import { transaction } from './db.ts';
 
 export const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 export const token = (prefix = '') => prefix + randomBytes(32).toString('base64url');
-export const apiScopes = ['read', 'charges:write', 'refunds:write', 'customers:write', 'billing:write'] as const;
+export const apiScopes = ['read', 'charges:write', 'refunds:write', 'customers:write', 'billing:write', 'webhooks:read'] as const;
 export type ApiScope = typeof apiScopes[number];
 
 function derive(password: string, salt: string): Promise<Buffer> {

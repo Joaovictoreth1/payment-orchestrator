@@ -17,6 +17,7 @@ import { publicRefund, refundCharge } from './refunds.ts';
 import { createSubscription, planFields, scheduleCancellation, subscriptionFields } from './subscriptions.ts';
 import { acceptInvite, audit, changeMember, createInvite, type Actor } from './teams.ts';
 import { confirmTotp, startTotp, verifyTotp } from './totp.ts';
+import { clientIp, type parseTrustProxy } from './trusted-proxy.ts';
 import { endpointUrl, registerEndpoint, resendDelivery } from './webhooks.ts';
 
 type Options = {
@@ -24,6 +25,7 @@ type Options = {
   dashboardDir?: string; mercado?: MercadoPago; mercadoSecret?: string;
   log?: (entry: Record<string, unknown>) => void;
   metrics?: ReturnType<typeof createMetrics>; metricsToken?: string;
+  trustProxy?: ReturnType<typeof parseTrustProxy>;
 };
 
 class ApiError extends Error {
@@ -50,9 +52,9 @@ const staticFiles = new Map([
   ['/assets/dashboard.css', ['dashboard.css', 'text/css; charset=utf-8']],
 ]);
 
-function send(res: ServerResponse, status: number, value: unknown, type = media.json) {
+function send(res: ServerResponse, status: number, value: unknown, type = media.json, referrerPolicy = 'no-referrer') {
   res.writeHead(status, {
-    'Content-Type': type, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
+    'Content-Type': type, 'Cache-Control': 'no-store', 'Referrer-Policy': referrerPolicy,
     'X-Content-Type-Options': 'nosniff',
     'Content-Security-Policy': "default-src 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'",
   });
@@ -142,7 +144,7 @@ function checkout(res: ServerResponse, charge: Charge) {
 }
 
 export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashboardDir, mercado, mercadoSecret, log,
-  metrics = createMetrics(), metricsToken }: Options) {
+  metrics = createMetrics(), metricsToken, trustProxy }: Options) {
   const secure = new URL(baseUrl).protocol === 'https:' ? '; Secure' : '';
   const cookie = (value: string, maxAge: number) => `payment_session=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure}`;
   const authLimit = limiter(15);
@@ -155,7 +157,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     if (!req.url?.startsWith('/')) throw new ApiError(404, 'Not found');
     const { pathname: path, searchParams } = new URL(req.url, baseUrl);
     const method = req.method;
-    const ip = req.socket.remoteAddress ?? 'unknown';
+    const ip = clientIp(req.socket.remoteAddress, req.headers['x-forwarded-for'], trustProxy);
     const authEntry = ['/dashboard/v1/signup', '/dashboard/v1/login', '/dashboard/v1/accept-invite'].includes(path);
     const factorWrite = /^\/dashboard\/v1\/2fa\/(start|confirm|disable)$/.test(path);
     const authWrite = method === 'POST' && (authEntry || factorWrite);
@@ -177,7 +179,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       }
       const html = await portalPage(db, context.merchant, context.customer);
       if (!html) throw new ApiError(404, 'Portal link invalid or expired');
-      return send(res, 200, html, media.html);
+      return send(res, 200, html, media.html, 'strict-origin');
     }
     if (method === 'GET' && path === '/metrics') {
       if (!metricsToken) throw new ApiError(404, 'Not found');
@@ -420,6 +422,18 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         return send(res, 204, null);
       }
     }
+    if (dashboard && collection === 'customers' && method === 'POST' && id && rest.length === 1 && rest[0] === 'portal') {
+      return send(res, 201, await transaction(db, async (client) => {
+        const allowed = await client.query(`SELECT 1 FROM merchant_members WHERE merchant_id = $1 AND user_id = $2
+          AND role IN ('owner','admin') FOR SHARE`, [merchant, actor.id]);
+        if (!allowed.rowCount) throw new ApiError(403, 'Admin or owner role required');
+        if (!(await client.query('SELECT 1 FROM customers WHERE merchant_id = $1 AND id = $2', [merchant, id])).rowCount) {
+          throw new ApiError(404, 'Customer not found');
+        }
+        await audit(client, merchant, actor, 'customer.portal_created', id);
+        return createPortalLink(baseUrl, encryptionKey, merchant, id.toLowerCase());
+      }));
+    }
     if (rest.length) throw new ApiError(404, 'Not found');
     if (collection === 'plans' || collection === 'subscriptions') {
       const fields = collection === 'plans' ? planFields : subscriptionFields;
@@ -495,18 +509,6 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     }
     if (collection === 'customers') {
       const fields = 'id, name, email, document, created_at';
-      if (dashboard && method === 'POST' && id && rest.length === 1 && rest[0] === 'portal') {
-        return send(res, 201, await transaction(db, async (client) => {
-          const allowed = await client.query(`SELECT 1 FROM merchant_members WHERE merchant_id = $1 AND user_id = $2
-            AND role IN ('owner','admin') FOR SHARE`, [merchant, actor.id]);
-          if (!allowed.rowCount) throw new ApiError(403, 'Admin or owner role required');
-          if (!(await client.query('SELECT 1 FROM customers WHERE merchant_id = $1 AND id = $2', [merchant, id])).rowCount) {
-            throw new ApiError(404, 'Customer not found');
-          }
-          await audit(client, merchant, actor, 'customer.portal_created', id);
-          return createPortalLink(baseUrl, encryptionKey, merchant, id.toLowerCase());
-        }));
-      }
       if (method === 'POST' && !id) {
         const input = await json(req, ['name', 'email', 'document']);
         const name = string(string(input.name, 'name', 120).trim(), 'name', 120);
@@ -617,12 +619,12 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       }
     }
 
-    if (dashboard && collection === 'webhook-endpoints') {
+    if (collection === 'webhook-endpoints') {
       if (method === 'GET' && !id) {
         const { rows } = await db.query('SELECT id, url, created_at, disabled_at FROM webhook_endpoints WHERE merchant_id = $1 ORDER BY created_at DESC', [merchant]);
         return send(res, 200, rows);
       }
-      if (method === 'POST' && !id) {
+      if (dashboard && method === 'POST' && !id) {
         const input = await json(req, ['url']);
         let url: URL;
         try {
@@ -636,7 +638,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
           return endpoint;
         }));
       }
-      if (method === 'DELETE' && id) {
+      if (dashboard && method === 'DELETE' && id) {
         const found = await transaction(db, async (client) => {
           const { rowCount } = await client.query('UPDATE webhook_endpoints SET disabled_at = now() WHERE merchant_id = $1 AND id = $2 AND disabled_at IS NULL', [merchant, id]);
           if (rowCount) await audit(client, merchant, actor, 'webhook.disabled', id);
