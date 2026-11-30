@@ -38,10 +38,12 @@ export function Integrations({ screen, data, onCreate, onRemove, onDeliveries })
       <div className="actions">{!keys && <button className="secondary" onClick={onDeliveries}>Ver entregas</button>}
         {onCreate && <button className="primary" onClick={onCreate}>{keys ? '+ Nova chave' : '+ Novo endpoint'}</button>}</div></div>
     {data.items.length ? <ul className="integration-list">{data.items.map((row) => {
-      const inactive = row.revoked_at || row.disabled_at;
+      const expired = keys && row.expires_at && Date.parse(row.expires_at) <= Date.now();
+      const inactive = row.revoked_at || row.disabled_at || expired;
       return <li key={row.id}><div><strong>{keys ? row.name : row.url}</strong>
-        <small>{keys && <><code>{row.prefix}…</code> · </>}{dateTime(row.created_at)}</small></div>
-        <span className="pill">{inactive ? 'Inativo' : 'Ativo'}</span>
+        <small>{keys && <><code>{row.prefix}…</code> · </>}{dateTime(row.created_at)}</small>
+        {keys && <small>{row.scopes?.join(', ') ?? 'Acesso completo'} · {row.expires_at ? `Expira: ${dateTime(row.expires_at)}` : 'Sem expiração'}</small>}</div>
+        <span className="pill">{expired && !row.revoked_at ? 'Expirada' : inactive ? 'Inativo' : 'Ativo'}</span>
         {onRemove && !inactive && <button className="secondary" onClick={() => onRemove(row)}>{keys ? 'Revogar' : 'Desativar'}</button>}</li>;
     })}</ul> : <p className="empty">{keys ? 'Nenhuma chave criada.' : 'Nenhum endpoint cadastrado.'}</p>}
   </section>;

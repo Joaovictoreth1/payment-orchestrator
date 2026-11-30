@@ -3,12 +3,12 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Pool, PoolClient } from 'pg';
-import { authenticateKey, authenticateSession, createApiKey, digest, login, session, signup, type Role } from './auth.ts';
+import { apiScopes, authenticateKey, authenticateSession, createApiKey, digest, login, session, signup, type ApiScope, type Role } from './auth.ts';
 import { applyResult, createCharge, publicCharge, type Charge, type Providers } from './charges.ts';
 import { transaction } from './db.ts';
 import { isMailbox } from './email.ts';
 import { authorizedMetric, createMetrics } from './metrics.ts';
-import { matchPublicRoute, openApi } from './openapi.ts';
+import { matchPublicRoute, openApi, scopeFor } from './openapi.ts';
 import { validMercadoSignature, type MercadoPago } from './providers.ts';
 import { limiter } from './rate-limit.ts';
 import { publicRefund, refundCharge } from './refunds.ts';
@@ -289,6 +289,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       if (!(route?.anonymous || !keyAuth ? publicLimit(ip, res) : apiLimit(keyAuth.id, res))) throw limited();
       if (!route) throw new ApiError(404, 'Not found');
       if (route.anonymous) return send(res, 200, openApi());
+      if (keyAuth?.scopes && !keyAuth.scopes.includes(scopeFor(route))) throw new ApiError(403, 'Insufficient API key scope', 'insufficient_scope');
     }
     const auth = dashboard ? await authenticateSession(db, credential) : undefined;
     if (!auth && !keyAuth) throw new ApiError(401, 'Authentication required');
@@ -514,18 +515,24 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
 
     if (dashboard && collection === 'api-keys') {
       if (method === 'POST' && !id) {
-        const input = await json(req, ['name']);
+        const input = await json(req, ['name', 'scopes', 'expires_at']);
+        const scopes = input.scopes ?? null;
+        if (scopes !== null && (!Array.isArray(scopes) || !scopes.length || scopes.length > apiScopes.length
+          || scopes.some((item) => !apiScopes.includes(item)))) throw new ApiError(400, 'Invalid scopes');
+        const expiry = input.expires_at == null ? null : new Date(string(input.expires_at, 'expires_at', 32));
+        if (expiry && (!Number.isFinite(expiry.getTime()) || expiry.getTime() <= Date.now())) throw new ApiError(400, 'Invalid expires_at');
         return send(res, 201, await transaction(db, async (client) => {
           const allowed = await client.query(`SELECT 1 FROM merchant_members
             WHERE merchant_id = $1 AND user_id = $2 AND role IN ('owner', 'admin') FOR SHARE`, [merchant, actor.id]);
           if (!allowed.rowCount) throw new ApiError(403, 'Admin or owner role required');
-          const key = await createApiKey(client, merchant, string(input.name, 'name', 80));
+          const key = await createApiKey(client, merchant, string(input.name, 'name', 80),
+            scopes === null ? null : [...new Set(scopes as ApiScope[])], expiry);
           await audit(client, merchant, actor, 'key.created', key.id);
           return key;
         }));
       }
       if (method === 'GET' && !id) {
-        const { rows } = await db.query('SELECT id, name, prefix, created_at, revoked_at FROM api_keys WHERE merchant_id = $1 ORDER BY created_at DESC', [merchant]);
+        const { rows } = await db.query('SELECT id, name, prefix, created_at, revoked_at, scopes, expires_at FROM api_keys WHERE merchant_id = $1 ORDER BY created_at DESC', [merchant]);
         return send(res, 200, rows);
       }
       if (method === 'DELETE' && id) {

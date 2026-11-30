@@ -200,4 +200,9 @@ export const migrations = [
   CREATE TRIGGER count_webhook_attempts AFTER UPDATE OF attempts ON webhook_deliveries
     FOR EACH ROW EXECUTE FUNCTION count_payment_operation();
   `,
+  `
+  ALTER TABLE api_keys ADD COLUMN expires_at timestamptz, ADD COLUMN scopes text[],
+    ADD CONSTRAINT api_keys_scopes CHECK (scopes IS NULL OR (cardinality(scopes) > 0
+      AND scopes <@ ARRAY['read','charges:write','refunds:write','customers:write','billing:write']::text[]));
+  `,
 ];

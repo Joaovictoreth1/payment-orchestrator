@@ -247,8 +247,13 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
   }
   function submitIntegration(event) {
     event.preventDefault();
-    const form = Object.fromEntries(new FormData(event.currentTarget));
+    const fields = new FormData(event.currentTarget);
     void run(async () => {
+      const scopes = fields.getAll('scope');
+      if (keys && !scopes.length) throw new Error('Selecione pelo menos uma permissão.');
+      const date = fields.get('expires_at');
+      const form = keys ? { name: fields.get('name'), scopes, ...(date ? { expires_at: new Date(date).toISOString() } : {}) }
+        : { url: fields.get('url') };
       const row = await write(screen, { method: 'POST', data: form });
       setModal({ kind: 'secret', title: screen === 'api-keys' ? 'Sua nova chave de API' : 'Seu segredo de assinatura', secret: row.key ?? row.secret });
       reload();
@@ -401,7 +406,12 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
         <button className="primary" disabled={busy}>Cadastrar cliente</button></form>,
       activeModal.kind === 'payload' && createElement(Payload, { row: modal.row, copy }),
       activeModal.kind === 'integration' && <form className="stack" onSubmit={submitIntegration}>
-        {keys ? <label>Nome da chave<input name="name" required maxLength={80} /></label> : <label>URL HTTPS do endpoint<input name="url" type="url" required maxLength={2048} /></label>}
+        {keys ? <><label>Nome da chave<input name="name" required maxLength={80} /></label>
+          <fieldset><legend>Permissões</legend>{[['read', 'Leitura'], ['charges:write', 'Cobranças e links'], ['refunds:write', 'Reembolsos'],
+            ['customers:write', 'Clientes'], ['billing:write', 'Planos e assinaturas']].map(([scope, label]) =>
+            <label key={scope}><input type="checkbox" name="scope" value={scope} defaultChecked={scope === 'read'} /> {label}</label>)}</fieldset>
+          <label>Expiração (opcional, hora local)<input type="datetime-local" name="expires_at" /></label></>
+          : <label>URL HTTPS do endpoint<input name="url" type="url" required maxLength={2048} /></label>}
         <button className="primary" disabled={busy}>Criar {keys ? 'chave' : 'endpoint'}</button></form>,
       activeModal.kind === 'secret' && <><p className="info">Salve este valor agora. Ele não poderá ser exibido novamente.</p>
         <p><code className="secret">{modal.secret}</code></p><button className="primary" onClick={() => copy(modal.secret)}>Copiar segredo</button></>,
