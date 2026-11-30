@@ -8,6 +8,17 @@ permissions:
 jobs:
   checks:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: payments_test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres -d payments_test"
+          --health-interval 2s --health-timeout 3s --health-retries 10
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -18,12 +29,15 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test
+        env:
+          TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:${{ job.services.postgres.ports[5432] }}/payments_test
       - run: npm run build
       - name: Build and smoke test Docker image
         run: |
+          export POSTGRES_PASSWORD="$(openssl rand -hex 32)" WEBHOOK_ENCRYPTION_KEY="$(openssl rand -hex 32)"
           docker compose up -d --build --wait
           curl --fail --silent --show-error http://127.0.0.1:3000/health
-          curl --fail --silent --show-error http://127.0.0.1:3000/ | grep -q 'Laboratório de pagamentos'
+          curl --fail --silent --show-error http://127.0.0.1:3000/ | grep -q 'Pagamentos sandbox'
           curl --fail --silent --show-error http://127.0.0.1:3000/assets/dashboard.js --output /dev/null
       - if: always()
-        run: docker compose down
+        run: POSTGRES_PASSWORD=unused WEBHOOK_ENCRYPTION_KEY=unused docker compose down -v
