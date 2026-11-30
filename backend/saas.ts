@@ -244,8 +244,9 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
           const result = await acceptInvite(db, secret, password, account?.user_id, req.socket.remoteAddress ?? null, async (client, user) => {
             if (!password && account?.user_id === user) {
               await client.query('SELECT id FROM users WHERE id = $1 FOR NO KEY UPDATE', [user]);
-              return Boolean((await client.query('SELECT 1 FROM sessions WHERE token_hash = $1 AND expires_at > now()',
-                [digest(authCookie(req)!)])).rowCount);
+              const active = await client.query('SELECT 1 FROM sessions WHERE token_hash = $1 AND expires_at > now()',
+                [digest(authCookie(req)!)]);
+              if (!active.rowCount) return false;
             }
             return verifyTotp(client, user, code, encryptionKey);
           });

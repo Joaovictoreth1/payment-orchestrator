@@ -8,6 +8,7 @@ import { migrate, openDatabase } from '../backend/db.ts';
 import { sendMailOne } from '../backend/email.ts';
 import { sandbox } from '../backend/providers.ts';
 import { createSaasServer } from '../backend/saas.ts';
+import { createInvite } from '../backend/teams.ts';
 import { totp } from '../backend/totp.ts';
 import { deliverOne } from '../backend/webhooks.ts';
 
@@ -123,6 +124,19 @@ test('launch routes, account step-up, delivery and health telemetry', { skip: !c
   assert.match(metrics, /payment_webhook_delivery_total\{outcome="delivered"\} 1/);
   assert.match(metrics, /payment_webhook_delivery_total\{outcome="failed"\} 1/);
   assert.match(metrics, /payment_worker_lag_seconds [\d.]+/);
+
+  const inviter = (await signup(db, 'inviter@example.test', auth.password))!;
+  const invitation = (await createInvite(db, inviter, { id: inviter, kind: 'user', ip: null }, auth.email, 'viewer', baseUrl, encryptedWith))!;
+  const inviteToken = new URL(invitation.url).hash.slice('#invite='.length);
+  const accept = (code?: string) => request('/dashboard/v1/accept-invite', 'POST', { token: inviteToken, ...(code ? { code } : {}) }, session);
+  const noInviteFactor = await accept();
+  assert.equal(noInviteFactor.status, 401);
+  assert.equal(noInviteFactor.headers.get('set-cookie'), null);
+  assert.equal((await noInviteFactor.json()).code, 'totp_required');
+  assert.equal((await db.query('SELECT 1 FROM merchant_members WHERE merchant_id = $1 AND user_id = $2', [inviter, user])).rowCount, 0);
+  assert.equal((await accept(backups[0])).status, 401);
+  assert.equal((await accept(backups[2])).status, 200);
+  assert.equal((await db.query('SELECT 1 FROM merchant_members WHERE merchant_id = $1 AND user_id = $2', [inviter, user])).rowCount, 1);
 
   assert.equal((await factor('disable', { password: 'wrong', code })).status, 401);
   assert.equal((await factor('disable', { password: auth.password, code: backups[1] })).status, 401);
