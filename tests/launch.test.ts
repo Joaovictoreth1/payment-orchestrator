@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { digest, signup } from '../backend/auth.ts';
+import { digest, session as issueSession, signup } from '../backend/auth.ts';
 import { migrate, openDatabase } from '../backend/db.ts';
 import { sendMailOne, smtp } from '../backend/email.ts';
 import { sandbox } from '../backend/providers.ts';
@@ -142,6 +142,7 @@ test('launch routes, account step-up, delivery and health telemetry', { skip: !c
 
   const inviter = (await signup(db, 'inviter@example.test', auth.password))!;
   const invitation = (await createInvite(db, inviter, { id: inviter, kind: 'user', ip: null }, auth.email, 'viewer', baseUrl, encryptedWith))!;
+  assert('url' in invitation);
   const inviteToken = new URL(invitation.url).hash.slice('#invite='.length);
   const accept = (code?: string) => request('/dashboard/v1/accept-invite', 'POST', { token: inviteToken, ...(code ? { code } : {}) }, session);
   const noInviteFactor = await accept();
@@ -185,4 +186,16 @@ test('launch routes, account step-up, delivery and health telemetry', { skip: !c
   const denied = await getCharges('sk_test_' + randomBytes(32).toString('base64url'));
   assert.equal(denied.status, 429);
   assert.equal(queries.mock.callCount(), 0);
+  queries.mock.restore();
+
+  const sendInvite = (email: string) => request('/dashboard/v1/invites', 'POST', { email, role: 'viewer' }, merchant);
+  const repeated = await Promise.all(Array.from({ length: 4 }, () => sendInvite('repeat@example.test')));
+  assert.deepEqual(repeated.map(({ status }) => status).sort(), [201, 201, 201, 429]);
+  for (let i = 0; i < 6; i++) assert.equal((await sendInvite(`invite-${i}@example.test`)).status, 201);
+  assert.equal((await sendInvite('over-quota@example.test')).status, 429);
+  assert.equal((await db.query("SELECT id FROM email_outbox WHERE id LIKE 'invite:%'")).rowCount, 10);
+  const duplicateRecipient = await request('/dashboard/v1/invites', 'POST', { email: 'REPEAT@example.test', role: 'viewer' },
+    { cookie: 'payment_session=' + await issueSession(db, inviter), 'x-merchant-id': inviter });
+  assert.equal(duplicateRecipient.status, 429);
+  assert(Number(duplicateRecipient.headers.get('retry-after')) > 0);
 });
