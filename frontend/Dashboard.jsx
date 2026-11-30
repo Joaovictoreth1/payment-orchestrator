@@ -137,6 +137,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
   const retry = useRef(new Map());
   const heading = useRef(null);
   const menu = useRef(null);
+  const write = (path, options) => api(path, { ...options, merchantId: merchant.id });
 
   useEffect(() => {
     function restore() {
@@ -200,7 +201,10 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
   function show(value) { setError(''); setModal(value); }
   async function run(action) {
     setBusy(true); setError('');
-    try { await action(); } catch (failure) { setError(failure.message); } finally { setBusy(false); }
+    try { await action(); } catch (failure) {
+      if (failure.code === 'merchant_context_changed') location.replace('/');
+      else setError(failure.message);
+    } finally { setBusy(false); }
   }
   async function copy(text) {
     try { await navigator.clipboard.writeText(text); notify('Copiado para a área de transferência.'); }
@@ -219,7 +223,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
     const key = retry.current.get(fingerprint) ?? crypto.randomUUID();
     retry.current.set(fingerprint, key);
     void run(async () => {
-      const row = await api(resource, { method: 'POST', key, data });
+      const row = await write(resource, { method: 'POST', key, data });
       retry.current.delete(fingerprint);
       notify('Operação criada no sandbox.');
       setDetail({ screen: resource, selected: row.id, row: { ...row, idempotency_key: key } });
@@ -232,7 +236,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
     event.preventDefault();
     const form = Object.fromEntries(new FormData(event.currentTarget));
     void run(async () => {
-      const row = await api(screen, { method: 'POST', data: form });
+      const row = await write(screen, { method: 'POST', data: form });
       setModal({ kind: 'secret', title: screen === 'api-keys' ? 'Sua nova chave de API' : 'Seu segredo de assinatura', secret: row.key ?? row.secret });
       reload();
     });
@@ -242,7 +246,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
     const form = Object.fromEntries(new FormData(event.currentTarget));
     if (!form.document.trim()) delete form.document;
     void run(async () => {
-      const customer = await api('customers', { method: 'POST', data: form });
+      const customer = await write('customers', { method: 'POST', data: form });
       show(null); openRecord(customer); reload(); notify('Cliente cadastrado.');
     });
   }
@@ -252,7 +256,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
     const key = retry.current.get(fingerprint) ?? crypto.randomUUID();
     retry.current.set(fingerprint, key);
     void run(async () => {
-      const refund = await api(path, { method: 'POST', key, data: amount === undefined ? {} : { amount_cents: amount } });
+      const refund = await write(path, { method: 'POST', key, data: amount === undefined ? {} : { amount_cents: amount } });
       if (refund.status !== 'pending') retry.current.delete(fingerprint);
       show(null); reload();
       notify(({ approved: 'Reembolso aprovado.', pending: 'Reembolso pendente no provedor. Não envie outra solicitação para a mesma operação.',
@@ -264,10 +268,10 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
     const data = Object.fromEntries(new FormData(event.currentTarget));
     void run(async () => {
       if (modal.kind === 'invite-member') {
-        const invite = await api('invites', { method: 'POST', data });
+        const invite = await write('invites', { method: 'POST', data });
         show({ kind: 'invite-url', title: 'Link de convite', invite });
       } else {
-        await api(`members/${modal.row.id}`, { method: 'PATCH', data });
+        await write(`members/${modal.row.id}`, { method: 'PATCH', data });
         show(null); reload(); notify('Acesso atualizado.');
         if (modal.row.id === merchant.user_id && data.role !== merchant.role) await refreshAccount();
       }
@@ -328,7 +332,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
           onRemove: canWrite ? (row) => show({ kind: 'confirm', title: keys ? 'Revogar chave?' : 'Desativar endpoint?', row }) : null, onDeliveries: () => go('webhook-deliveries') })}
         {data && screen === 'webhook-deliveries' && createElement(Deliveries, { data, busy, open: (row) => show({ kind: 'payload', title: 'Payload da entrega', row }),
           resend: canWrite ? (row) => run(async () => {
-            await api(`webhook-deliveries/${row.id}/resend`, { method: 'POST' });
+            await write(`webhook-deliveries/${row.id}/resend`, { method: 'POST' });
             reload(); notify('Reenvio agendado. O registro original foi mantido.');
           }) : null })}
         {data && screen === 'customers' && createElement(Customers, { data, open: openRecord, onCreate: canWrite ? () => show({ kind: 'customer', title: 'Novo cliente' }) : null })}
@@ -355,12 +359,12 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
         : selectedDetail?.error ? <p role="alert" className="notice error">{selectedDetail.error}</p> : createElement(Skeleton, { compact: true })),
       activeModal.kind === 'refund' && createElement(RefundForm, { row: modal.row, disabled: busy, onSubmit: submitRefund }),
       activeModal.kind === 'billing' && createElement(BillingForm, { plans: screen === 'plans', data, busy, onSubmit: (data) => run(async () => {
-        await api(screen, { method: 'POST', data }); show(null); reload(); notify('Cadastro concluído.');
+        await write(screen, { method: 'POST', data }); show(null); reload(); notify('Cadastro concluído.');
       }) }),
       activeModal.kind === 'cancel-subscription' && <>
         <p>A assinatura permanece até o fim do período. Não será gerada uma nova cobrança depois do cancelamento.</p>
         <button className="danger" disabled={busy} onClick={() => run(async () => {
-          await api(`subscriptions/${modal.row.id}/cancel`, { method: 'POST' });
+          await write(`subscriptions/${modal.row.id}/cancel`, { method: 'POST' });
           show(null); reload(); notify('Cancelamento agendado.');
         })}>Agendar cancelamento</button></>,
       ['invite-member', 'edit-member'].includes(activeModal.kind) && <form className="stack" onSubmit={submitTeam}>
@@ -372,7 +376,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
       </form>,
       activeModal.kind === 'remove-member' && <><p>{modal.row.email} perderá acesso a este lojista.</p>
         <button className="danger" disabled={busy} onClick={() => run(async () => {
-          await api(`members/${modal.row.id}`, { method: 'DELETE' }); show(null); reload(); notify('Acesso removido.');
+          await write(`members/${modal.row.id}`, { method: 'DELETE' }); show(null); reload(); notify('Acesso removido.');
           if (modal.row.id === merchant.user_id) await refreshAccount();
         })}>Confirmar remoção</button></>,
       activeModal.kind === 'invite-url' && <><p>Copie agora. O link expira em 24 horas e só pode ser usado uma vez.</p>
@@ -391,7 +395,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
       activeModal.kind === 'confirm' && <><p>Esta ação é definitiva. {keys ? 'A integração deixará de autenticar com esta chave.' : 'Este endpoint deixará de receber novos eventos.'}</p>
         <div className="actions"><button className="secondary" disabled={busy} onClick={() => show(null)}>Cancelar</button>
           <button className="danger" disabled={busy} onClick={() => run(async () => {
-            await api(`${screen}/${modal.row.id}`, { method: 'DELETE' });
+            await write(`${screen}/${modal.row.id}`, { method: 'DELETE' });
             show(null); reload(); notify(keys ? 'Chave revogada.' : 'Endpoint desativado.');
           })}>{keys ? 'Revogar chave' : 'Desativar endpoint'}</button></div></>,
       createElement(ToastStack, { items: toasts, onDismiss: dismiss, inline: true }))}

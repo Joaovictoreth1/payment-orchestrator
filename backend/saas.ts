@@ -20,9 +20,11 @@ type Options = {
 
 class ApiError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  code?: string;
+  constructor(status: number, message: string, code?: string) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -243,6 +245,9 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     }
     const merchant = auth?.merchant_id ?? keyAuth?.merchant_id;
     if (!merchant) throw new ApiError(403, 'Select an accessible merchant');
+    if (auth && method !== 'GET' && req.headers['x-merchant-id'] !== merchant) {
+      throw new ApiError(409, 'Merchant context changed; reload the dashboard', 'merchant_context_changed');
+    }
     if (auth?.role === 'viewer' && method !== 'GET') throw new ApiError(403, 'Read-only role');
     if (dashboard && resource === 'metrics' && method === 'GET') {
       const { rows } = await db.query(`
@@ -503,7 +508,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
   return createServer({ requestTimeout: 15_000, headersTimeout: 10_000 }, (req, res) => {
     void handle(req, res).catch((error: unknown) => {
       req.resume();
-      if (error instanceof ApiError) return send(res, error.status, { error: error.message });
+      if (error instanceof ApiError) return send(res, error.status, { error: error.message, code: error.code });
       console.error('Request failed');
       return send(res, 500, { error: 'Internal error' });
     });
