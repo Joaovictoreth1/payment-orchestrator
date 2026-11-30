@@ -6,6 +6,7 @@ import type { Pool, PoolClient } from 'pg';
 import { authenticateKey, authenticateSession, createApiKey, digest, login, session, signup, type Role } from './auth.ts';
 import { applyResult, createCharge, publicCharge, type Charge, type Providers } from './charges.ts';
 import { transaction } from './db.ts';
+import { isMailbox } from './email.ts';
 import { authorizedMetric, createMetrics } from './metrics.ts';
 import { matchPublicRoute, openApi } from './openapi.ts';
 import { validMercadoSignature, type MercadoPago } from './providers.ts';
@@ -34,7 +35,6 @@ class ApiError extends Error {
 }
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
-const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const media = {
   json: 'application/json; charset=utf-8',
   html: 'text/html; charset=utf-8',
@@ -96,7 +96,7 @@ function string(value: unknown, label: string, max: number, min = 1) {
 
 function email(value: unknown) {
   const normalized = string(value, 'email', 254).trim().toLowerCase();
-  if (!emailPattern.test(normalized)) throw new ApiError(400, 'Invalid email');
+  if (!isMailbox(normalized)) throw new ApiError(400, 'Invalid email');
   return normalized;
 }
 
