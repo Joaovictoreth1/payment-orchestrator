@@ -25,7 +25,8 @@ const plan = shape({ name: { type: 'string', maxLength: 120 }, amount_cents: amo
   trial_days: { type: 'integer', minimum: 0, maximum: 365, default: 0 } }, ['name', 'amount_cents', 'interval']);
 const schemas = {
   Charge: shape({ id, ...paymentFields, amount_cents: { ...amount, minimum: 0 }, customer_id: nullable(id), currency: { const: 'BRL' },
-    kind: { enum: ['charge', 'payment_link'] }, status: { enum: statuses }, checkout_url: nullable(text),
+    kind: { enum: ['charge', 'payment_link'] }, status: { enum: statuses },
+    checkout_url: { ...nullable(text), description: 'Omitido como null para chaves com escopos sem charges:write.' },
     refunded_cents: { type: 'integer' }, created_at: timestamp, updated_at: timestamp }),
   Refund: shape({ id, charge_id: id, amount_cents: amount, currency: { const: 'BRL' },
     status: { enum: ['approved', 'pending', 'failed'] }, created_at: timestamp }),

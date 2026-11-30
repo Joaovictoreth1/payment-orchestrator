@@ -38,7 +38,7 @@ test('merchant coupons, dunning and portal preserve tenant and customer boundari
   const key = randomBytes(32);
   const base = 'http://127.0.0.1';
   await migrate(db);
-  const app = createSaasServer({ db, encryptionKey: key, baseUrl: base, providers: { sandbox: sandbox(base) } });
+  const app = createSaasServer({ db, encryptionKey: key, baseUrl: base, providers: { sandbox: sandbox(base, key) } });
   app.listen(0, '127.0.0.1');
   await once(app, 'listening');
   t.after(async () => {
@@ -80,7 +80,7 @@ test('merchant coupons, dunning and portal preserve tenant and customer boundari
   const subscription = await redeem.find((r) => r.status === 201)!.json();
   assert.equal((await request('coupons/' + coupon.id, 'PUT', { ...code, value: 75 })).status, 200);
   assert.equal((await request('coupons/' + coupon.id, 'DELETE')).status, 204);
-  assert.equal(await billSubscriptionOne(db, base), true);
+  assert.equal(await billSubscriptionOne(db, base, key), true);
   const load = async () => (await (await request('subscriptions/' + subscription.id)).json());
   const current = async () => (await load()).current_charge_id;
   const charge = async (id: string) => (await (await request('charges/' + id)).json());
@@ -111,7 +111,7 @@ test('merchant coupons, dunning and portal preserve tenant and customer boundari
   assert.equal((await cancel(subscription.id)).status, 303);
   assert.match(await (await fetch(origin + portalPath)).text(), /Cancelamento agendado/);
 
-  const checkout = (id: string, outcome: string) => fetch(origin + '/checkout/' + id, {
+  const checkout = async (id: string, outcome: string) => fetch(origin + new URL((await charge(id)).checkout_url).pathname, {
     method: 'POST', body: new URLSearchParams({ outcome }),
   });
   assert.equal((await checkout(initial, 'declined')).status, 200);

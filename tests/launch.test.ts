@@ -42,7 +42,7 @@ test('launch routes, account step-up, delivery and health telemetry', { skip: !c
   const token = randomBytes(32).toString('hex');
   const logs: Record<string, unknown>[] = [];
   const baseUrl = 'https://example.test';
-  const server = createSaasServer({ db, providers: { sandbox: sandbox(baseUrl) }, baseUrl, encryptionKey: encryptedWith,
+  const server = createSaasServer({ db, providers: { sandbox: sandbox(baseUrl, encryptedWith) }, baseUrl, encryptionKey: encryptedWith,
     dashboardDir: join(import.meta.dirname, '../frontend'), metricsToken: token, log: (entry) => logs.push(entry) });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');

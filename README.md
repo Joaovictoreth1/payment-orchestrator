@@ -72,6 +72,8 @@ curl --fail-with-body "$BASE_URL/api/v1/charges?limit=10&offset=0" \
 
 As coleções `charges` e `payment-links` também oferecem `GET /api/v1/<coleção>/<id>`. Os valores são em centavos de BRL. Abra o `checkout_url` para simular o pagamento. Cada link corresponde a uma cobrança, não a uma página reutilizável. Listagens retornam `items` e `next_offset` (ou `null`). O primeiro POST válido retorna `201`; repetir a mesma operação com a mesma chave retorna o registro existente com `200`; reutilizar a chave com outra operação ou valores retorna `409`.
 
+Links sandbox são assinados e permitem simular o pagamento sem login: compartilhe-os somente com o pagador. Chaves com escopos sem `charges:write` recebem `checkout_url: null`. Links antigos compostos só pelo ID não funcionam mais; consulte novamente a cobrança ou o link com uma chave autorizada ou pelo painel.
+
 ### Clientes e reembolsos
 
 | Endpoint | Uso |

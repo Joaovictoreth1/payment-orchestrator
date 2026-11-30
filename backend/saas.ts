@@ -11,7 +11,7 @@ import { isMailbox } from './email.ts';
 import { authorizedMetric, createMetrics } from './metrics.ts';
 import { matchPublicRoute, openApi, scopeFor } from './openapi.ts';
 import { createPortalLink, portalPage, verifyPortal } from './portal.ts';
-import { validMercadoSignature, type MercadoPago } from './providers.ts';
+import { sandboxCheckoutUrl, validMercadoSignature, validSandboxCheckout, type MercadoPago } from './providers.ts';
 import { limiter } from './rate-limit.ts';
 import { publicRefund, refundCharge } from './refunds.ts';
 import { createSubscription, planFields, scheduleCancellation, subscriptionFields } from './subscriptions.ts';
@@ -214,8 +214,9 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       return send(res, 204, null);
     }
 
-    const checkoutId = path.match(/^\/checkout\/([^/]+)$/)?.[1];
-    if (checkoutId && uuid.test(checkoutId) && (method === 'GET' || method === 'POST')) {
+    const [, checkoutId, signature] = /^\/checkout\/([^.\/]+)\.([^/]+)$/.exec(path) ?? [];
+    if (checkoutId && uuid.test(checkoutId) && validSandboxCheckout(checkoutId, signature, encryptionKey)
+      && (method === 'GET' || method === 'POST')) {
       const { rows } = await db.query<Charge>("SELECT * FROM charges WHERE id = $1 AND provider = 'sandbox'", [checkoutId]);
       const charge = rows[0];
       if (!charge) throw new ApiError(404, 'Not found');
@@ -345,6 +346,12 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     }
     const merchant = auth?.merchant_id ?? keyAuth?.merchant_id;
     if (!merchant) throw new ApiError(403, 'Select an accessible merchant');
+    const chargeResponse = (row: Charge) => {
+      const charge = publicCharge(row);
+      if (keyAuth?.scopes && !keyAuth.scopes.includes('charges:write')) charge.checkout_url = null;
+      else if (charge.provider === 'sandbox' && charge.checkout_url) charge.checkout_url = sandboxCheckoutUrl(baseUrl, charge.id, encryptionKey);
+      return charge;
+    };
     if (auth && method !== 'GET' && req.headers['x-merchant-id'] !== merchant) {
       throw new ApiError(409, 'Merchant context changed; reload the dashboard', 'merchant_context_changed');
     }
@@ -535,7 +542,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
           db.query<Charge>(`SELECT * FROM charges WHERE merchant_id = $1 AND customer_id = $2
             ORDER BY created_at DESC, id DESC LIMIT $3 OFFSET $4`, [merchant, id, paging.limit + 1, paging.offset]),
         ]);
-        return send(res, 200, { ...customer, totals, charges: paginated(rows.map(publicCharge), paging) });
+        return send(res, 200, { ...customer, totals, charges: paginated(rows.map(chargeResponse), paging) });
       }
     }
     if (collection === 'charges' || collection === 'payment-links') {
@@ -554,14 +561,14 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         const pending = dashboard && kind === 'charge' ? (await db.query<{ cents: number }>(`
           SELECT COALESCE(sum(amount_cents), 0)::int AS cents FROM refunds
           WHERE merchant_id = $1 AND charge_id = $2 AND status = 'pending'`, [merchant, id])).rows[0].cents : 0;
-        return send(res, 200, { ...publicCharge(rows[0]), ...(dashboard ? { idempotency_key: rows[0].idempotency_key, events, pending_refund_cents: pending } : {}) });
+        return send(res, 200, { ...chargeResponse(rows[0]), ...(dashboard ? { idempotency_key: rows[0].idempotency_key, events, pending_refund_cents: pending } : {}) });
       }
       if (method === 'GET') {
         const paging = page(searchParams);
         const { rows } = await db.query<Charge>(`
           SELECT * FROM charges WHERE merchant_id = $1 AND kind = $2
           ORDER BY created_at DESC, id DESC LIMIT $3 OFFSET $4`, [merchant, kind, paging.limit + 1, paging.offset]);
-        return send(res, 200, paginated(rows.map(publicCharge), paging));
+        return send(res, 200, paginated(rows.map(chargeResponse), paging));
       }
       if (method === 'POST' && !id) {
         const key = req.headers['idempotency-key'];
@@ -584,7 +591,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         if (conflict) throw new ApiError(409, 'Idempotency key already used with another request');
         if (customerMissing) throw new ApiError(404, 'Customer not found');
         if (!charge) throw new ApiError(503, 'Provider disabled or unavailable');
-        return send(res, created ? 201 : 200, publicCharge(charge));
+        return send(res, created ? 201 : 200, chargeResponse(charge));
       }
     }
 

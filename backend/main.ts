@@ -38,7 +38,7 @@ if ((accessToken || mercadoSecret) && (!accessToken?.startsWith('TEST-') || !mer
   throw new Error('Mercado Pago requires a TEST- access token, webhook secret, and HTTPS PUBLIC_BASE_URL.');
 }
 const mercado = accessToken ? new MercadoPago(accessToken, baseUrl) : undefined;
-const providers = { sandbox: sandbox(baseUrl), mercado_pago: mercado };
+const providers = { sandbox: sandbox(baseUrl, encryptionKey), mercado_pago: mercado };
 const mail = smtp(process.env.SMTP_URL, process.env.SMTP_FROM);
 const trustProxy = parseTrustProxy(process.env.TRUST_PROXY);
 const metrics = createMetrics();
@@ -60,7 +60,7 @@ let working: Promise<unknown> | undefined;
 const worker = setInterval(() => {
   if (working) return;
   working = Promise.allSettled([deliverOne(db, encryptionKey), reconcileOne(db, providers, encryptionKey), reconcileRefundOne(db, providers),
-    billSubscriptionOne(db, baseUrl), sendMailOne(db, encryptionKey, mail), retrySubscriptionOne(db, baseUrl, encryptionKey)])
+    billSubscriptionOne(db, baseUrl, encryptionKey), sendMailOne(db, encryptionKey, mail), retrySubscriptionOne(db, baseUrl, encryptionKey)])
     .then((results) => {
       if (results.some(({ status }) => status === 'rejected')) log({ event: 'worker_error' });
       else metrics.tick();
