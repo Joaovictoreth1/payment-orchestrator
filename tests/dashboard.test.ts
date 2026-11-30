@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 
 import type { PaymentRequest } from '../backend/payment_orchestrator.ts';
+import { approvedTrend, emptyFilters, filterPayments, paymentCsv } from '../frontend/dashboard-data.ts';
 import { addHistory, filterHistory, parseAmount, requestSimulation } from '../frontend/simulation.ts';
 
 const payment: PaymentRequest = { amount: 25, currency: 'BRL', method: 'PIX' };
@@ -21,6 +22,29 @@ test('secondary hover excludes selected dashboard tabs', async () => {
   assert.deepEqual(hoverRules?.map((selector) => selector.trim()), [
     '.secondary:hover:not(:disabled, [aria-pressed="true"])',
   ]);
+});
+
+const demoRows = [
+  { id: 'sample-1', method: 'PIX', status: 'approved', provider: 'sandbox', amount_cents: 1000, created_at: '2026-11-25T12:00:00' },
+  { id: 'sample-2', method: 'CARD', status: 'pending', provider: 'sandbox', amount_cents: 5000, created_at: '2026-11-25T13:00:00' },
+  { id: 'sample-3', method: 'CARD', status: 'approved', provider: 'mercado_pago', amount_cents: 3200, created_at: '2026-11-30T14:00:00' },
+  { id: 'sample-4', method: 'PIX', status: 'approved', provider: 'sandbox', amount_cents: 9000, created_at: '2026-11-23T12:00:00' },
+];
+
+test('dashboard combines filters, sorts matches and exports only the filtered set', () => {
+  const matches = filterPayments(demoRows, { ...emptyFilters, query: ' SAMPLE ', status: 'approved', from: '2026-11-25', to: '2026-11-30', sort: 'highest' });
+  assert.deepEqual(matches.map(({ id }) => id), ['sample-3', 'sample-1']);
+  assert.deepEqual(filterPayments(demoRows, { ...emptyFilters, method: 'CARD', query: 'MERCADO' }).map(({ id }) => id), ['sample-3']);
+  assert.deepEqual(demoRows.map(({ id }) => id), ['sample-1', 'sample-2', 'sample-3', 'sample-4']);
+  const csv = paymentCsv(matches);
+  assert.match(csv, /"sample-3";"Cartão";"Aprovada";"mercado_pago";"3200"/);
+  assert.doesNotMatch(csv, /sample-2|sample-4/);
+});
+
+test('weekly dashboard charts count only approved payments in the same displayed period', () => {
+  const { days, split } = approvedTrend(demoRows, new Date('2026-11-30T15:00:00'));
+  assert.deepEqual(days.map(({ cents }) => cents), [0, 1000, 0, 0, 0, 0, 3200]);
+  assert.deepEqual(split, { PIX: 1000, CARD: 3200 });
 });
 
 test('amount supports comma or dot decimal without accepting ambiguous notation', () => {
