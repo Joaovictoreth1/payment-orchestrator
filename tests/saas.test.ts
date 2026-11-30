@@ -100,6 +100,10 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
     assert.equal((await create(bKey.key, 'order-1')).status, 201);
     assert.equal((await request(`/api/v1/charges/${first.id}`, { key: bKey.key })).status, 404);
     assert.equal((await request(`/dashboard/v1/charges/${first.id}`, { cookie: b.cookie })).status, 404);
+    const ownerDetails = await request(`/dashboard/v1/charges/${first.id}`, { cookie: a.cookie });
+    assert.equal((await ownerDetails.json()).idempotency_key, 'order-1');
+    const apiDetails = await request(`/api/v1/charges/${first.id}`, { key: aKey.key });
+    assert.equal('idempotency_key' in await apiDetails.json(), false);
     const getCheckout = (id: string, outcome?: string) => fetch(`${instance.base}/checkout/${id}`, outcome
       ? { method: 'POST', body: new URLSearchParams({ outcome }) } : undefined);
     assert.match(await (await getCheckout(first.id)).text(), /Simular Pix pago/);
