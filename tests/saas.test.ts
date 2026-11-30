@@ -115,6 +115,12 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
     const endpoint = await endpointResponse.json();
     assert.match(endpoint.secret, /^whsec_/);
     const body = { amount_cents: 1250, method: 'PIX' };
+    const malformedEmail = 'lojista@exemplo..com';
+    const invalidSignup = await request('/dashboard/v1/signup', { body: { ...a.credentials, email: malformedEmail } });
+    const invalidPix = await request('/api/v1/charges', { key: aKey.key, idempotency: 'invalid-email',
+      body: { ...body, provider: 'mercado_pago', payer_email: malformedEmail } });
+    assert.deepEqual([invalidSignup.status, invalidPix.status], [400, 400]);
+    assert.equal(providerAttempts, 0);
     const create = (key: string, idempotency: string, data = body, resource = 'charges') =>
       request(`/api/v1/${resource}`, { key, idempotency, body: data });
     const calls = await Promise.all([create(aKey.key, 'order-1'), create(aKey.key, 'order-1')]);
