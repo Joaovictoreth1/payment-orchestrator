@@ -8,7 +8,7 @@ export function Customers({ data, open, onCreate }) {
   const page = Math.min(index, Math.max(0, Math.ceil(data.items.length / 10) - 1));
   return <section className="panel records">
     <div className="section-header"><div><h2>Cadastro de clientes</h2><p className="muted">Vincule cobranças e links para acompanhar o histórico por cliente.</p></div>
-      <button className="primary" onClick={onCreate}>+ Novo cliente</button></div>
+      {onCreate && <button className="primary" onClick={onCreate}>+ Novo cliente</button>}</div>
     {data.truncated && <p className="muted">Mostrando os mil cadastros mais recentes.</p>}
     {data.items.length ? <ul className="integration-list">{data.items.slice(page * 10, page * 10 + 10).map((row) => <li key={row.id}>
       <div><strong>{row.name}</strong><small>{row.email}</small></div>
