@@ -82,7 +82,7 @@ Em **Comece aqui**, copie exemplos de criação de cobrança com curl, Node.js e
 | `GET /api/v1/plans` / `GET /api/v1/plans/:id` | Lista ou consulta planos. |
 | `POST /api/v1/subscriptions` | Cria uma assinatura com `plan_id` e `customer_id` do mesmo lojista. |
 | `GET /api/v1/subscriptions` / `GET /api/v1/subscriptions/:id` | Consulta assinaturas, próxima data e ID da cobrança do período atual. |
-| `POST /api/v1/subscriptions/:id/cancel` | Agenda cancelamento ao fim do período ou da avaliação; não requer corpo. |
+| `POST /api/v1/subscriptions/:id/cancel` | Agenda cancelamento ao fim do período ou da avaliação; não requer corpo. Sem avaliação, o primeiro período é faturado mesmo se o cancelamento for agendado antes de o worker gerar a cobrança. |
 | `GET /api/v1/openapi.json` | Retorna a especificação OpenAPI 3.1 sem autenticação. A tela **Documentação da API** exibe o mesmo documento. |
 
 O worker gera uma cobrança Pix no sandbox no início de cada período, após a avaliação quando configurada. Use `GET /api/v1/charges/:id` para obter o checkout hospedado e simular o pagamento. Não há débito automático ou cartão armazenado. Se a cobrança do período atual for recusada, ou ficar em aberto até o próximo período, a assinatura passa de `active` para `past_due`; pagar a cobrança atual reativa a assinatura. O cancelamento programado impede novas cobranças a partir do próximo vencimento e muda o estado para `canceled`. Cada período, cobrança e avanço do calendário são registrados na mesma transação, com unicidade por assinatura e número do período. As datas mensais e anuais usam o calendário UTC ancorado no primeiro vencimento.
