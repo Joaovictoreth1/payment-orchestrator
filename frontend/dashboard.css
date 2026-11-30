@@ -124,6 +124,18 @@ dd { margin: 0; font-weight: 650; }
 }
 footer { margin: 2rem 0; }
 
+.saas-shell { padding-top: 1rem; padding-bottom: 3rem; }
+main.saas-shell:not(.shell) { max-width: 32rem; margin-inline: auto; padding-inline: 1rem; }
+.saas-shell .login { max-width: 30rem; }
+.saas-shell form { display: grid; gap: .65rem; margin: .75rem 0; }
+.create-form { grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); align-items: end; }
+.topics { display: flex; flex-wrap: wrap; gap: .5rem; margin: .75rem 0; }
+.topics [aria-pressed="true"] { color: white; background: #116255; }
+.saas-list { list-style: none; padding: 0; }
+.saas-list li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .5rem; border-top: 1px solid #dbe5e3; padding: .55rem 0; }
+.saas-list span, .saas-shell code { overflow-wrap: anywhere; }
+.saas-shell .record { border: 1px solid #cbd9d7; border-radius: .45rem; padding: .75rem; margin: .75rem 0; }
+
 @media (max-width: 42rem) {
   .shell { padding: 0 1rem; }
   .workspace { grid-template-columns: 1fr; }

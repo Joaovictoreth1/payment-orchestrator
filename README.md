@@ -1,102 +1,74 @@
 # Payment Orchestrator
 
-A local payment **simulator**, not a payment processor. A React dashboard
-submits fictional Pix or card payments to a TypeScript API. The API tries a
-primary mock gateway and a fallback and returns the outcomes and timings.
-No money moves, no real provider is contacted, and card numbers are not
-accepted. Do not expose this unauthenticated demo to the public internet or
-send real payment data.
+MVP de pagamentos **somente para testes**. Cada lojista tem conta, chaves de API, cobranças, links de pagamento e webhooks próprios. O sandbox local simula Pix pago, cartão aprovado ou recusa, sem movimentar dinheiro nem solicitar dados de cartão.
 
-## Architecture and stack
+## Rodar com Docker
 
-![C4 diagram showing the dashboard, HTTP API, in-memory idempotency store, payment orchestrator, and gateway mocks](docs/architecture.png)
-
-- Node.js 24 and TypeScript, using built-in HTTP and the Node test runner.
-- React 19 and esbuild for the same-origin dashboard.
-- ESLint, TypeScript checking, GitHub Actions, and a non-root Docker image.
-
-`backend/http.ts` validates incoming requests and serves the dashboard.
-`backend/idempotency.ts` handles request coalescing, and
-`backend/payment_orchestrator.ts` handles mocked gateway calls and circuit
-state. Each attempt has a two-second deadline. Three consecutive technical
-failures open a circuit for 15 seconds, after which it admits one recovery
-probe. Business declines do not open the circuit. Both mocks are in-process
-and use randomized outcomes; automated tests inject deterministic gateways.
-
-The [C4 source](docs/architecture.puml) can be rendered with
-`java -jar plantuml.jar -tpng docs/architecture.puml`.
-
-## Local setup
-
-Prerequisites: Git, Node.js 24, and npm. Docker Engine with the Compose plugin
-is optional.
+Pré-requisitos: Docker com Compose e OpenSSL. Gere os dois valores abaixo para seu ambiente local; não os publique.
 
 ```sh
-npm ci
-cp .env.example .env
-npm run build
-npm start
-```
-
-Open <http://127.0.0.1:3000/> for the dashboard or
-<http://127.0.0.1:3000/health> for API liveness. Rebuild after frontend or
-backend edits. No accounts, database, secrets, or migrations are required.
-
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| `HOST` | `127.0.0.1` | Native bind address (IP address or `localhost`). The Docker service binds to all interfaces *inside the container*, with its published port restricted to host loopback. |
-| `PORT` | `3000` | Native port, 1–65535. Compose uses it as the host-side port; the container listens on 3000. |
-
-With Docker:
-
-```sh
-docker compose up --build --wait
+export POSTGRES_PASSWORD="$(openssl rand -hex 32)"
+export WEBHOOK_ENCRYPTION_KEY="$(openssl rand -hex 32)"
+docker compose up -d --build --wait
 curl --fail http://127.0.0.1:3000/health
-docker compose down
 ```
 
-## Request a simulation
+Abra <http://127.0.0.1:3000/>, crie uma conta com senha de pelo menos 12 caracteres, gere uma chave `sk_test_` e copie-a na criação. Para reiniciar o ambiente preservando dados e segredos, configure os valores gerados em um arquivo local `.env` (veja `.env.example`); não troque a chave de criptografia do volume existente. `docker compose down` para os serviços sem apagar os dados; `docker compose down -v` apaga o volume.
 
-The dashboard keeps the latest 25 completed simulations in the current page.
-Filter by method or result and expand a row to inspect its gateway attempts.
-The history is not persisted. If the response is interrupted, **Tentar
-novamente** sends the same request with the original idempotency key. Discarding
-that attempt clears the dashboard's retry state, not the server's result.
+Sem Docker, use Node.js 24 e PostgreSQL 17: configure `DATABASE_URL` e `WEBHOOK_ENCRYPTION_KEY` no ambiente ou em `.env`, depois rode `npm ci && npm run build && npm start`. A aplicação aplica as migrações ao iniciar.
+
+| Variável | Finalidade |
+|---|---|
+| `DATABASE_URL` | URL PostgreSQL para Node nativo; Compose monta a sua internamente. |
+| `POSTGRES_PASSWORD` | Senha do banco local no Compose. Use hexadecimal para que seja válida na URL. |
+| `WEBHOOK_ENCRYPTION_KEY` | Chave de 32 bytes em hexadecimal para criptografar os segredos dos webhooks. |
+| `HOST`, `PORT` | Bind nativo (`127.0.0.1:3000` por padrão); Compose só publica na interface loopback do host. |
+| `PUBLIC_BASE_URL` | Origem para checkout, cookies e verificação de origem do painel. Ajuste ao alterar a porta no Compose. Aceita HTTP somente no loopback. |
+| `MERCADO_PAGO_ACCESS_TOKEN`, `MERCADO_PAGO_WEBHOOK_SECRET` | Opcionais, devem ser configurados juntos. O adaptador exige token de teste prefixado com `TEST-` e origem pública HTTPS. |
+| `TEST_DATABASE_URL` | PostgreSQL descartável para testes de integração. Não aponte para um banco com dados reais. |
+
+## API v1
 
 ```sh
-curl -i http://127.0.0.1:3000/api/v1/payments/process \
-  -H 'Content-Type: application/json' \
-  -H 'Idempotency-Key: demo-order-1' \
-  -d '{"amount":25.00,"currency":"BRL","method":"PIX"}'
+BASE_URL=http://127.0.0.1:3000
+read -rs API_KEY # Bash: cole a chave de teste gerada no painel
+curl --fail-with-body "$BASE_URL/api/v1/charges" \
+  -H "Authorization: Bearer $API_KEY" \
+  -H 'Content-Type: application/json' -H 'Idempotency-Key: exemplo-pix-1' \
+  -d '{"amount_cents":2590,"method":"PIX"}'
+
+curl --fail-with-body "$BASE_URL/api/v1/payment-links" \
+  -H "Authorization: Bearer $API_KEY" \
+  -H 'Content-Type: application/json' -H 'Idempotency-Key: exemplo-cartao-1' \
+  -d '{"amount_cents":2590,"method":"CARD","provider":"sandbox"}'
+
+curl --fail-with-body "$BASE_URL/api/v1/charges?limit=10&offset=0" \
+  -H "Authorization: Bearer $API_KEY"
 ```
 
-`amount` must be from 0.01 through 1,000,000 with at most two decimal places.
-`currency` accepts `BRL` (default), `USD`, or `EUR`; `method` accepts
-`PIX` or the mock `CREDIT_CARD` option. Clients of the original demo must
-remove `cardNumber` and any other extra fields. JSON requests are capped
-at 16 KiB.
+As coleções `charges` e `payment-links` também oferecem `GET /api/v1/<coleção>/<id>`. Os valores são em centavos de BRL. Abra o `checkout_url` para simular o pagamento. Cada link corresponde a uma cobrança, não a uma página reutilizável. Listagens retornam `items` e `next_offset` (ou `null`). O primeiro POST válido retorna `201`; repetir a mesma operação com a mesma chave retorna o registro existente com `200`; reutilizar a chave com outra operação ou valores retorna `409`.
 
-The API returns `200` for approval, `402` for a simulated business
-decline, `503` for unavailable gateways or a full idempotency cache,
-`409` for conflicting key reuse, and `400`, `413`, or `415` for invalid
-requests. Gateway responses include the ordered attempt history.
+## Arquitetura
 
-`Idempotency-Key` is optional (1–128 letters, digits, or `._:-`).
-Concurrent requests with the same key and normalized payload share one
-execution. Requests with different payloads conflict during execution and
-for five minutes after it finishes. At most 1,024 entries are retained in
-one Node process. The cache does not persist through restarts or coordinate
-across replicas; it is not a production payment deduplication guarantee.
+- **React + esbuild:** painel de mesma origem com cadastro, login, métricas, criação e consulta de cobranças e links, chaves, endpoints e histórico de entregas.
+- **Node.js + TypeScript:** API HTTP com chave Bearer e API do painel com cookie de sessão. Senhas usam scrypt com salt; sessões e chaves de API ficam armazenadas como hashes. As consultas autenticadas são escopadas pelo ID do lojista.
+- **PostgreSQL:** migrações versionadas, cobranças e idempotência persistente. A cobrança e a primeira notificação são gravadas antes de chamar o provedor; a transação protege chaves idempotentes concorrentes.
+- **Provedores:** sandbox local e Mercado Pago opcional. Para Mercado Pago use `provider: "mercado_pago"`; Pix exige `payer_email` de teste e usa Payments API, e cartão usa Checkout Pro hospedado. No Mercado Pago configure notificações de pagamentos para `/webhooks/mercado-pago` na sua origem HTTPS. A API verifica a assinatura e consulta o pagamento no provedor antes de atualizar a cobrança. Um timeout deixa o status `unknown`; o worker consulta o mesmo provedor pela referência externa, sem reenviar a cobrança a outro provedor.
+- **Webhooks do lojista:** o worker entrega `charge.created` e `charge.updated` a destinos HTTPS públicos. O header `X-Payment-Signature: t=<segundos Unix>,v1=<hex>` contém HMAC-SHA256 de `timestamp.corpo_bruto`. Verifique o timestamp e compare a assinatura em tempo constante; use o ID do evento para deduplicar. Entrega é pelo menos uma vez, sem garantia de ordem; tentativas não-2xx ou falhas são reagendadas com backoff de 15 segundos, dobrando a cada falha, até seis tentativas no total.
 
-## Quality checks
+## Segurança e limites
+
+Não envie PAN, CVV, dados reais ou credenciais de produção. O checkout local é acessível a quem possui a URL, apenas para simulação. O app usa verificações de origem no painel, resolução de DNS com validação de IP para entrega de webhooks e não segue redirecionamentos de webhook. Preserve a chave de criptografia do ambiente e os segredos de cada endpoint fora do Git.
+
+Este MVP não é indicado para produção: ainda não tem onboarding de contas Mercado Pago por lojista (a configuração de teste é do ambiente), recuperação de senha, reembolsos, nem políticas de retenção e operação de filas. Após um timeout, o checkout de cartão pode ficar `unknown` se nenhuma transação tiver sido registrada; não crie outra cobrança só para destravar o status. Os testes do adaptador usam HTTP simulado, sem certificar a integração com uma conta externa.
+
+## Verificação
 
 ```sh
 npm run lint
 npm run typecheck
-npm test
+TEST_DATABASE_URL='postgresql://…/payments_test' npm test
 npm run build
-npm audit
 ```
 
-CI runs lint, type checking, tests, the production build, and a container
-smoke check on pushes and pull requests.
+Sem `TEST_DATABASE_URL`, rodam os testes unitários e a integração é ignorada. O GitHub Actions inicia PostgreSQL 17 para rodar a integração e verifica a imagem via Docker Compose.
