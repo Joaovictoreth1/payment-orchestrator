@@ -90,4 +90,71 @@ export const migrations = [
   ALTER TABLE refunds ADD COLUMN next_reconcile_at timestamptz NOT NULL DEFAULT (now() + interval '1 minute');
   CREATE INDEX refunds_pending_reconcile ON refunds (next_reconcile_at, id) WHERE status = 'pending';
   `,
+  `
+  CREATE TABLE users (
+    id uuid PRIMARY KEY, email text NOT NULL UNIQUE, password_hash text NOT NULL
+  );
+  INSERT INTO users SELECT id, email, password_hash FROM merchants;
+  ALTER TABLE merchants DROP COLUMN password_hash, DROP CONSTRAINT merchants_email_key;
+  CREATE TABLE merchant_members (
+    merchant_id uuid NOT NULL REFERENCES merchants ON DELETE CASCADE,
+    user_id uuid NOT NULL REFERENCES users ON DELETE CASCADE,
+    role text NOT NULL CHECK (role IN ('owner','admin','viewer')),
+    PRIMARY KEY (merchant_id, user_id)
+  );
+  INSERT INTO merchant_members SELECT id, id, 'owner' FROM merchants;
+  CREATE INDEX merchant_members_user ON merchant_members (user_id, merchant_id);
+  ALTER TABLE sessions ADD COLUMN user_id uuid REFERENCES users ON DELETE CASCADE;
+  UPDATE sessions SET user_id = merchant_id;
+  ALTER TABLE sessions ALTER COLUMN user_id SET NOT NULL, ALTER COLUMN merchant_id DROP NOT NULL;
+  CREATE TABLE merchant_invites (
+    id uuid PRIMARY KEY, merchant_id uuid NOT NULL REFERENCES merchants ON DELETE CASCADE,
+    email text NOT NULL, role text NOT NULL CHECK (role IN ('owner','admin','viewer')),
+    token_hash text NOT NULL UNIQUE, expires_at timestamptz NOT NULL,
+    accepted_at timestamptz
+  );
+  CREATE TABLE audit_log (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    merchant_id uuid NOT NULL REFERENCES merchants, actor_kind text NOT NULL CHECK (actor_kind IN ('user','api_key')),
+    actor_id uuid NOT NULL, ip inet, action text NOT NULL, target_id uuid NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp()
+  );
+  CREATE INDEX audit_log_merchant ON audit_log (merchant_id, id DESC);
+  CREATE FUNCTION audit_log_append_only() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'Audit log is append-only'; END;
+  $$;
+  CREATE TRIGGER audit_log_append_only BEFORE UPDATE OR DELETE OR TRUNCATE ON audit_log
+    FOR EACH STATEMENT EXECUTE FUNCTION audit_log_append_only();
+  `,
+  `
+  CREATE TABLE plans (
+    id uuid PRIMARY KEY, merchant_id uuid NOT NULL REFERENCES merchants ON DELETE CASCADE,
+    name text NOT NULL, amount_cents integer NOT NULL CHECK (amount_cents > 0),
+    interval text NOT NULL CHECK (interval IN ('month','year')),
+    trial_days integer NOT NULL CHECK (trial_days BETWEEN 0 AND 365),
+    created_at timestamptz NOT NULL DEFAULT now(), UNIQUE (merchant_id, id)
+  );
+  CREATE INDEX plans_merchant_created ON plans (merchant_id, created_at DESC, id DESC);
+  CREATE TABLE subscriptions (
+    id uuid PRIMARY KEY, merchant_id uuid NOT NULL REFERENCES merchants ON DELETE CASCADE,
+    plan_id uuid NOT NULL, customer_id uuid NOT NULL, status text NOT NULL CHECK (status IN ('active','past_due','canceled')),
+    cancel_at_period_end boolean NOT NULL DEFAULT false, billing_anchor timestamptz NOT NULL,
+    next_bill_at timestamptz, period_number integer NOT NULL DEFAULT 0, current_charge_id uuid,
+    created_at timestamptz NOT NULL DEFAULT now(), UNIQUE (merchant_id, id),
+    FOREIGN KEY (merchant_id, plan_id) REFERENCES plans (merchant_id, id),
+    FOREIGN KEY (merchant_id, customer_id) REFERENCES customers (merchant_id, id),
+    FOREIGN KEY (merchant_id, current_charge_id) REFERENCES charges (merchant_id, id)
+  );
+  CREATE INDEX subscriptions_due ON subscriptions (next_bill_at, id) WHERE next_bill_at IS NOT NULL;
+  CREATE INDEX subscriptions_merchant_created ON subscriptions (merchant_id, created_at DESC, id DESC);
+  CREATE INDEX subscriptions_current_charge ON subscriptions (merchant_id, current_charge_id) WHERE current_charge_id IS NOT NULL;
+  CREATE TABLE subscription_periods (
+    merchant_id uuid NOT NULL, subscription_id uuid NOT NULL, period_number integer NOT NULL,
+    period_start timestamptz NOT NULL, charge_id uuid NOT NULL,
+    PRIMARY KEY (merchant_id, subscription_id, period_number),
+    FOREIGN KEY (merchant_id, subscription_id) REFERENCES subscriptions (merchant_id, id) ON DELETE CASCADE,
+    FOREIGN KEY (merchant_id, charge_id) REFERENCES charges (merchant_id, id),
+    UNIQUE (charge_id)
+  );
+  `,
 ];

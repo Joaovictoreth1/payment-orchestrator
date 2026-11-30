@@ -3,10 +3,14 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Pool } from 'pg';
-import { authenticate, createApiKey, digest, login, session, signup } from './auth.ts';
+import { authenticateKey, authenticateSession, createApiKey, digest, login, session, signup, type Role } from './auth.ts';
 import { applyResult, createCharge, publicCharge, type Charge, type Providers } from './charges.ts';
+import { transaction } from './db.ts';
+import { matchPublicRoute, openApi } from './openapi.ts';
 import { validMercadoSignature, type MercadoPago } from './providers.ts';
 import { publicRefund, refundCharge } from './refunds.ts';
+import { createSubscription, planFields, scheduleCancellation, subscriptionFields } from './subscriptions.ts';
+import { acceptInvite, audit, changeMember, createInvite, type Actor } from './teams.ts';
 import { endpointUrl, registerEndpoint, resendDelivery } from './webhooks.ts';
 
 type Options = {
@@ -86,6 +90,11 @@ function email(value: unknown) {
   return normalized;
 }
 
+function role(value: unknown): Role {
+  if (value === 'owner' || value === 'admin' || value === 'viewer') return value;
+  throw new ApiError(400, 'Invalid role');
+}
+
 function page(search: URLSearchParams) {
   const limit = Number(search.get('limit') ?? 25);
   const offset = Number(search.get('offset') ?? 0);
@@ -163,7 +172,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     if (dashboard && method !== 'GET' && req.headers.origin && req.headers.origin !== baseUrl) {
       throw new ApiError(403, 'Invalid origin');
     }
-    if (method === 'POST' && (path === '/dashboard/v1/signup' || path === '/dashboard/v1/login')) {
+    if (method === 'POST' && ['/dashboard/v1/signup', '/dashboard/v1/login', '/dashboard/v1/accept-invite'].includes(path)) {
       const ip = req.socket.remoteAddress ?? 'unknown';
       const now = Date.now();
       for (const [address, attempt] of authAttempts) if (attempt.reset <= now) authAttempts.delete(address);
@@ -175,6 +184,18 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       authAttempts.set(ip, attempt);
       activeAuth++;
       try {
+        if (path.endsWith('/accept-invite')) {
+          const input = await json(req, ['token', 'password']);
+          const secret = string(input.token, 'token', 43);
+          if (!/^[\w-]{43}$/.test(secret)) throw new ApiError(400, 'Invalid invitation token');
+          const account = await authenticateSession(db, authCookie(req));
+          const password = input.password === undefined ? undefined : string(input.password, 'password', 128);
+          const result = await acceptInvite(db, secret, password, account?.user_id, req.socket.remoteAddress ?? null);
+          if (!result.session) throw new ApiError(result.error === 'invalid' ? 404 : 401,
+            result.error === 'invalid' ? 'Invitation expired or already used' : 'Use the invited account or provide its password');
+          res.setHeader('Set-Cookie', cookie(result.session, 43_200));
+          return send(res, 200, { id: result.merchant });
+        }
         const creating = path.endsWith('/signup');
         const input = await json(req, ['email', 'password']);
         const address = email(input.email);
@@ -190,19 +211,39 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
 
     if (!dashboard && !path.startsWith('/api/v1/')) throw new ApiError(404, 'Not found');
     const credential = dashboard ? authCookie(req) : req.headers.authorization?.match(/^Bearer (\S+)$/i)?.[1];
-    const merchant = await authenticate(db, credential, dashboard ? 'session' : 'api');
-    if (!merchant) throw new ApiError(401, 'Authentication required');
     const resource = path.slice(dashboard ? '/dashboard/v1/'.length : '/api/v1/'.length);
+    if (!dashboard) {
+      const route = matchPublicRoute(method, resource);
+      if (!route) throw new ApiError(404, 'Not found');
+      if (route.anonymous) return send(res, 200, openApi());
+    }
+    const auth = dashboard ? await authenticateSession(db, credential) : undefined;
+    const keyAuth = dashboard ? undefined : await authenticateKey(db, credential);
+    if (!auth && !keyAuth) throw new ApiError(401, 'Authentication required');
+    const actor: Actor = { kind: auth ? 'user' : 'api_key', id: auth?.user_id ?? keyAuth!.id, ip: req.socket.remoteAddress ?? null };
 
-    if (dashboard && resource === 'logout' && method === 'POST') {
+    if (auth && resource === 'logout' && method === 'POST') {
       await db.query('DELETE FROM sessions WHERE token_hash = $1', [digest(credential!)]);
       res.setHeader('Set-Cookie', cookie('', 0));
       return send(res, 204, null);
     }
-    if (dashboard && resource === 'me' && method === 'GET') {
-      const { rows } = await db.query('SELECT id, email FROM merchants WHERE id = $1', [merchant]);
-      return send(res, 200, rows[0]);
+    if (auth && resource === 'me' && method === 'GET') {
+      const { rows } = await db.query(`SELECT m.id, m.email AS name, mm.role FROM merchant_members mm
+        JOIN merchants m ON m.id = mm.merchant_id WHERE mm.user_id = $1 ORDER BY m.email, m.id`, [auth.user_id]);
+      return send(res, 200, { id: auth.merchant_id, email: auth.email, role: auth.role, merchants: rows, user_id: auth.user_id });
     }
+    if (auth && resource === 'switch-merchant' && method === 'POST') {
+      const { merchant_id: target } = await json(req, ['merchant_id']);
+      if (typeof target !== 'string' || !uuid.test(target)) throw new ApiError(400, 'Invalid merchant_id');
+      const { rowCount } = await db.query(`UPDATE sessions s SET merchant_id = m.merchant_id FROM merchant_members m
+        WHERE s.token_hash = $1 AND s.user_id = m.user_id AND m.user_id = $2 AND m.merchant_id = $3`,
+      [digest(credential!), auth.user_id, target]);
+      if (!rowCount) throw new ApiError(404, 'Not found');
+      return send(res, 204, null);
+    }
+    const merchant = auth?.merchant_id ?? keyAuth?.merchant_id;
+    if (!merchant) throw new ApiError(403, 'Select an accessible merchant');
+    if (auth?.role === 'viewer' && method !== 'GET') throw new ApiError(403, 'Read-only role');
     if (dashboard && resource === 'metrics' && method === 'GET') {
       const { rows } = await db.query(`
         SELECT status, count(*)::int AS count, sum(amount_cents)::text AS amount_cents
@@ -219,7 +260,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       if (amount !== undefined && (typeof amount !== 'number' || !Number.isInteger(amount) || amount < 1 || amount > 100_000_000)) {
         throw new ApiError(400, 'Invalid amount_cents');
       }
-      const result = await refundCharge(db, providers, merchant, id.toLowerCase(), key, typeof amount === 'number' ? amount : null);
+      const result = await refundCharge(db, providers, merchant, id.toLowerCase(), key, typeof amount === 'number' ? amount : null, actor);
       if (result.error === 'balance') throw new ApiError(409, 'Charge is not refundable or amount exceeds the available balance');
       if (result.error === 'conflict') throw new ApiError(409, 'Idempotency key already used with another request');
       if (result.error === 'unavailable') throw new ApiError(503, 'Refund provider unavailable');
@@ -227,7 +268,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       return send(res, result.refund.status === 'pending' ? 202 : result.created ? 201 : 200, publicRefund(result.refund));
     }
     if (dashboard && collection === 'webhook-deliveries' && id && rest.length === 1 && rest[0] === 'resend' && method === 'POST') {
-      const result = await resendDelivery(db, merchant, id);
+      const result = await resendDelivery(db, merchant, id, actor);
       if (result.error === 'rate') {
         res.setHeader('Retry-After', '60');
         throw new ApiError(429, 'Too many manual resends');
@@ -236,7 +277,81 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       if (!result.job) throw new ApiError(404, 'Not found');
       return send(res, result.created ? 201 : 200, result.job);
     }
+    if (collection === 'subscriptions' && id && rest.length === 1 && rest[0] === 'cancel' && method === 'POST') {
+      const subscription = await scheduleCancellation(db, merchant, id);
+      if (!subscription) throw new ApiError(404, 'Not found');
+      return send(res, 200, subscription);
+    }
     if (rest.length) throw new ApiError(404, 'Not found');
+    if (collection === 'plans' || collection === 'subscriptions') {
+      const fields = collection === 'plans' ? planFields : subscriptionFields;
+      if (method === 'GET' && id) {
+        const { rows: [entry] } = await db.query(`SELECT ${fields} FROM ${collection} WHERE merchant_id = $1 AND id = $2`, [merchant, id]);
+        if (!entry) throw new ApiError(404, 'Not found');
+        return send(res, 200, entry);
+      }
+      if (method === 'GET') {
+        const paging = page(searchParams);
+        const { rows } = await db.query(`SELECT ${fields} FROM ${collection} WHERE merchant_id = $1 ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3`,
+          [merchant, paging.limit + 1, paging.offset]);
+        return send(res, 200, paginated(rows, paging));
+      }
+      if (method === 'POST' && !id && collection === 'plans') {
+        const input = await json(req, ['name', 'amount_cents', 'interval', 'trial_days']);
+        const name = string(string(input.name, 'name', 120).trim(), 'name', 120);
+        const { amount_cents: amount, interval, trial_days: days = 0 } = input;
+        if (typeof amount !== 'number' || !Number.isInteger(amount) || amount < 1 || amount > 100_000_000) throw new ApiError(400, 'Invalid amount_cents');
+        if (interval !== 'month' && interval !== 'year') throw new ApiError(400, 'Invalid interval');
+        if (typeof days !== 'number' || !Number.isInteger(days) || days < 0 || days > 365) throw new ApiError(400, 'Invalid trial_days');
+        const { rows: [plan] } = await db.query(`
+          INSERT INTO plans (id, merchant_id, name, amount_cents, interval, trial_days) VALUES ($1, $2, $3, $4, $5, $6)
+          RETURNING ${planFields}`, [randomUUID(), merchant, name, amount, interval, days]);
+        return send(res, 201, plan);
+      }
+      if (method === 'POST' && !id && collection === 'subscriptions') {
+        const { plan_id: plan, customer_id: customer } = await json(req, ['plan_id', 'customer_id']);
+        if (typeof plan !== 'string' || typeof customer !== 'string' || !uuid.test(plan) || !uuid.test(customer)) {
+          throw new ApiError(400, 'Invalid plan_id or customer_id');
+        }
+        const subscription = await createSubscription(db, merchant, plan, customer);
+        if (!subscription) throw new ApiError(404, 'Plan or customer not found');
+        return send(res, 201, subscription);
+      }
+    }
+    if (auth && (collection === 'members' || collection === 'invites')) {
+      if (auth.role !== 'owner') throw new ApiError(403, 'Owner role required');
+      if (collection === 'members' && !id && method === 'GET') {
+        const { rows } = await db.query(`SELECT u.id, u.email, m.role FROM merchant_members m
+          JOIN users u ON u.id = m.user_id WHERE m.merchant_id = $1 ORDER BY u.email`, [merchant]);
+        return send(res, 200, rows);
+      }
+      if (collection === 'invites' && !id && method === 'POST') {
+        const input = await json(req, ['email', 'role']);
+        const invite = await createInvite(db, merchant, actor, email(input.email), role(input.role), baseUrl);
+        if (!invite) throw new ApiError(403, 'Owner role required');
+        return send(res, 201, invite);
+      }
+      if (collection === 'members' && id && (method === 'PATCH' || method === 'DELETE')) {
+        const result = await changeMember(db, merchant, actor, id, method === 'PATCH' ? role((await json(req, ['role'])).role) : null);
+        if (result === 'last-owner') throw new ApiError(409, 'Keep at least one owner');
+        if (result === 'missing') throw new ApiError(404, 'Not found');
+        if (result === 'forbidden') throw new ApiError(403, 'Owner role required');
+        return send(res, 204, null);
+      }
+    }
+    if (auth && collection === 'audit-log' && !id && method === 'GET') {
+      if (auth.role === 'viewer') throw new ApiError(403, 'Admin or owner role required');
+      const paging = page(searchParams);
+      const action = searchParams.get('action');
+      const actorId = searchParams.get('actor_id');
+      if (action !== null && !/^[a-z_.]{1,64}$/.test(action)) throw new ApiError(400, 'Invalid action');
+      if (actorId !== null && !uuid.test(actorId)) throw new ApiError(400, 'Invalid actor_id');
+      const { rows } = await db.query(`SELECT id, actor_kind, actor_id, host(ip) AS ip, action, target_id, created_at
+        FROM audit_log WHERE merchant_id = $1 AND ($2::text IS NULL OR action = $2)
+        AND ($3::uuid IS NULL OR actor_id = $3) ORDER BY id DESC LIMIT $4 OFFSET $5`,
+      [merchant, action, actorId, paging.limit + 1, paging.offset]);
+      return send(res, 200, paginated(rows, paging));
+    }
     if (collection === 'customers') {
       const fields = 'id, name, email, document, created_at';
       if (method === 'POST' && !id) {
@@ -321,15 +436,23 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     if (dashboard && collection === 'api-keys') {
       if (method === 'POST' && !id) {
         const input = await json(req, ['name']);
-        return send(res, 201, await createApiKey(db, merchant, string(input.name, 'name', 80)));
+        return send(res, 201, await transaction(db, async (client) => {
+          const key = await createApiKey(client, merchant, string(input.name, 'name', 80));
+          await audit(client, merchant, actor, 'key.created', key.id);
+          return key;
+        }));
       }
       if (method === 'GET' && !id) {
         const { rows } = await db.query('SELECT id, name, prefix, created_at, revoked_at FROM api_keys WHERE merchant_id = $1 ORDER BY created_at DESC', [merchant]);
         return send(res, 200, rows);
       }
       if (method === 'DELETE' && id) {
-        const { rowCount } = await db.query('UPDATE api_keys SET revoked_at = COALESCE(revoked_at, now()) WHERE merchant_id = $1 AND id = $2', [merchant, id]);
-        if (rowCount) return send(res, 204, null);
+        const found = await transaction(db, async (client) => {
+          const { rowCount } = await client.query('UPDATE api_keys SET revoked_at = now() WHERE merchant_id = $1 AND id = $2 AND revoked_at IS NULL', [merchant, id]);
+          if (rowCount) await audit(client, merchant, actor, 'key.revoked', id);
+          return rowCount || (await client.query('SELECT 1 FROM api_keys WHERE merchant_id = $1 AND id = $2', [merchant, id])).rowCount;
+        });
+        if (found) return send(res, 204, null);
       }
     }
 
@@ -346,11 +469,19 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         } catch {
           throw new ApiError(400, 'Use an HTTPS public hostname without credentials, port, or fragment');
         }
-        return send(res, 201, await registerEndpoint(db, merchant, url, encryptionKey));
+        return send(res, 201, await transaction(db, async (client) => {
+          const endpoint = await registerEndpoint(client, merchant, url, encryptionKey);
+          await audit(client, merchant, actor, 'webhook.created', endpoint.id);
+          return endpoint;
+        }));
       }
       if (method === 'DELETE' && id) {
-        const { rowCount } = await db.query('UPDATE webhook_endpoints SET disabled_at = COALESCE(disabled_at, now()) WHERE merchant_id = $1 AND id = $2', [merchant, id]);
-        if (rowCount) return send(res, 204, null);
+        const found = await transaction(db, async (client) => {
+          const { rowCount } = await client.query('UPDATE webhook_endpoints SET disabled_at = now() WHERE merchant_id = $1 AND id = $2 AND disabled_at IS NULL', [merchant, id]);
+          if (rowCount) await audit(client, merchant, actor, 'webhook.disabled', id);
+          return rowCount || (await client.query('SELECT 1 FROM webhook_endpoints WHERE merchant_id = $1 AND id = $2', [merchant, id])).rowCount;
+        });
+        if (found) return send(res, 204, null);
       }
     }
 
