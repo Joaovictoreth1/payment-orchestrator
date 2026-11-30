@@ -224,4 +224,15 @@ export const migrations = [
   ALTER TABLE charges DROP CONSTRAINT charges_amount_cents_check,
     ADD CONSTRAINT charges_amount_cents_check CHECK (amount_cents > 0 OR (amount_cents = 0 AND provider = 'sandbox' AND status = 'approved'));
   `,
+  `
+  ALTER TABLE email_outbox ADD COLUMN sending_at timestamptz;
+  DROP INDEX email_outbox_due;
+  CREATE INDEX email_outbox_due ON email_outbox (next_attempt_at)
+    WHERE sent_at IS NULL AND sending_at IS NULL AND attempts < 8;
+  `,
+  `
+  ALTER TABLE api_keys DROP CONSTRAINT api_keys_scopes,
+    ADD CONSTRAINT api_keys_scopes CHECK (scopes IS NULL OR (cardinality(scopes) > 0
+      AND scopes <@ ARRAY['read','charges:write','refunds:write','customers:write','billing:write','webhooks:read']::text[]));
+  `,
 ];

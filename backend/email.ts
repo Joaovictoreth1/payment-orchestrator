@@ -1,10 +1,10 @@
 import type { Pool, PoolClient } from 'pg';
 import nodemailer from 'nodemailer';
-import { transaction } from './db.ts';
+import { digest } from './auth.ts';
 import { decrypt, encrypt } from './secrets.ts';
 
 type Message = { to: string; subject: string; text: string };
-export type MailSender = (message: Message) => Promise<unknown>;
+export type MailSender = (message: Message & { messageId: string }) => Promise<unknown>;
 
 const atom = /^[\p{L}\p{N}\p{M}!#$%&'*+/=?^_`{|}~-]+$/u;
 const domainLabel = /^[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}-]*[\p{L}\p{N}\p{M}])?$/u;
@@ -43,20 +43,26 @@ export async function queueMail(client: PoolClient, key: Buffer, merchant: strin
 
 export async function sendMailOne(db: Pool, key: Buffer, send?: MailSender) {
   if (!send) return;
-  return transaction(db, async (client) => {
-    const { rows: [job] } = await client.query<{ id: string; attempts: number; message_ciphertext: string }>(`
-      SELECT id, attempts, message_ciphertext FROM email_outbox WHERE sent_at IS NULL AND attempts < 8
+  const { rows: [job] } = await db.query<{ id: string; attempts: number; message_ciphertext: string }>(`
+    WITH due AS (
+      SELECT id FROM email_outbox WHERE sent_at IS NULL AND sending_at IS NULL AND attempts < 8
       AND next_attempt_at <= now() AND (expires_at IS NULL OR expires_at > now())
-      ORDER BY next_attempt_at, id LIMIT 1 FOR UPDATE SKIP LOCKED`);
-    if (!job) return;
-    try {
-      await send(JSON.parse(decrypt(job.message_ciphertext, key, 'email:' + job.id)) as Message);
-    } catch {
-      await client.query("UPDATE email_outbox SET attempts = attempts + 1, next_attempt_at = now() + $2 * interval '1 second' WHERE id = $1",
-        [job.id, 15 * 2 ** job.attempts]);
+      ORDER BY next_attempt_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
+    ) UPDATE email_outbox e SET attempts = e.attempts + 1, sending_at = clock_timestamp()
+      FROM due WHERE e.id = due.id RETURNING e.id, e.attempts, e.message_ciphertext`);
+  if (!job) return;
+  try {
+    const message: Message = JSON.parse(decrypt(job.message_ciphertext, key, 'email:' + job.id));
+    await send({ ...message, messageId: `<${digest(job.id)}@orquestrador.invalid>` });
+  } catch (failure) {
+    const code = failure && typeof failure === 'object' && 'responseCode' in failure ? failure.responseCode : undefined;
+    if (typeof code === 'number' && code >= 400 && code < 500) {
+      await db.query("UPDATE email_outbox SET sending_at = NULL, next_attempt_at = now() + $2 * interval '1 second' WHERE id = $1",
+        [job.id, 15 * 2 ** (job.attempts - 1)]);
       return 'retry';
     }
-    await client.query("UPDATE email_outbox SET attempts = attempts + 1, sent_at = now(), message_ciphertext = '' WHERE id = $1", [job.id]);
-    return 'sent';
-  });
+    return 'held';
+  }
+  await db.query("UPDATE email_outbox SET sent_at = now(), sending_at = NULL, message_ciphertext = '' WHERE id = $1", [job.id]);
+  return 'sent';
 }

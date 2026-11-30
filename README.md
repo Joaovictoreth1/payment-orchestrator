@@ -29,6 +29,7 @@ Sem Docker, use Node.js 24 e PostgreSQL 17: configure `DATABASE_URL` e `WEBHOOK_
 | `SMTP_URL`, `SMTP_FROM` | Transporte e remetente. Use `smtps://` ou `smtp://` com STARTTLS fora do Mailpit local. |
 | `MAILPIT_PORT` | Porta da caixa de entrada local (padrão: 8025); publicada apenas no loopback. |
 | `METRICS_TOKEN` | Token Bearer para `/metrics`; gere com `openssl rand -hex 32`. Sem token, a rota fica indisponível. |
+| `TRUST_PROXY` | Lista opcional de CIDRs dos proxies de confiança. Vazio mantém o limite por IP da conexão. |
 
 ## Autenticação em dois fatores
 
@@ -37,14 +38,14 @@ Em **Configurações → Autenticação em dois fatores**, digite a senha atual,
 ## E-mail e observabilidade
 
 - O Compose usa Mailpit por padrão; consulte as mensagens de teste em <http://127.0.0.1:8025/>. Em Node nativo, sem configuração SMTP, os e-mails ficam na fila; para obter o mesmo comportamento no Compose, defina **ambas** as variáveis SMTP como vazias. Os convites continuam compartilháveis pelo link gerado no painel.
-- A aprovação de um pagamento gera comprovante de teste se houver e-mail do pagador ou do cliente vinculado. Convites e comprovantes são gravados na mesma transação da operação. O worker tenta até oito vezes com espera exponencial e não envia convites expirados. Se o SMTP aceitar a mensagem mas o processo parar antes de gravar a confirmação, a retentativa poderá duplicá-la.
+- A aprovação de um pagamento gera comprovante de teste se houver e-mail do pagador ou do cliente vinculado. Convites e comprovantes são gravados na mesma transação da operação. O worker persiste `sending_at` antes de falar com o SMTP e mantém o mesmo `Message-ID` em cada tentativa. Respostas SMTP 4xx geram até oito tentativas com espera exponencial. Se o resultado for incerto, a mensagem fica retida para conferência; verifique os registros do SMTP pelo `Message-ID` antes de reenfileirar. Uma queda antes do envio efetivo pode deixar uma mensagem sem entrega; liberar manualmente uma mensagem já aceita pode duplicá-la. Não há garantia de deduplicação no destinatário.
 - `GET /metrics` exige `Authorization: Bearer <token>`. Expõe contagem por status HTTP, histograma de duração e segundos desde o último ciclo bem-sucedido do worker. Os contadores de transições de cobrança e tentativas de webhooks são persistentes e começam na instalação da migração. Ao coletar múltiplas réplicas, não some as cópias desses contadores globais; as métricas HTTP e de worker são por processo.
 - As respostas trazem `X-Request-Id`, usado nos logs JSON. Os logs de requisição não incluem IP, URL, corpo, cabeçalhos do cliente nem credenciais. Em uma origem pública HTTPS, o servidor inclui HSTS; o proxy deve terminar TLS nessa configuração.
-- Limites por minuto e por processo: 15 requisições de autenticação/2FA por IP, 240 requisições públicas por IP e 120 chamadas por chave válida da API. Uma resposta `429` inclui `Retry-After` e informações de limite. Se um limitador atingir 20 mil chaves na mesma janela, novas chaves passam a usar contadores compartilhados e podem dividir a cota. O servidor usa o IP da conexão direta, não confia em cabeçalhos de proxy e não compartilha os limites entre réplicas.
+- Limites por minuto e por processo: 15 requisições de autenticação/2FA por IP, 240 requisições públicas por IP, 30 requisições do portal por IP e 120 chamadas por chave válida da API. Uma resposta `429` inclui `Retry-After` e informações de limite. Após 20 mil chaves na mesma janela, novas chaves podem dividir contadores. Por padrão o IP da conexão direta é usado. Com `TRUST_PROXY`, o servidor lê `X-Forwarded-For` da direita para a esquerda até o primeiro endereço não confiável. Inclua apenas redes dedicadas aos seus proxies, garanta que o proxy de borda defina ou acrescente o IP real e bloqueie acesso direto à origem. Os limites não são compartilhados entre réplicas.
 
 ## API v1
 
-Chaves existentes mantêm acesso completo. No painel, selecione `read` para consultas, `charges:write` para cobranças e links, `refunds:write` para reembolsos, `customers:write` para cadastro de clientes ou `billing:write` para alterações de cobrança recorrente. Os escopos são independentes; operações de escrita não concedem leitura. Uma chave sem o escopo necessário recebe `403 insufficient_scope`; uma chave expirada não autentica. Configurar endpoints de webhook continua sendo exclusivo do painel.
+Chaves existentes mantêm acesso completo. No painel, selecione `read` para consultas gerais, `charges:write` para cobranças e links, `refunds:write` para reembolsos, `customers:write` para cadastro de clientes, `billing:write` para planos, assinaturas e cupons ou `webhooks:read` para listar endpoints em `GET /api/v1/webhook-endpoints` sem expor segredos. Os escopos são independentes; operações de escrita não concedem leitura. Uma chave sem o escopo necessário recebe `403 insufficient_scope`; uma chave expirada não autentica. Configurar endpoints e reenviar entregas continua sendo exclusivo do painel.
 
 ### Cupons, retentativas e portal
 
@@ -120,7 +121,7 @@ Eventos disponíveis: `subscription.created`, `subscription.billed`, `subscripti
 
 Em **Equipe**, gere um link para o e-mail do convidado e compartilhe-o por um canal privado. Ele aparece uma vez, expira em 24 horas e pode ser usado uma vez. O convidado pode criar sua conta ou aceitar com a conta existente desse e-mail. Quem criou a conta por convite pode usar o cadastro com o mesmo e-mail e senha para abrir seu próprio lojista, sem perder os acessos existentes. O seletor **Lojista** alterna entre os espaços da conta. As migrações preservam as credenciais e sessões existentes e atribuem a cada conta anterior a função de proprietário do respectivo lojista.
 
-Em **Auditoria**, filtre por ação e/ou UUID do ator. O registro inclui ator (usuário ou chave de API), IP da conexão, data e alvo. São registradas alterações efetivas de equipe, chaves e webhooks, novas solicitações de reembolso e novos reenvios. Não são armazenados segredos no histórico. Em ambientes com proxy, o IP é o da conexão direta, não um cabeçalho encaminhado. O fluxo de convites não envia e-mail; as assinaturas só geram cobranças sandbox e não fazem cobrança recorrente real.
+Em **Auditoria**, filtre por ação e/ou UUID do ator. O registro inclui ator (usuário ou chave de API), IP da conexão, data e alvo. São registradas alterações efetivas de equipe, chaves e webhooks, novas solicitações de reembolso, novos reenvios e geração de links do portal. Não são armazenados segredos no histórico. Em ambientes com proxy, a auditoria registra o IP da conexão direta, mesmo quando o limitador usa `TRUST_PROXY`. As assinaturas só geram cobranças sandbox e não fazem cobrança recorrente real.
 
 ## Arquitetura
 

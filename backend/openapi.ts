@@ -74,6 +74,8 @@ export const publicRoutes: Route[] = [
   { method: 'POST', resource: 'coupons', summary: 'Cadastrar cupom', input: coupon, output: ref('Coupon'), codes: [201] },
   { method: 'PUT', resource: 'coupons/{id}', summary: 'Editar cupom', input: coupon, output: ref('Coupon') },
   { method: 'DELETE', resource: 'coupons/{id}', summary: 'Arquivar cupom', output: {}, codes: [204] },
+  { method: 'GET', resource: 'webhook-endpoints', summary: 'Listar endpoints de webhook sem segredos',
+    output: { type: 'array', items: shape({ id, url: { ...text, format: 'uri' }, created_at: timestamp, disabled_at: nullable(timestamp) }) } },
 ];
 
 export function matchPublicRoute(method: string | undefined, resource: string) {
@@ -86,6 +88,7 @@ export function matchPublicRoute(method: string | undefined, resource: string) {
 }
 
 export function scopeFor(route: Route): ApiScope {
+  if (route.resource === 'webhook-endpoints') return 'webhooks:read';
   if (route.method === 'GET') return 'read';
   if (route.resource.endsWith('/refunds')) return 'refunds:write';
   const resource = route.resource.split('/')[0];
