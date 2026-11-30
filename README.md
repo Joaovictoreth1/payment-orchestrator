@@ -44,6 +44,8 @@ Em **Configurações → Autenticação em dois fatores**, digite a senha atual,
 
 ## API v1
 
+Chaves existentes mantêm acesso completo. No painel, selecione `read` para consultas, `charges:write` para cobranças e links, `refunds:write` para reembolsos, `customers:write` para cadastro de clientes ou `billing:write` para alterações de cobrança recorrente. Os escopos são independentes; operações de escrita não concedem leitura. Uma chave sem o escopo necessário recebe `403 insufficient_scope`; uma chave expirada não autentica. Configurar endpoints de webhook continua sendo exclusivo do painel.
+
 ```sh
 BASE_URL=http://127.0.0.1:3000
 read -rs API_KEY # Bash: cole a chave de teste gerada no painel

@@ -1,3 +1,5 @@
+import type { ApiScope } from './auth.ts';
+
 const amount = { type: 'integer', minimum: 1, maximum: 100_000_000 };
 const id = { type: 'string', format: 'uuid' };
 const text = { type: 'string' };
@@ -33,7 +35,7 @@ const schemas = {
   Plan: shape({ id, ...plan.properties, created_at: timestamp }),
   Subscription: shape({ id, plan_id: id, customer_id: id, current_charge_id: nullable(id), created_at: timestamp,
     next_bill_at: nullable(timestamp), status: { enum: ['active', 'past_due', 'canceled'] }, cancel_at_period_end: { type: 'boolean' } }),
-  Error: shape({ error: text }, ['error']),
+  Error: shape({ error: text, code: text }, ['error']),
 };
 
 type Route = {
@@ -71,6 +73,15 @@ export function matchPublicRoute(method: string | undefined, resource: string) {
   });
 }
 
+export function scopeFor(route: Route): ApiScope {
+  if (route.method === 'GET') return 'read';
+  if (route.resource.endsWith('/refunds')) return 'refunds:write';
+  const resource = route.resource.split('/')[0];
+  if (resource === 'charges' || resource === 'payment-links') return 'charges:write';
+  if (resource === 'customers') return 'customers:write';
+  return 'billing:write';
+}
+
 const jsonContent = (schema: object) => ({ 'application/json': { schema } });
 export function openApi() {
   const paths: Record<string, Record<string, object>> = {};
@@ -85,10 +96,11 @@ export function openApi() {
       schema: { type: 'string', pattern: '^[A-Za-z0-9_.:-]{1,128}$' } });
     (paths[`/api/v1/${route.resource}`] ??= {})[route.method.toLowerCase()] = {
       summary: route.summary, parameters,
-      ...(route.anonymous ? { security: [] } : {}),
+      ...(route.anonymous ? { security: [] } : { 'x-required-scope': scopeFor(route) }),
       ...(route.input ? { requestBody: { required: true, content: jsonContent(route.input) } } : {}),
       responses: {
         ...Object.fromEntries((route.codes ?? [200]).map((code) => [code, { description: 'Resposta da operação', content: jsonContent(route.output) }])),
+        ...(route.anonymous ? {} : { 403: { description: 'Escopo insuficiente (insufficient_scope)', content: jsonContent(ref('Error')) } }),
         default: { description: 'Erro da API', content: jsonContent(ref('Error')) },
       },
     };

@@ -4,6 +4,8 @@ import { transaction } from './db.ts';
 
 export const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 export const token = (prefix = '') => prefix + randomBytes(32).toString('base64url');
+export const apiScopes = ['read', 'charges:write', 'refunds:write', 'customers:write', 'billing:write'] as const;
+export type ApiScope = typeof apiScopes[number];
 
 function derive(password: string, salt: string): Promise<Buffer> {
   return new Promise((resolve, reject) => {
@@ -69,16 +71,17 @@ export async function authenticateSession(db: Pool, credential: string | undefin
 
 export async function authenticateKey(db: Pool, credential: string | undefined) {
   if (!credential || !/^sk_test_[\w-]{43}$/.test(credential)) return;
-  const { rows } = await db.query<{ merchant_id: string; id: string }>(
-    'SELECT merchant_id, id FROM api_keys WHERE token_hash = $1 AND revoked_at IS NULL', [digest(credential)]);
+  const { rows } = await db.query<{ merchant_id: string; id: string; scopes: ApiScope[] | null }>(
+    'SELECT merchant_id, id, scopes FROM api_keys WHERE token_hash = $1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())', [digest(credential)]);
   return rows[0];
 }
 
-export async function createApiKey(db: PoolClient, merchant: string, name: string) {
+export async function createApiKey(db: PoolClient, merchant: string, name: string, scopes: ApiScope[] | null, expiresAt: Date | null) {
   const key = token('sk_test_');
   const { rows } = await db.query(
-    'INSERT INTO api_keys (id, merchant_id, name, prefix, token_hash) VALUES ($1, $2, $3, $4, $5) RETURNING id, name, prefix, created_at',
-    [randomUUID(), merchant, name, key.slice(0, 16), digest(key)],
+    `INSERT INTO api_keys (id, merchant_id, name, prefix, token_hash, scopes, expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7)
+     RETURNING id, name, prefix, created_at, scopes, expires_at`,
+    [randomUUID(), merchant, name, key.slice(0, 16), digest(key), scopes, expiresAt],
   );
   return { ...rows[0], key };
 }
