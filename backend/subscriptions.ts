@@ -39,14 +39,14 @@ export async function scheduleCancellation(db: Pool, merchant: string, id: strin
 export async function billSubscriptionOne(db: Pool, baseUrl: string) {
   return transaction(db, async (client) => {
     const { rows: [job] } = await client.query<Subscription & {
-      merchant_id: string; amount_cents: number; interval: 'month' | 'year'; period_number: number; charge_status: string | null;
+      merchant_id: string; amount_cents: number; interval: 'month' | 'year'; trial_days: number; period_number: number; charge_status: string | null;
     }>(`
-      SELECT s.*, p.amount_cents, p.interval, c.status AS charge_status
+      SELECT s.*, p.amount_cents, p.interval, p.trial_days, c.status AS charge_status
       FROM subscriptions s JOIN plans p ON p.merchant_id = s.merchant_id AND p.id = s.plan_id
       LEFT JOIN charges c ON c.merchant_id = s.merchant_id AND c.id = s.current_charge_id
       WHERE s.next_bill_at <= now() ORDER BY s.next_bill_at, s.id LIMIT 1 FOR UPDATE OF s SKIP LOCKED`);
     if (!job) return false;
-    if (job.cancel_at_period_end) {
+    if (job.cancel_at_period_end && (job.period_number > 0 || job.trial_days > 0)) {
       const { rows: [canceled] } = await client.query<Subscription>(`
         UPDATE subscriptions SET status = 'canceled', next_bill_at = NULL
         WHERE merchant_id = $1 AND id = $2 RETURNING ${subscriptionFields}`, [job.merchant_id, job.id]);

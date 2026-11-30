@@ -246,6 +246,28 @@ test('teams enforce roles, one-use invites, tenant switching and append-only aud
       'subscription.canceled', 'subscription.created', 'subscription.past_due',
     ]);
 
+    const ending = await item('subscriptions', admin, { plan_id: plan.id, customer_id: customer.id });
+    const cancel = (id: string) => req(`subscriptions/${id}/cancel`, { key: key.key, method: 'POST' });
+    const loadSubscription = async (id: string) => (await req(`subscriptions/${id}`, { key: key.key })).json();
+    const dueNow = (id: string) => db.query('UPDATE subscriptions SET next_bill_at = now() WHERE id = $1', [id]);
+    assert.equal((await cancel(ending.id)).status, 200);
+    assert.equal(await runBill(), true);
+    const firstBill = await loadSubscription(ending.id);
+    assert.equal(firstBill.status, 'active');
+    assert.ok(firstBill.current_charge_id);
+    assert.equal(firstBill.cancel_at_period_end, true);
+    await dueNow(ending.id);
+    assert.equal(await runBill(), true);
+    const ended = await loadSubscription(ending.id);
+    assert.equal(ended.status, 'canceled');
+    assert.equal(ended.current_charge_id, firstBill.current_charge_id);
+    assert.equal((await cancel(trialSub.id)).status, 200);
+    await dueNow(trialSub.id);
+    assert.equal(await runBill(), true);
+    const endedTrial = await loadSubscription(trialSub.id);
+    assert.equal(endedTrial.status, 'canceled');
+    assert.equal(endedTrial.current_charge_id, null);
+
     assert.equal((await req(`members/${adminAccount.user_id}`, { cookie: a.cookie, method: 'PATCH', data: { role: 'owner' } })).status, 204);
     const removals = await Promise.all([req(`members/${a.id}`, { cookie: a.cookie, method: 'DELETE' }),
       req(`members/${adminAccount.user_id}`, { cookie: admin, method: 'PATCH', data: { role: 'viewer' } })]);
