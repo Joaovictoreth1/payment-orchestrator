@@ -286,7 +286,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         }
         const creating = path.endsWith('/signup');
         const input = await json(req, ['email', 'password', 'code']);
-        const address = email(input.email);
+        const address = creating ? email(input.email) : string(input.email, 'email', 254).trim().toLowerCase();
         const password = string(input.password, 'password', 128, creating ? 12 : 1);
         const code = input.code === undefined ? undefined : string(input.code, 'code', 24);
         const issue = async (client: PoolClient, user: string) => {
@@ -311,14 +311,15 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     if (!dashboard && !path.startsWith('/api/v1/')) throw new ApiError(404, 'Not found');
     const credential = dashboard ? authCookie(req) : req.headers.authorization?.match(/^Bearer (\S+)$/i)?.[1];
     const resource = path.slice(dashboard ? '/dashboard/v1/'.length : '/api/v1/'.length);
-    const keyAuth = dashboard ? undefined : await authenticateKey(db, credential);
+    const route = dashboard ? undefined : matchPublicRoute(method, resource);
     if (!dashboard) {
-      const route = matchPublicRoute(method, resource);
-      if (!(route?.anonymous || !keyAuth ? publicLimit(ip, res) : apiLimit(keyAuth.id, res))) throw limited();
+      if (!publicLimit(ip, res)) throw limited();
       if (!route) throw new ApiError(404, 'Not found');
       if (route.anonymous) return send(res, 200, openApi());
-      if (keyAuth?.scopes && !keyAuth.scopes.includes(scopeFor(route))) throw new ApiError(403, 'Insufficient API key scope', 'insufficient_scope');
     }
+    const keyAuth = dashboard ? undefined : await authenticateKey(db, credential);
+    if (keyAuth && !apiLimit(keyAuth.id, res)) throw limited();
+    if (route && keyAuth?.scopes && !keyAuth.scopes.includes(scopeFor(route))) throw new ApiError(403, 'Insufficient API key scope', 'insufficient_scope');
     const auth = dashboard ? await authenticateSession(db, credential) : undefined;
     if (!auth && !keyAuth) throw new ApiError(401, 'Authentication required');
     const actor: Actor = { kind: auth ? 'user' : 'api_key', id: auth?.user_id ?? keyAuth!.id, ip: req.socket.remoteAddress ?? null };
@@ -491,6 +492,10 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         const input = await json(req, ['email', 'role']);
         const invite = await createInvite(db, merchant, actor, email(input.email), role(input.role), baseUrl, encryptionKey);
         if (!invite) throw new ApiError(403, 'Owner role required');
+        if ('retryAfter' in invite) {
+          res.setHeader('Retry-After', invite.retryAfter!);
+          throw limited();
+        }
         return send(res, 201, invite);
       }
       if (collection === 'members' && id && (method === 'PATCH' || method === 'DELETE')) {
