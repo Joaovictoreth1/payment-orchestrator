@@ -170,7 +170,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       const context = verifyPortal(encryptionKey, path.slice('/portal/'.length));
       if (!context) throw new ApiError(404, 'Portal link invalid or expired');
       if (method === 'POST') {
-        if (req.headers.origin && req.headers.origin !== baseUrl) throw new ApiError(403, 'Invalid origin');
+        if (req.headers.origin !== baseUrl) throw new ApiError(403, 'Invalid origin');
         const id = new URLSearchParams(await read(req, 'application/x-www-form-urlencoded')).get('subscription_id');
         if (!id || !uuid.test(id)) throw new ApiError(400, 'Invalid subscription_id');
         if (!await scheduleCancellation(db, context.merchant, id, context.customer)) throw new ApiError(404, 'Subscription not found');

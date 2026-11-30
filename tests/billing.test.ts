@@ -100,8 +100,13 @@ test('merchant coupons, dunning and portal preserve tenant and customer boundari
   assert.match(html, /Teste &lt;privado&gt;/);
   assert.match(html, /15,00/);
   assert(!html.includes(otherSub.id));
-  const cancel = (id: string) => fetch(origin + portalPath, { method: 'POST',
-    headers: { origin: base }, body: new URLSearchParams({ subscription_id: id }), redirect: 'manual' });
+  const cancel = (id: string, requestOrigin: string | null = base) => fetch(origin + portalPath, { method: 'POST',
+    headers: requestOrigin === null ? undefined : { origin: requestOrigin },
+    body: new URLSearchParams({ subscription_id: id }), redirect: 'manual' });
+  for (const requestOrigin of ['https://other.example.test', 'null', null]) {
+    assert.equal((await cancel(subscription.id, requestOrigin)).status, 403);
+    assert.equal((await load()).cancel_at_period_end, false);
+  }
   assert.equal((await cancel(otherSub.id)).status, 404);
   assert.equal((await cancel(subscription.id)).status, 303);
   assert.match(await (await fetch(origin + portalPath)).text(), /Cancelamento agendado/);
