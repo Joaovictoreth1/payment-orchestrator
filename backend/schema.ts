@@ -86,4 +86,8 @@ export const migrations = [
     WHERE e.id = d.endpoint_id AND c.id::text = d.payload::jsonb #>> '{data,id}';
   CREATE INDEX webhook_delivery_replays ON webhook_deliveries (endpoint_id, created_at DESC) WHERE replay_of IS NOT NULL;
   `,
+  `
+  ALTER TABLE refunds ADD COLUMN next_reconcile_at timestamptz NOT NULL DEFAULT (now() + interval '1 minute');
+  CREATE INDEX refunds_pending_reconcile ON refunds (next_reconcile_at, id) WHERE status = 'pending';
+  `,
 ];

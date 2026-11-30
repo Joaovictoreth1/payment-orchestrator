@@ -234,7 +234,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       }
       if (result.error === 'disabled') throw new ApiError(409, 'Webhook endpoint disabled');
       if (!result.job) throw new ApiError(404, 'Not found');
-      return send(res, 201, result.job);
+      return send(res, result.created ? 201 : 200, result.job);
     }
     if (rest.length) throw new ApiError(404, 'Not found');
     if (collection === 'customers') {

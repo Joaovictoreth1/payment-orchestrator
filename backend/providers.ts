@@ -17,6 +17,7 @@ export interface Provider {
   create(payment: Payment): Promise<ProviderResult>;
   reconcile(payment: Payment): Promise<ProviderResult | undefined>;
   refund?(paymentId: string, amountCents: number, key: string): Promise<RefundResult>;
+  reconcileRefund?(paymentId: string, amountCents: number, key: string, refundId: string | null): Promise<RefundResult>;
 }
 
 export function sandbox(baseUrl: string): Provider {
@@ -42,6 +43,7 @@ type MercadoPayment = {
   payment_method_id: string;
   point_of_interaction?: { transaction_data?: { ticket_url?: string } };
 };
+type MercadoRefund = { id?: number | string; payment_id?: number | string; amount: number; status: string };
 
 export class MercadoPago implements Provider {
   private readonly accessToken: string;
@@ -132,10 +134,26 @@ export class MercadoPago implements Provider {
   }
 
   async refund(paymentId: string, amountCents: number, key: string): Promise<RefundResult> {
-    const result = await this.request<{ id?: number | string; amount: number; status: string }>(
-      `/v1/payments/${encodeURIComponent(paymentId)}/refunds`, key, { amount: amountCents / 100 },
+    const result = await this.request<MercadoRefund>(
+      this.refundsPath(paymentId), key, { amount: amountCents / 100 },
     );
-    if (Math.round(result.amount * 100) !== amountCents || result.id == null) {
+    return this.refundResult(result, paymentId, amountCents);
+  }
+
+  async reconcileRefund(paymentId: string, amountCents: number, key: string, refundId: string | null): Promise<RefundResult> {
+    if (refundId === null) return this.refund(paymentId, amountCents, key);
+    const result = await this.request<MercadoRefund>(`${this.refundsPath(paymentId)}/${encodeURIComponent(refundId)}`);
+    if (String(result.id) !== refundId) throw new Error('Unexpected Mercado Pago refund ID');
+    return this.refundResult(result, paymentId, amountCents);
+  }
+
+  private refundsPath(paymentId: string) {
+    return `/v1/payments/${encodeURIComponent(paymentId)}/refunds`;
+  }
+
+  private refundResult(result: MercadoRefund, paymentId: string, amountCents: number): RefundResult {
+    if (Math.round(result.amount * 100) !== amountCents || result.id == null
+      || (result.payment_id != null && String(result.payment_id) !== paymentId)) {
       throw new Error('Unexpected Mercado Pago refund');
     }
     const status = result.status === 'approved' ? 'approved' : result.status === 'rejected' ? 'failed' : 'pending';

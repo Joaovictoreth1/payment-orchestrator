@@ -59,6 +59,11 @@ export async function resendDelivery(db: Pool, merchant: string, id: string) {
       WHERE d.id = $1 AND e.merchant_id = $2 FOR SHARE OF e`, [id, merchant]);
     if (!source) return { error: 'missing' as const };
     if (source.disabled_at) return { error: 'disabled' as const };
+    const { rows: [pending] } = await client.query<{ id: string; replay_of: string }>(`
+      SELECT id, replay_of FROM webhook_deliveries
+      WHERE endpoint_id = $1 AND payload = $2 AND replay_of IS NOT NULL AND delivered_at IS NULL AND attempts < 6
+      ORDER BY created_at DESC, id DESC LIMIT 1`, [source.endpoint_id, source.payload]);
+    if (pending) return { job: pending, created: false };
     const { rows: [recent] } = await client.query<{ count: number }>(`
       SELECT count(*)::int AS count FROM webhook_deliveries d JOIN webhook_endpoints e ON e.id = d.endpoint_id
       WHERE e.merchant_id = $1 AND d.replay_of IS NOT NULL AND d.created_at > now() - interval '1 minute'`, [merchant]);
@@ -66,7 +71,7 @@ export async function resendDelivery(db: Pool, merchant: string, id: string) {
     const { rows: [job] } = await client.query<{ id: string; replay_of: string }>(`
       INSERT INTO webhook_deliveries (id, endpoint_id, payload, charge_id, replay_of)
       VALUES ($1, $2, $3, $4, $5) RETURNING id, replay_of`, [randomUUID(), source.endpoint_id, source.payload, source.charge_id, id]);
-    return { job };
+    return { job, created: true };
   });
 }
 

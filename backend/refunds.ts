@@ -3,11 +3,12 @@ import type { Pool } from 'pg';
 import { recordEvent } from './charge-events.ts';
 import { publicCharge, type Charge, type Providers } from './charges.ts';
 import { transaction } from './db.ts';
+import type { RefundResult } from './providers.ts';
 import { queueEvent } from './webhooks.ts';
 
 type Refund = {
   id: string; charge_id: string; amount_cents: number; requested_cents: number | null;
-  status: 'pending' | 'approved' | 'failed'; created_at: Date;
+  status: 'pending' | 'approved' | 'failed'; created_at: Date; provider_id: string | null;
 };
 
 export function publicRefund({ id, charge_id, amount_cents, status, created_at }: Refund) {
@@ -45,11 +46,20 @@ export async function refundCharge(db: Pool, providers: Providers, merchant: str
   } catch {
     return { refund, created: true };
   }
-  const updated = await transaction(db, async (client) => {
+  const updated = await applyRefundResult(db, merchant, id, refund.id, result);
+  return { refund: updated, created: true };
+}
+
+async function applyRefundResult(db: Pool, merchant: string, id: string, refundId: string, result: RefundResult) {
+  return transaction(db, async (client) => {
     await client.query('SELECT 1 FROM charges WHERE merchant_id = $1 AND id = $2 FOR UPDATE', [merchant, id]);
     const { rows: [row] } = await client.query<Refund>(`
-      UPDATE refunds SET status = $3, provider_id = $4 WHERE merchant_id = $1 AND id = $2 RETURNING *`,
-    [merchant, refund.id, result.status, result.provider_id ?? null]);
+      UPDATE refunds SET status = $4, provider_id = COALESCE($5, provider_id)
+      WHERE merchant_id = $1 AND charge_id = $2 AND id = $3 AND status = 'pending' RETURNING *`,
+    [merchant, id, refundId, result.status, result.provider_id ?? null]);
+    if (!row) return (await client.query<Refund>(
+      'SELECT * FROM refunds WHERE merchant_id = $1 AND charge_id = $2 AND id = $3', [merchant, id, refundId],
+    )).rows[0];
     if (row.status === 'approved') {
       const { rows: [payment] } = await client.query<Charge>(`
         UPDATE charges SET refunded_cents = refunded_cents + $3, updated_at = now(),
@@ -60,5 +70,28 @@ export async function refundCharge(db: Pool, providers: Providers, merchant: str
     }
     return row;
   });
-  return { refund: updated, created: true };
+}
+
+export async function reconcileRefundOne(db: Pool, providers: Providers) {
+  const provider = providers.mercado_pago;
+  if (!provider?.reconcileRefund) return false;
+  const { rows: [job] } = await db.query<Refund & { merchant_id: string; payment_id: string }>(`
+    WITH due AS (
+      SELECT r.id, r.merchant_id, c.provider_id AS payment_id
+      FROM refunds r JOIN charges c ON c.merchant_id = r.merchant_id AND c.id = r.charge_id
+      WHERE r.status = 'pending' AND r.next_reconcile_at <= now() AND c.provider = 'mercado_pago' AND c.provider_id IS NOT NULL
+      ORDER BY r.next_reconcile_at, r.id LIMIT 1 FOR UPDATE OF r SKIP LOCKED
+    )
+    UPDATE refunds r SET next_reconcile_at = now() + interval '1 minute'
+    FROM due WHERE r.merchant_id = due.merchant_id AND r.id = due.id RETURNING r.*, due.payment_id`);
+  if (!job) return false;
+
+  let result;
+  try {
+    result = await provider.reconcileRefund(job.payment_id, job.amount_cents, job.id, job.provider_id);
+  } catch {
+    return true;
+  }
+  await applyRefundResult(db, job.merchant_id, job.charge_id, job.id, result);
+  return true;
 }

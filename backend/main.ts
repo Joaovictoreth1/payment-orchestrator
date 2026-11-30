@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { migrate, openDatabase } from './db.ts';
 import { reconcileOne } from './charges.ts';
 import { MercadoPago, sandbox } from './providers.ts';
+import { reconcileRefundOne } from './refunds.ts';
 import { createSaasServer } from './saas.ts';
 import { deliverOne } from './webhooks.ts';
 
@@ -46,7 +47,7 @@ let stopping = false;
 let working: Promise<unknown> | undefined;
 const worker = setInterval(() => {
   if (working) return;
-  working = Promise.allSettled([deliverOne(db, encryptionKey), reconcileOne(db, providers)])
+  working = Promise.allSettled([deliverOne(db, encryptionKey), reconcileOne(db, providers), reconcileRefundOne(db, providers)])
     .then((results) => {
       if (results.some(({ status }) => status === 'rejected')) console.error('Background database job failed');
     }).finally(() => { working = undefined; });
