@@ -283,13 +283,14 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     if (!dashboard && !path.startsWith('/api/v1/')) throw new ApiError(404, 'Not found');
     const credential = dashboard ? authCookie(req) : req.headers.authorization?.match(/^Bearer (\S+)$/i)?.[1];
     const resource = path.slice(dashboard ? '/dashboard/v1/'.length : '/api/v1/'.length);
-    const keyAuth = dashboard ? undefined : await authenticateKey(db, credential);
     if (!dashboard) {
+      if (!publicLimit(ip, res)) throw limited();
       const route = matchPublicRoute(method, resource);
-      if (!(route?.anonymous || !keyAuth ? publicLimit(ip, res) : apiLimit(keyAuth.id, res))) throw limited();
       if (!route) throw new ApiError(404, 'Not found');
       if (route.anonymous) return send(res, 200, openApi());
     }
+    const keyAuth = dashboard ? undefined : await authenticateKey(db, credential);
+    if (keyAuth && !apiLimit(keyAuth.id, res)) throw limited();
     const auth = dashboard ? await authenticateSession(db, credential) : undefined;
     if (!auth && !keyAuth) throw new ApiError(401, 'Authentication required');
     const actor: Actor = { kind: auth ? 'user' : 'api_key', id: auth?.user_id ?? keyAuth!.id, ip: req.socket.remoteAddress ?? null };

@@ -181,4 +181,8 @@ test('launch routes, account step-up, delivery and health telemetry', { skip: !c
   const publicRate = await request('/api/v1/openapi.json', 'GET', undefined, { 'x-forwarded-for': '192.0.2.5' });
   assert.equal(publicRate.status, 429);
   assert.match(publicRate.headers.get('ratelimit')!, /r=0/);
+  const queries = t.mock.method(db, 'query');
+  const denied = await getCharges('sk_test_' + randomBytes(32).toString('base64url'));
+  assert.equal(denied.status, 429);
+  assert.equal(queries.mock.callCount(), 0);
 });
