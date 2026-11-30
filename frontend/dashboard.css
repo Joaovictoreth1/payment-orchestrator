@@ -90,7 +90,7 @@ dd { margin: 0; font-weight: 650; }
   border-color: #9bb1ae;
   background: #fff;
 }
-.secondary:hover:not(:disabled) { background: #e5f3ee; }
+.secondary:hover:not(:disabled, [aria-pressed="true"]) { background: #e5f3ee; }
 .secondary:disabled { cursor: default; }
 .history { margin-top: 1rem; }
 .section-header {
