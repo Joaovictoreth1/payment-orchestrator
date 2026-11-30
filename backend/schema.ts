@@ -157,4 +157,47 @@ export const migrations = [
     UNIQUE (charge_id)
   );
   `,
+  `
+  CREATE TABLE user_totp (
+    user_id uuid PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    secret_ciphertext text NOT NULL,
+    confirmed boolean NOT NULL DEFAULT false,
+    last_step bigint,
+    backups text[] NOT NULL DEFAULT '{}'
+  );
+  `,
+  `
+  CREATE TABLE email_outbox (
+    id text PRIMARY KEY, merchant_id uuid NOT NULL REFERENCES merchants(id),
+    message_ciphertext text NOT NULL, attempts integer NOT NULL DEFAULT 0,
+    next_attempt_at timestamptz NOT NULL DEFAULT now(),
+    expires_at timestamptz,
+    sent_at timestamptz
+  );
+  CREATE INDEX email_outbox_due ON email_outbox (next_attempt_at)
+    WHERE sent_at IS NULL AND attempts < 8;
+  CREATE TABLE operation_counts (
+    metric text NOT NULL, outcome text NOT NULL, value bigint NOT NULL DEFAULT 0,
+    PRIMARY KEY (metric, outcome)
+  );
+  CREATE FUNCTION count_payment_operation() RETURNS trigger LANGUAGE plpgsql AS $count$
+  DECLARE outcome_value text;
+  BEGIN
+    IF TG_TABLE_NAME = 'charges' THEN
+      IF TG_OP = 'UPDATE' AND OLD.status = NEW.status THEN RETURN NEW; END IF;
+      outcome_value := NEW.status;
+    ELSE
+      IF OLD.attempts = NEW.attempts THEN RETURN NEW; END IF;
+      outcome_value := CASE WHEN NEW.delivered_at IS NOT NULL THEN 'delivered' ELSE 'failed' END;
+    END IF;
+    INSERT INTO operation_counts VALUES (TG_TABLE_NAME, outcome_value, 1)
+      ON CONFLICT (metric, outcome) DO UPDATE SET value = operation_counts.value + 1;
+    RETURN NEW;
+  END;
+  $count$;
+  CREATE TRIGGER count_charge_status AFTER INSERT OR UPDATE OF status ON charges
+    FOR EACH ROW EXECUTE FUNCTION count_payment_operation();
+  CREATE TRIGGER count_webhook_attempts AFTER UPDATE OF attempts ON webhook_deliveries
+    FOR EACH ROW EXECUTE FUNCTION count_payment_operation();
+  `,
 ];

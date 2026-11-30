@@ -3,6 +3,8 @@ import { join } from 'node:path';
 
 import { migrate, openDatabase } from './db.ts';
 import { reconcileOne } from './charges.ts';
+import { sendMailOne, smtp } from './email.ts';
+import { createMetrics } from './metrics.ts';
 import { MercadoPago, sandbox } from './providers.ts';
 import { reconcileRefundOne } from './refunds.ts';
 import { createSaasServer } from './saas.ts';
@@ -36,10 +38,17 @@ if ((accessToken || mercadoSecret) && (!accessToken?.startsWith('TEST-') || !mer
 }
 const mercado = accessToken ? new MercadoPago(accessToken, baseUrl) : undefined;
 const providers = { sandbox: sandbox(baseUrl), mercado_pago: mercado };
+const mail = smtp(process.env.SMTP_URL, process.env.SMTP_FROM);
+const metrics = createMetrics();
+const metricsToken = process.env.METRICS_TOKEN || undefined;
+if (metricsToken && !/^[\w.-]{32,}$/.test(metricsToken)) throw new Error('METRICS_TOKEN must contain at least 32 token characters.');
+const log = (entry: Record<string, unknown>) => console.info(JSON.stringify(entry));
 const db = openDatabase(databaseUrl);
-db.on('error', () => console.error('PostgreSQL idle connection failed'));
+db.on('error', () => log({ event: 'database_idle_error' }));
 await migrate(db);
-const server = createSaasServer({ db, providers, baseUrl, encryptionKey, mercado, mercadoSecret, dashboardDir: join(import.meta.dirname, 'public') });
+if (!mail) log({ event: 'email_queued_only' });
+const server = createSaasServer({ db, providers, baseUrl, encryptionKey, mercado, mercadoSecret, log, metrics, metricsToken,
+  dashboardDir: join(import.meta.dirname, 'public') });
 server.listen(Number(port), host, () => {
   console.info(JSON.stringify({ event: 'listening', host, port: Number(port), mode: 'sandbox' }));
 });
@@ -48,10 +57,12 @@ let stopping = false;
 let working: Promise<unknown> | undefined;
 const worker = setInterval(() => {
   if (working) return;
-  working = Promise.allSettled([deliverOne(db, encryptionKey), reconcileOne(db, providers), reconcileRefundOne(db, providers),
-    billSubscriptionOne(db, baseUrl)])
+  working = Promise.allSettled([deliverOne(db, encryptionKey), reconcileOne(db, providers, encryptionKey), reconcileRefundOne(db, providers),
+    billSubscriptionOne(db, baseUrl), sendMailOne(db, encryptionKey, mail)])
     .then((results) => {
-      if (results.some(({ status }) => status === 'rejected')) console.error('Background database job failed');
+      if (results.some(({ status }) => status === 'rejected')) log({ event: 'worker_error' });
+      else metrics.tick();
+      if (results[4].status === 'fulfilled' && results[4].value === 'retry') log({ event: 'email_retry_scheduled' });
     }).finally(() => { working = undefined; });
 }, 1_000);
 

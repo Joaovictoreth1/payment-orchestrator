@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
 import { request } from 'node:https';
 import { isIP } from 'node:net';
@@ -7,6 +7,7 @@ import type { Pool, PoolClient } from 'pg';
 import { token } from './auth.ts';
 import { recordEvent } from './charge-events.ts';
 import { transaction } from './db.ts';
+import { encrypt, decrypt } from './secrets.ts';
 import { audit, type Actor } from './teams.ts';
 
 export function endpointUrl(value: string) {
@@ -16,20 +17,6 @@ export function endpointUrl(value: string) {
     throw new Error('Use an HTTPS public hostname without credentials, port, or fragment');
   }
   return url;
-}
-
-function encrypt(secret: string, key: Buffer) {
-  const iv = randomBytes(12);
-  const cipher = createCipheriv('aes-256-gcm', key, iv);
-  const data = Buffer.concat([cipher.update(secret), cipher.final()]);
-  return Buffer.concat([iv, cipher.getAuthTag(), data]).toString('base64url');
-}
-
-function decrypt(value: string, key: Buffer) {
-  const data = Buffer.from(value, 'base64url');
-  const cipher = createDecipheriv('aes-256-gcm', key, data.subarray(0, 12));
-  cipher.setAuthTag(data.subarray(12, 28));
-  return Buffer.concat([cipher.update(data.subarray(28)), cipher.final()]).toString();
 }
 
 export async function registerEndpoint(db: PoolClient, merchant: string, url: URL, key: Buffer) {
