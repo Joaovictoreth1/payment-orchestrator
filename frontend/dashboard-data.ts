@@ -69,7 +69,11 @@ export function parseBrl(value: string) {
 }
 
 export function emailError(value: string) {
-  return value.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim()) ? 'Digite um e-mail válido.' : '';
+  const [local, domain, extra] = value.trim().split('@');
+  const labels = domain?.split('.') ?? [];
+  const domainLabel = /^[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}-]*[\p{L}\p{N}\p{M}])?$/u;
+  return value.length > 254 || !local || /\s/.test(local) || extra !== undefined
+    || labels.length < 2 || !labels.every((label) => domainLabel.test(label)) ? 'Digite um e-mail válido.' : '';
 }
 
 export function validateAccess(email: string, password: string, signup: boolean) {
