@@ -409,6 +409,10 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         const input = await json(req, ['email', 'role']);
         const invite = await createInvite(db, merchant, actor, email(input.email), role(input.role), baseUrl, encryptionKey);
         if (!invite) throw new ApiError(403, 'Owner role required');
+        if ('retryAfter' in invite) {
+          res.setHeader('Retry-After', invite.retryAfter!);
+          throw limited();
+        }
         return send(res, 201, invite);
       }
       if (collection === 'members' && id && (method === 'PATCH' || method === 'DELETE')) {

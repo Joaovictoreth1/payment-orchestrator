@@ -23,6 +23,20 @@ export async function createInvite(db: Pool, merchant: string, actor: Actor, ema
   return transaction(db, async (client) => {
     await lockMerchant(client, merchant);
     if (!await isOwner(client, merchant, actor.id)) return;
+    const recipient = digest(email);
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', ['invite-actor:' + actor.id]);
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', ['invite-recipient:' + recipient]);
+    const { rows: [{ retry_after: retryAfter }] } = await client.query<{ retry_after: number | null }>(`
+      SELECT ceil(extract(epoch FROM max(oldest) + interval '24 hours' - statement_timestamp()))::int AS retry_after
+      FROM (
+        SELECT min(queued_at) AS oldest FROM invite_mail_quota
+        WHERE actor_id = $1 AND queued_at > statement_timestamp() - interval '24 hours' HAVING count(*) >= 10
+        UNION ALL
+        SELECT min(queued_at) FROM invite_mail_quota
+        WHERE recipient_hash = $2 AND queued_at > statement_timestamp() - interval '24 hours' HAVING count(*) >= 3
+      ) limits`, [actor.id, recipient]);
+    if (retryAfter !== null) return { retryAfter };
+    await client.query("DELETE FROM invite_mail_quota WHERE queued_at <= statement_timestamp() - interval '24 hours'");
     const secret = token();
     const { rows: [invite] } = await client.query<{ id: string; expires_at: Date }>(`
       INSERT INTO merchant_invites (id, merchant_id, email, role, token_hash, expires_at)
@@ -33,6 +47,7 @@ export async function createInvite(db: Pool, merchant: string, actor: Actor, ema
     await queueMail(client, key, merchant, 'invite:' + invite.id, {
       to: email, subject: 'Convite da equipe · Orquestrador', text: `Aceite seu convite sandbox em até 24 horas:\n${url}`,
     }, invite.expires_at);
+    await client.query('INSERT INTO invite_mail_quota (actor_id, recipient_hash) VALUES ($1, $2)', [actor.id, recipient]);
     return { ...invite, url };
   });
 }

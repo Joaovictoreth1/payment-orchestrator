@@ -200,4 +200,14 @@ export const migrations = [
   CREATE TRIGGER count_webhook_attempts AFTER UPDATE OF attempts ON webhook_deliveries
     FOR EACH ROW EXECUTE FUNCTION count_payment_operation();
   `,
+  { version: 1000, sql: `
+  CREATE TABLE invite_mail_quota (
+    actor_id uuid NOT NULL,
+    recipient_hash text NOT NULL,
+    queued_at timestamptz NOT NULL DEFAULT clock_timestamp()
+  );
+  CREATE INDEX invite_mail_quota_actor ON invite_mail_quota (actor_id, queued_at);
+  CREATE INDEX invite_mail_quota_recipient ON invite_mail_quota (recipient_hash, queued_at);
+  CREATE INDEX invite_mail_quota_queued ON invite_mail_quota (queued_at);
+  ` },
 ];
