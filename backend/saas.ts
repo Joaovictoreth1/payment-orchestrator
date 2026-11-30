@@ -104,10 +104,10 @@ function email(value: unknown) {
   return normalized;
 }
 
-function optionalExpiry(value: unknown) {
+function optionalExpiry(value: unknown, requireFuture = true) {
   if (value == null) return null;
   const expiry = new Date(string(value, 'expires_at', 32));
-  if (!Number.isFinite(expiry.getTime()) || expiry.getTime() <= Date.now()) throw new ApiError(400, 'Invalid expires_at');
+  if (!Number.isFinite(expiry.getTime()) || (requireFuture && expiry.getTime() <= Date.now())) throw new ApiError(400, 'Invalid expires_at');
   return expiry;
 }
 
@@ -214,7 +214,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       return send(res, 204, null);
     }
 
-    const [, checkoutId, signature] = /^\/checkout\/([^.\/]+)\.([^/]+)$/.exec(path) ?? [];
+    const [, checkoutId, signature] = /^\/checkout\/([^./]+)\.([^/]+)$/.exec(path) ?? [];
     if (checkoutId && uuid.test(checkoutId) && validSandboxCheckout(checkoutId, signature, encryptionKey)
       && (method === 'GET' || method === 'POST')) {
       const { rows } = await db.query<Charge>("SELECT * FROM charges WHERE id = $1 AND provider = 'sandbox'", [checkoutId]);
@@ -416,7 +416,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
           throw new ApiError(400, 'Invalid coupon');
         }
         const coupon = await saveCoupon(db, merchant, { code, kind, value, periods, max_redemptions,
-          expires_at: optionalExpiry(input.expires_at) }, id).catch((error: unknown) => {
+          expires_at: optionalExpiry(input.expires_at, method === 'POST') }, id).catch((error: unknown) => {
           if (error && typeof error === 'object' && 'code' in error && error.code === '23505') throw new ApiError(409, 'Coupon code already exists');
           throw error;
         });
