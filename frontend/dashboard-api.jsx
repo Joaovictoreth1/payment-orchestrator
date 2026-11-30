@@ -1,14 +1,16 @@
 import { collectPages } from './dashboard-data.ts';
 
-export async function api(path, { method = 'GET', data, key, signal } = {}) {
+export async function api(path, { method = 'GET', data, key, signal, merchantId } = {}) {
   const response = await fetch(`/dashboard/v1/${path}`, {
     method, signal,
-    headers: { ...(data ? { 'Content-Type': 'application/json' } : {}), ...(key ? { 'Idempotency-Key': key } : {}) },
+    headers: { ...(data ? { 'Content-Type': 'application/json' } : {}), ...(key ? { 'Idempotency-Key': key } : {}),
+      ...(merchantId ? { 'X-Merchant-Id': merchantId } : {}) },
     body: data ? JSON.stringify(data) : undefined,
   });
   if (response.status === 204) return null;
   const result = await response.json();
-  if (!response.ok) throw Object.assign(new Error(result.error ?? 'Não foi possível concluir a operação.'), { status: response.status });
+  if (!response.ok) throw Object.assign(new Error(result.error ?? 'Não foi possível concluir a operação.'),
+    { status: response.status, code: result.code });
   return result;
 }
 

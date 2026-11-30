@@ -80,18 +80,23 @@ test('teams enforce roles, one-use invites, tenant switching and append-only aud
   const db = openDatabase(connection!);
   await migrate(db);
   const app = await serve(db);
-  const req = (resource: string, { cookie, data, method = data ? 'POST' : 'GET', key }: {
-    cookie?: string; data?: object; method?: string; key?: string;
+  const merchants = new Map<string, string>();
+  const req = (resource: string, { cookie, data, method = data ? 'POST' : 'GET', key,
+    merchant = cookie ? merchants.get(cookie) : undefined }: {
+    cookie?: string; data?: object; method?: string; key?: string; merchant?: string | null;
   } = {}) => fetch(app.url + (key ? '/api/v1/' : '/dashboard/v1/') + resource, {
     method, headers: { ...(cookie ? { Cookie: cookie } : {}), ...(data ? { 'Content-Type': 'application/json' } : {}),
-      ...(key ? { Authorization: `Bearer ${key}` } : {}) }, body: data ? JSON.stringify(data) : undefined,
+      ...(key ? { Authorization: `Bearer ${key}` } : {}), ...(merchant ? { 'X-Merchant-Id': merchant } : {}) }, body: data ? JSON.stringify(data) : undefined,
   });
   const cookieOf = (response: Response) => response.headers.get('set-cookie')!.split(';')[0];
   async function signup() {
     const email = `${randomUUID()}@example.com`;
     const response = await req('signup', { data: { email, password } });
     assert.equal(response.status, 201);
-    return { email, cookie: cookieOf(response), id: (await response.json()).id };
+    const cookie = cookieOf(response);
+    const { id } = await response.json();
+    merchants.set(cookie, id);
+    return { email, cookie, id };
   }
   async function invite(cookie: string, email: string, role: string) {
     const response = await req('invites', { cookie, data: { email, role } });
@@ -124,6 +129,7 @@ test('teams enforce roles, one-use invites, tenant switching and append-only aud
     const joined = await accept(inviteViewer.token, b.cookie);
     assert.equal(joined.status, 200);
     const guest = cookieOf(joined);
+    merchants.set(guest, a.id);
     assert.equal((await accept(inviteViewer.token, b.cookie)).status, 404);
     const me = await (await req('me', { cookie: guest })).json();
     assert.equal(me.id, a.id);
@@ -139,6 +145,11 @@ test('teams enforce roles, one-use invites, tenant switching and append-only aud
     assert.equal((await req('switch-merchant', { cookie: guest, data: { merchant_id: randomUUID() } })).status, 404);
     assert.equal((await req('switch-merchant', { cookie: guest, data: { merchant_id: b.id } })).status, 204);
     assert.equal((await (await req('me', { cookie: guest })).json()).role, 'owner');
+    const stale = await req('api-keys', { cookie: guest, data: { name: 'Wrong tab' } });
+    assert.equal(stale.status, 409);
+    assert.equal((await stale.json()).code, 'merchant_context_changed');
+    assert.equal((await req('api-keys', { cookie: guest, merchant: null, data: { name: 'Missing context' } })).status, 409);
+    assert.deepEqual(await (await req('api-keys', { cookie: guest })).json(), []);
     assert.equal((await req(`members/${a.id}`, { cookie: a.cookie, method: 'DELETE' })).status, 409);
     assert.equal((await req('switch-merchant', { cookie: guest, data: { merchant_id: a.id } })).status, 204);
     const outstanding = await invite(a.cookie, b.email, 'viewer');
@@ -158,6 +169,7 @@ test('teams enforce roles, one-use invites, tenant switching and append-only aud
     const raced = await Promise.all([accept(inviteAdmin.token, undefined, password), accept(inviteAdmin.token, undefined, password)]);
     assert.deepEqual(raced.map(({ status }) => status).sort(), [200, 404]);
     const admin = cookieOf(raced.find(({ status }) => status === 200)!);
+    merchants.set(admin, a.id);
     const adminAccount = await (await req('me', { cookie: admin })).json();
     assert.equal(adminAccount.email, adminEmail);
     assert.equal(adminAccount.role, 'admin');

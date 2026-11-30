@@ -51,6 +51,7 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
   };
   let instance = await launch();
   try {
+    const merchants = new Map<string, string>();
     function request(path: string, options: { body?: object; cookie?: string; key?: string; idempotency?: string; method?: string } = {}) {
       const { body, cookie, key, idempotency, method } = options;
       return fetch(instance.base + path, {
@@ -58,6 +59,7 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
         headers: {
           ...(body ? { 'Content-Type': 'application/json' } : {}),
           ...(cookie ? { Cookie: cookie } : {}),
+          ...(cookie && merchants.has(cookie) ? { 'X-Merchant-Id': merchants.get(cookie)! } : {}),
           ...(key ? { Authorization: `Bearer ${key}` } : {}),
           ...(idempotency ? { 'Idempotency-Key': idempotency } : {}),
         },
@@ -69,7 +71,10 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
       const response = await request('/dashboard/v1/signup', { body: credentials });
       assert.equal(response.status, 201);
       assert.match(response.headers.get('set-cookie')!, /HttpOnly; SameSite=Strict/);
-      return { credentials, cookie: response.headers.get('set-cookie')!.split(';')[0], id: (await response.json()).id };
+      const cookie = response.headers.get('set-cookie')!.split(';')[0];
+      const { id } = await response.json();
+      merchants.set(cookie, id);
+      return { credentials, cookie, id };
     }
     async function makeKey(cookie: string) {
       const response = await request('/dashboard/v1/api-keys', { cookie, body: { name: 'Integration' } });
