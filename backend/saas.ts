@@ -258,7 +258,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         }
         const creating = path.endsWith('/signup');
         const input = await json(req, ['email', 'password', 'code']);
-        const address = email(input.email);
+        const address = creating ? email(input.email) : string(input.email, 'email', 254).trim().toLowerCase();
         const password = string(input.password, 'password', 128, creating ? 12 : 1);
         const code = input.code === undefined ? undefined : string(input.code, 'code', 24);
         const issue = async (client: PoolClient, user: string) => {
