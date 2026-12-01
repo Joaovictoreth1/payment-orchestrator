@@ -46,10 +46,15 @@ test('risk rules are deterministic before provider submission, and dashboard rev
     request('charges', { amount_cents, method: 'PIX', customer_id }, 'POST', h, key);
   const review = (id: string, outcome: string, h = auth) => request(`charges/${id}/review`, { outcome }, 'POST', h);
   const buyer = await (await request('customers', { name: 'Buyer', email: 'payer@blocked.test' })).json();
+  const search = async (query: string, h = auth) => (await (await fetch(origin + 'search?q=' + encodeURIComponent(query), { headers: h })).json()).items;
+  assert.deepEqual(await search('blocked.test'), [{ id: buyer.id, screen: 'customers', name: 'Buyer', email: 'payer@blocked.test' }]);
+  assert.deepEqual(await search('blocked.test', otherAuth), []);
   await request('webhook-endpoints', { url: 'https://events.example.test/' });
   assert.equal((await rules([{ kind: 'velocity', action: 'block', window_seconds: 86401, max_attempts: 1, dimension: 'ip' }])).status, 400);
   assert.equal((await rules([{ kind: 'amount', action: 'review', min_cents: 1000 }, { kind: 'domain', action: 'block', domain: 'BLOCKED.test' }])).status, 200);
   const blocked = await (await charge(1500, buyer.id)).json();
+  assert.deepEqual(await search(blocked.id), [{ id: blocked.id, screen: 'charges', amount_cents: 1500, status: 'declined' }]);
+  assert.deepEqual(await search(blocked.id, otherAuth), []);
   assert.equal(blocked.status, 'declined');
   assert.equal(blocked.checkout_url, null);
   const held = await (await charge(1500, undefined, 'held')).json();

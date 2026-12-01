@@ -184,6 +184,8 @@ dialog::backdrop { background: #08112891; }
 dialog.drawer { position: fixed; inset: 0 0 0 auto; margin: 0; height: 100%; max-height: 100%; border-radius: 1rem 0 0 1rem; }
 .dialog-body { padding: 1.2rem; }
 .dialog-body > * + * { margin-top: .85rem; }
+.search-result { width: 100%; text-align: start; overflow-wrap: anywhere; }
+.search-result small { display: block; }
 .detail-total { display: flex; gap: .65rem; align-items: center; flex-wrap: wrap; background: var(--soft); border-radius: .7rem; padding: .9rem; }
 .detail-total strong { font-size: 1.65rem; }
 .detail-list { margin: 0; }

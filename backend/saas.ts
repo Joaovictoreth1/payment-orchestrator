@@ -442,6 +442,21 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     }
 
     const [collection, id, ...rest] = resource.split('/');
+    if (auth && resource === 'search' && method === 'GET') {
+      const query = (searchParams.get('q') ?? '').trim();
+      if (query.length < 2) return send(res, 200, { items: [] });
+      if (query.length > 128) throw new ApiError(400, 'Invalid search query');
+      const [payments, customers] = await Promise.all([
+        db.query(`SELECT id, CASE WHEN kind = 'charge' THEN 'charges' ELSE 'payment-links' END AS screen, amount_cents, status
+          FROM charges WHERE merchant_id = $1 AND (id = $2::uuid OR id = (
+            SELECT charge_id FROM idempotency_keys WHERE merchant_id = $1 AND key = $3))
+          ORDER BY created_at DESC, id DESC LIMIT 5`, [merchant, uuid.test(query) ? query : null, query]),
+        db.query(`SELECT id, 'customers' AS screen, name, email FROM customers WHERE merchant_id = $1
+          AND (id = $2::uuid OR strpos(lower(name), lower($3)) > 0 OR strpos(lower(email), lower($3)) > 0)
+          ORDER BY created_at DESC, id DESC LIMIT 8`, [merchant, uuid.test(query) ? query : null, query]),
+      ]);
+      return send(res, 200, { items: [...payments.rows, ...customers.rows] });
+    }
     if (auth && resource === 'report-settings' && (method === 'GET' || method === 'PUT')) {
       if (method === 'PUT') {
         const { cadence } = await json(req, ['cadence']);

@@ -89,6 +89,8 @@ A tela **Receita** e `GET /api/v1/revenue` (escopo `read`) mostram assinaturas a
 
 O seletor Português/English guarda a escolha para o painel, checkout e portal. Sem escolha salva, o servidor usa `Accept-Language` e volta ao português quando não há idioma compatível. O painel traduz navegação, acesso, visão geral e relatórios de receita; telas operacionais e mensagens de validação existentes ainda podem aparecer em português.
 
+Use **Buscar no painel** ou **Ctrl+K** (⌘K no Mac) para navegar e buscar clientes por nome, e-mail ou UUID, e cobranças e links pelo UUID ou pela chave de idempotência completa. Os resultados são limitados ao lojista selecionado e a busca não retorna credenciais de checkout.
+
 Chaves existentes mantêm acesso completo. No painel, selecione `read` para consultas gerais, `charges:write` para cobranças e links, `refunds:write` para reembolsos, `customers:write` para cadastro de clientes, `billing:write` para planos, assinaturas e cupons ou `webhooks:read` para listar endpoints em `GET /api/v1/webhook-endpoints` sem expor segredos. Os escopos são independentes; operações de escrita não concedem leitura. Uma chave sem o escopo necessário recebe `403 insufficient_scope`; uma chave expirada não autentica. Configurar endpoints e reenviar entregas continua sendo exclusivo do painel.
 
 ### Cupons, retentativas e portal
