@@ -409,7 +409,7 @@ export const portuguese = {
   "Submitting…": "Enviando…",
   "Confirm refund": "Confirmar reembolso",
   "1. Create a Pix payment": "1. Crie uma cobrança Pix",
-  "Generate a test key under API keys. Use it only on your server; this example uses a placeholder.": "Gere uma chave de teste em Chaves de API. Use-a apenas no seu servidor; o exemplo mostra um valor fictício.",
+  "Under API keys, keep Read selected and select Payments and links to create a test key for this example. Use it only on your server; this example uses a placeholder.": "Em Chaves de API, mantenha Leitura marcada e marque Cobranças e links para criar uma chave de teste para este exemplo. Use-a apenas no seu servidor; o exemplo mostra um valor fictício.",
   "Sample language": "Linguagem do exemplo",
   "Copy example": "Copiar exemplo",
   "Open the returned checkout_url and simulate payment. Reuse the idempotency key only when retrying the same operation.": "Abra o checkout_url retornado e simule o pagamento. Reutilize a chave de idempotência somente ao repetir a mesma operação.",

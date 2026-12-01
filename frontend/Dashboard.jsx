@@ -508,7 +508,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
           <fieldset><legend>{message('Permissions')}</legend>{[['read', message('Read')], ['charges:write', message('Payments and links')], ['refunds:write', message('Refunds')],
             ['customers:write', message('Customers')], ['billing:write', message('Plans, subscriptions and coupons')], ['webhooks:read', message('View webhooks')],
             ['payouts:write', message('Sandbox payouts')], ['disputes:write', message('Sandbox disputes')], ['recipients:write', message('Sandbox recipients')]].map(([scope, label]) =>
-            <label key={scope}><input type="checkbox" name="scope" value={scope} defaultChecked={scope === 'read' || scope === 'charges:write'} /> {label}</label>)}</fieldset>
+            <label key={scope}><input type="checkbox" name="scope" value={scope} defaultChecked={scope === 'read'} /> {label}</label>)}</fieldset>
           <label>{message('Expiration (optional, local time)')}<input type="datetime-local" name="expires_at" /></label></>
           : <label>{message('HTTPS endpoint URL')}<input name="url" type="url" required maxLength={2048} /></label>}
         <button className="primary" disabled={busy}>{keys ? message('Create key') : message('Create endpoint')}</button></form>,

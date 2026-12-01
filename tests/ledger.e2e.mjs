@@ -13,16 +13,32 @@ test('lojista cria chave, aprova uma cobrança, reembolsa parte e simula contest
   await page.getByLabel('E-mail').fill(`e2e-${randomUUID()}@example.test`);
   await page.getByLabel('Senha').fill('sandbox-password-123');
   await page.getByRole('button', { name: 'Criar conta', exact: true }).click();
+  const createPix = async (key) => request.post('/api/v1/charges', {
+    headers: { Authorization: `Bearer ${key}`, 'Idempotency-Key': randomUUID() },
+    data: { amount_cents: 9900, method: 'PIX' },
+  });
   await page.getByRole('button', { name: 'Chaves de API' }).click();
   await page.getByRole('button', { name: 'Nova chave' }).click();
-  await page.getByLabel('Nome da chave').fill('Integração E2E');
+  await page.getByLabel('Nome da chave').fill('Leitura E2E');
+  await expect(page.getByRole('dialog').locator('input[name=scope]:checked')).toHaveCount(1);
+  await expect(page.getByLabel('Leitura', { exact: true })).toBeChecked();
   await page.getByRole('button', { name: 'Criar chave' }).click();
   const secret = page.getByRole('dialog').locator('code.secret');
   await expect(secret).toBeVisible();
-  const chargeResponse = await request.post('/api/v1/charges', {
-    headers: { Authorization: `Bearer ${await secret.textContent()}`, 'Idempotency-Key': randomUUID() },
-    data: { amount_cents: 9900, method: 'PIX' },
-  });
+  const denied = await createPix(await secret.textContent());
+  expect(denied.status()).toBe(403);
+  expect((await denied.json()).code).toBe('insufficient_scope');
+  await page.keyboard.press('Escape');
+
+  await page.getByRole('button', { name: 'Comece aqui' }).click();
+  await expect(page.getByText(/mantenha Leitura marcada e marque Cobranças e links/)).toBeVisible();
+  await page.getByRole('button', { name: 'Chaves de API' }).click();
+  await page.getByRole('button', { name: 'Nova chave' }).click();
+  await page.getByLabel('Nome da chave').fill('Integração E2E');
+  await page.getByLabel('Cobranças e links').check();
+  await page.getByRole('button', { name: 'Criar chave' }).click();
+  await expect(secret).toBeVisible();
+  const chargeResponse = await createPix(await secret.textContent());
   expect(chargeResponse.status(), chargeResponse.ok() ? undefined : (await chargeResponse.json()).code).toBe(201);
   const charge = await chargeResponse.json();
   const lookup = await request.get(`/api/v1/charges/${charge.id}`, {
