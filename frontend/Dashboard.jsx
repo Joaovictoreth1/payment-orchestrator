@@ -1,16 +1,18 @@
 import { createElement, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { api, loadScreen } from './dashboard-api.jsx';
+import { CustomerDetails, Customers } from './dashboard-customers.jsx';
 import { emptyFilters, readDashboardUrl, validateAccess, writeDashboardUrl } from './dashboard-data.ts';
 import { FieldError, fieldErrorProps, focusInvalid, Skeleton, ToastStack } from './dashboard-feedback.jsx';
 import { Deliveries, Integrations, Payload } from './dashboard-integrations.jsx';
 import { Overview } from './dashboard-overview.jsx';
-import { PaymentDetails, PaymentForm, Payments } from './dashboard-payments.jsx';
+import { PaymentDetails, PaymentForm, Payments, RefundForm } from './dashboard-payments.jsx';
+import { Quickstart } from './dashboard-quickstart.jsx';
 import './dashboard.css';
 
 const navigation = [
-  ['OPERAÇÃO', [['overview', 'Visão geral', 'grid'], ['charges', 'Cobranças', 'wallet'], ['payment-links', 'Links', 'link']]],
-  ['DESENVOLVEDOR', [['api-keys', 'Chaves de API', 'key'], ['webhook-endpoints', 'Webhooks', 'webhook'], ['webhook-deliveries', 'Entregas', 'list']]],
+  ['OPERAÇÃO', [['overview', 'Visão geral', 'grid'], ['charges', 'Cobranças', 'wallet'], ['payment-links', 'Links', 'link'], ['customers', 'Clientes', 'people']]],
+  ['DESENVOLVEDOR', [['quickstart', 'Comece aqui', 'start'], ['api-keys', 'Chaves de API', 'key'], ['webhook-endpoints', 'Webhooks', 'webhook'], ['webhook-deliveries', 'Entregas', 'list']]],
   ['PREFERÊNCIAS', [['settings', 'Configurações', 'settings']]],
 ];
 const labels = Object.fromEntries(navigation.flatMap(([, items]) => items.map(([key, label]) => [key, label])));
@@ -21,6 +23,8 @@ const paths = {
   key: 'M14 13a5 5 0 1 0-5-5v1L3 15v6h5v-3h3v-3l2-2zM15 7h1',
   webhook: 'M12 2v7m0 0-6 4m6-4 6 4M6 13v7m12-7v7M3 20h6m6 0h6',
   list: 'M8 5h13M8 12h13M8 19h13M3 5h1M3 12h1M3 19h1',
+  people: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m20 0v-2a4 4 0 0 0-3-4M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm8-8a4 4 0 0 1 0 8',
+  start: 'M4 4h16v16H4zM7 8l4 4-4 4m6 0h4',
   settings: 'M12 2v4m0 12v4M2 12h4m12 0h4M5 5l3 3m8 8 3 3M19 5l-3 3m-8 8-3 3m7-9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z',
 };
 function icon(name) {
@@ -185,7 +189,7 @@ function Workspace({ merchant, onLogout, theme, setTheme }) {
     try { await navigator.clipboard.writeText(text); notify('Copiado para a área de transferência.'); }
     catch { notify('Não foi possível copiar automaticamente. Selecione e copie o texto.'); }
   }
-  function openPayment(row) {
+  function openRecord(row) {
     setError(''); setDetail(null);
     navigate((current) => ({ ...current, selected: row.id }), true);
   }
@@ -216,11 +220,33 @@ function Workspace({ merchant, onLogout, theme, setTheme }) {
       reload();
     });
   }
+  function submitCustomer(event) {
+    event.preventDefault();
+    const form = Object.fromEntries(new FormData(event.currentTarget));
+    if (!form.document.trim()) delete form.document;
+    void run(async () => {
+      const customer = await api('customers', { method: 'POST', data: form });
+      show(null); openRecord(customer); reload(); notify('Cliente cadastrado.');
+    });
+  }
+  function submitRefund(row, amount) {
+    const path = `charges/${row.id}/refunds`;
+    const fingerprint = JSON.stringify([path, amount]);
+    const key = retry.current.get(fingerprint) ?? crypto.randomUUID();
+    retry.current.set(fingerprint, key);
+    void run(async () => {
+      const refund = await api(path, { method: 'POST', key, data: amount === undefined ? {} : { amount_cents: amount } });
+      if (refund.status !== 'pending') retry.current.delete(fingerprint);
+      show(null); reload();
+      notify(({ approved: 'Reembolso aprovado.', pending: 'Reembolso pendente no provedor. Não envie outra solicitação para a mesma operação.',
+        failed: 'O provedor recusou o reembolso.' })[refund.status]);
+    });
+  }
   const keys = screen === 'api-keys';
   const current = result?.screen === screen ? result : null;
   const data = current?.data;
   const selectedDetail = detail?.screen === screen && detail.selected === selected ? detail : null;
-  const activeModal = modal ?? (selected ? { kind: 'detail', title: 'Detalhes da operação' } : null);
+  const activeModal = modal ?? (selected ? { kind: 'detail', title: screen === 'customers' ? 'Detalhes do cliente' : 'Detalhes da operação' } : null);
   function closeModal() {
     if (selected && !modal) navigate((current) => ({ ...current, selected: '' }));
     show(null);
@@ -252,12 +278,12 @@ function Workspace({ merchant, onLogout, theme, setTheme }) {
       </header>
       <main id="painel" className="content" tabIndex="-1">
         <div className="page-title"><div><p className="eyebrow">PAINEL DO LOJISTA</p><h1 ref={heading} tabIndex="-1">{labels[screen]}</h1></div>
-          {screen !== 'settings' && <button className="secondary" onClick={reload}>↻ Atualizar</button>}</div>
+          {!['settings', 'quickstart'].includes(screen) && <button className="secondary" onClick={reload}>↻ Atualizar</button>}</div>
         {!activeModal && error && <p role="alert" className="notice error">{error}</p>}
         {!current && createElement(Skeleton, { overview: screen === 'overview' })}
         {current?.error && <p className="notice error" role="alert">Não foi possível carregar. {current.error} Tente atualizar.</p>}
         {data && screen === 'overview' && createElement(Overview, { data, onCharges: () => go('charges'), onCreate: () => createPayment('charges') })}
-        {data && ['charges', 'payment-links'].includes(screen) && createElement(Payments, { key: screen, data, screen, copy, open: openPayment, onCreate: () => createPayment(screen),
+        {data && ['charges', 'payment-links'].includes(screen) && createElement(Payments, { key: screen, data, screen, copy, open: openRecord, onCreate: () => createPayment(screen),
           filters: view.filters, index: view.page,
           onFilter: (key, value) => navigate((current) => current.screen === screen
             ? { ...current, filters: { ...current.filters, [key]: value }, page: 0 } : current),
@@ -266,16 +292,30 @@ function Workspace({ merchant, onLogout, theme, setTheme }) {
         })}
         {data && ['api-keys', 'webhook-endpoints'].includes(screen) && createElement(Integrations, { data, screen, onCreate: () => show({ kind: 'integration', title: keys ? 'Nova chave de API' : 'Novo endpoint' }),
           onRemove: (row) => show({ kind: 'confirm', title: keys ? 'Revogar chave?' : 'Desativar endpoint?', row }), onDeliveries: () => go('webhook-deliveries') })}
-        {data && screen === 'webhook-deliveries' && createElement(Deliveries, { data, open: (row) => show({ kind: 'payload', title: 'Payload da entrega', row }) })}
+        {data && screen === 'webhook-deliveries' && createElement(Deliveries, { data, busy, open: (row) => show({ kind: 'payload', title: 'Payload da entrega', row }),
+          resend: (row) => run(async () => {
+            await api(`webhook-deliveries/${row.id}/resend`, { method: 'POST' });
+            reload(); notify('Reenvio agendado. O registro original foi mantido.');
+          }) })}
+        {data && screen === 'customers' && createElement(Customers, { data, open: openRecord, onCreate: () => show({ kind: 'customer', title: 'Novo cliente' }) })}
+        {data && screen === 'quickstart' && createElement(Quickstart, { copy })}
         {data && screen === 'settings' && createElement(Settings, { merchant, theme, setTheme })}
         <footer>ORQUESTRADOR <span>·</span> Ambiente de testes</footer>
       </main>
     </div>
     {activeModal && createElement(Dialog, { title: activeModal.title, drawer: ['detail', 'payment', 'payload'].includes(activeModal.kind), onClose: closeModal, busy },
       error && <p role="alert" className="notice error">{error}</p>,
-      activeModal.kind === 'payment' && createElement(PaymentForm, { disabled: busy, onSubmit: submitPayment }),
-      activeModal.kind === 'detail' && (selectedDetail?.row ? createElement(PaymentDetails, { row: selectedDetail.row, copy })
+      activeModal.kind === 'payment' && createElement(PaymentForm, { disabled: busy, onSubmit: submitPayment, customers: data?.customers }),
+      activeModal.kind === 'detail' && (selectedDetail?.row ? (screen === 'customers'
+        ? createElement(CustomerDetails, { key: selected, row: selectedDetail.row })
+        : createElement(PaymentDetails, { row: selectedDetail.row, copy, onRefund: (row) => show({ kind: 'refund', row, title: 'Reembolsar cobrança' }) }))
         : selectedDetail?.error ? <p role="alert" className="notice error">{selectedDetail.error}</p> : createElement(Skeleton, { compact: true })),
+      activeModal.kind === 'refund' && createElement(RefundForm, { row: modal.row, disabled: busy, onSubmit: submitRefund }),
+      activeModal.kind === 'customer' && <form className="stack" onSubmit={submitCustomer}>
+        <label>Nome<input name="name" required maxLength={120} /></label>
+        <label>E-mail<input name="email" type="email" required maxLength={254} /></label>
+        <label>Documento (opcional)<input name="document" maxLength={40} /></label>
+        <button className="primary" disabled={busy}>Cadastrar cliente</button></form>,
       activeModal.kind === 'payload' && createElement(Payload, { row: modal.row, copy }),
       activeModal.kind === 'integration' && <form className="stack" onSubmit={submitIntegration}>
         {keys ? <label>Nome da chave<input name="name" required maxLength={80} /></label> : <label>URL HTTPS do endpoint<input name="url" type="url" required maxLength={2048} /></label>}

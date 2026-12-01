@@ -7,11 +7,13 @@ export const money = new Intl.NumberFormat('pt-BR', { style: 'currency', currenc
 export const currency = (cents: number) => money.format(cents / 100);
 export const statuses: Record<string, string> = {
   processing: 'Processando', pending: 'Pendente', approved: 'Aprovada', declined: 'Recusada', unknown: 'Em reconciliação',
+  partially_refunded: 'Parcialmente reembolsada', refunded: 'Reembolsada',
 };
+export const paidStatuses = ['approved', 'partially_refunded', 'refunded'];
 export const methods: Record<string, string> = { PIX: 'Pix', CARD: 'Cartão' };
 export const emptyFilters = { query: '', status: '', method: '', from: '', to: '', sort: 'newest' };
 
-const screens = ['overview', 'charges', 'payment-links', 'api-keys', 'webhook-endpoints', 'webhook-deliveries', 'settings'];
+const screens = ['overview', 'charges', 'payment-links', 'customers', 'quickstart', 'api-keys', 'webhook-endpoints', 'webhook-deliveries', 'settings'];
 const paymentScreen = (screen: string) => screen === 'charges' || screen === 'payment-links';
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const filterKeys = Object.keys(emptyFilters) as (keyof typeof emptyFilters)[];
@@ -38,6 +40,9 @@ export function readDashboardUrl(params: URLSearchParams) {
     if (rawPage && /^[1-9]\d{0,2}$/.test(rawPage)) page = Math.min(99, Number(rawPage) - 1);
     const id = params.get('selected');
     if (id && uuid.test(id)) selected = id;
+  } else if (screen === 'customers') {
+    const id = params.get('selected');
+    if (id && uuid.test(id)) selected = id;
   }
   return { screen, filters, page, selected };
 }
@@ -49,8 +54,8 @@ export function writeDashboardUrl(current: URLSearchParams, state: ReturnType<ty
   if (paymentScreen(state.screen)) {
     for (const key of filterKeys) if (state.filters[key] !== emptyFilters[key]) params.set(key, state.filters[key]);
     if (state.page > 0) params.set('page', String(state.page + 1));
-    if (state.selected) params.set('selected', state.selected);
   }
+  if ((paymentScreen(state.screen) || state.screen === 'customers') && state.selected) params.set('selected', state.selected);
   return params;
 }
 
@@ -140,7 +145,7 @@ export function approvedTrend(rows: PaymentRow[], now = new Date()) {
   const split = { PIX: 0, CARD: 0 };
   for (const row of rows) {
     const day = byDay.get(localDay(new Date(row.created_at)));
-    if (row.status !== 'approved' || !day) continue;
+    if (!paidStatuses.includes(row.status) || !day) continue;
     day.cents += row.amount_cents;
     if (row.method === 'PIX' || row.method === 'CARD') split[row.method] += row.amount_cents;
   }

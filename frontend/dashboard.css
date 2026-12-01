@@ -88,7 +88,7 @@ small { font-size: .77rem; }
 .eyebrow { font-size: .7rem; font-weight: 800; letter-spacing: .12em; color: var(--accent); }
 .badge, .pill, .status { display: inline-block; border-radius: 2rem; padding: .24rem .58rem; font-size: .75rem; font-weight: 730; background: var(--soft); color: var(--ink); white-space: nowrap; }
 .badge, .status-approved { background: var(--positive-bg); color: var(--positive); }
-.status-pending, .status-unknown { background: var(--warn-bg); color: var(--warn); }
+.status-pending, .status-unknown, .status-partially_refunded { background: var(--warn-bg); color: var(--warn); }
 .status-declined { background: var(--danger-bg); color: var(--danger); }
 .card-pill { color: var(--positive); background: var(--positive-bg); }
 .panel { border: 1px solid var(--line); background: var(--surface); border-radius: 1rem; box-shadow: var(--shadow); padding: 1.15rem; min-width: 0; }

@@ -6,7 +6,8 @@ import pg from 'pg';
 import { digest } from '../backend/auth.ts';
 import { reconcileOne } from '../backend/charges.ts';
 import { migrate, openDatabase } from '../backend/db.ts';
-import { sandbox } from '../backend/providers.ts';
+import { MercadoPago, sandbox } from '../backend/providers.ts';
+import { reconcileRefundOne } from '../backend/refunds.ts';
 import { createSaasServer } from '../backend/saas.ts';
 import { deliverOne, signDelivery } from '../backend/webhooks.ts';
 
@@ -66,9 +67,22 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
   await migrate(db);
   const encryptionKey = randomBytes(32);
   let providerAttempts = 0;
+  const refundRequests: { method: string | undefined; path: string; key: string | null; amount?: number }[] = [];
+  const adapter = new MercadoPago('TEST-example', 'https://example.com', async (input, options) => {
+    const path = new URL(String(input)).pathname;
+    const key = new Headers(options?.headers).get('x-idempotency-key');
+    refundRequests.push({ method: options?.method, path, key,
+      ...(options?.body ? JSON.parse(String(options.body)) : {}) });
+    if (refundRequests.length === 1) throw new Error('timed out after submit');
+    if (refundRequests.length === 2) return Response.json({ id: 101, payment_id: 42, amount: 10, status: 'rejected' });
+    if (refundRequests.length === 3) return Response.json({ id: 102, payment_id: 42, amount: 12.5, status: 'pending' });
+    return Response.json({ id: 102, payment_id: 42, amount: 12.5, status: 'approved' });
+  });
   const remote = {
     async create() { providerAttempts++; throw new Error('timeout'); },
-    async reconcile() { return { status: 'approved' as const }; },
+    async reconcile() { return { status: 'approved' as const, provider_id: '42' }; },
+    refund: adapter.refund.bind(adapter),
+    reconcileRefund: adapter.reconcileRefund.bind(adapter),
   };
   const origin = 'http://127.0.0.1';
   const launch = async (pool = db) => {
@@ -224,6 +238,115 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
     const aLog = await (await request('/dashboard/v1/webhook-deliveries', { cookie: a.cookie })).json();
     assert.ok(aLog.items.some((item: { id: string }) => item.id === job.id));
     assert.deepEqual((await (await request('/dashboard/v1/webhook-deliveries', { cookie: b.cookie })).json()).items, []);
+    const resendPath = `/dashboard/v1/webhook-deliveries/${job.id}/resend`;
+    assert.equal((await request(resendPath, { key: aKey.key, method: 'POST' })).status, 401);
+    assert.equal((await request(resendPath, { cookie: b.cookie, method: 'POST' })).status, 404);
+    const [resent, duplicate] = await Promise.all([
+      request(resendPath, { cookie: a.cookie, method: 'POST' }), request(resendPath, { cookie: a.cookie, method: 'POST' }),
+    ]).then((responses) => responses.sort((a, b) => b.status - a.status));
+    assert.equal(resent.status, 201);
+    const jobCopy = (await resent.json()).id;
+    assert.equal(duplicate.status, 200);
+    assert.equal((await duplicate.json()).id, jobCopy);
+    const fromCopy = await request(`/dashboard/v1/webhook-deliveries/${jobCopy}/resend`, { cookie: a.cookie, method: 'POST' });
+    assert.equal(fromCopy.status, 200);
+    assert.equal((await fromCopy.json()).id, jobCopy);
+    const { rows: [copy] } = await db.query('SELECT payload, attempts, replay_of FROM webhook_deliveries WHERE id = $1', [jobCopy]);
+    assert.deepEqual(copy, { payload: delivered.payload, attempts: 0, replay_of: job.id });
+    await db.query('UPDATE webhook_deliveries SET next_attempt_at = now() WHERE id = $1', [jobCopy]);
+    assert.equal(await deliverOne(db, encryptionKey, async () => 204), true);
+    assert.equal((await request(resendPath, { cookie: a.cookie, method: 'POST' })).status, 201);
+    const distinct = await Promise.all(Array.from({ length: 9 }, (_, index) => create(aKey.key, `replay-test-${index}`)));
+    assert.ok(distinct.every(({ status }) => status === 201));
+    const { rows: replaySources } = await db.query<{ id: string }>(`
+      SELECT d.id FROM webhook_deliveries d JOIN charges c ON c.id = d.charge_id
+      JOIN idempotency_keys i ON i.merchant_id = c.merchant_id AND i.charge_id = c.id
+      WHERE d.endpoint_id = $1 AND i.key LIKE 'replay-test-%' AND d.payload::jsonb ->> 'type' = 'charge.created'`, [endpoint.id]);
+    const sends = await Promise.all(replaySources.map(({ id }) =>
+      request(`/dashboard/v1/webhook-deliveries/${id}/resend`, { cookie: a.cookie, method: 'POST' })));
+    assert.equal(sends.filter(({ status }) => status === 201).length, 8);
+    assert.equal(sends.find(({ status }) => status === 429)?.headers.get('retry-after'), '60');
+
+    const refund = (id: string, idempotency: string, amount?: number, key = aKey.key) =>
+      request(`/api/v1/charges/${id}/refunds`, { key, idempotency, body: amount === undefined ? {} : { amount_cents: amount } });
+    assert.equal((await refund(first.id, 'refund-a', 800, bKey.key)).status, 404);
+    assert.equal((await refund(link.id, 'refund-a', 800)).status, 404);
+    const partials = await Promise.all([refund(first.id, 'refund-a', 800), refund(first.id, 'refund-b', 800)]);
+    assert.deepEqual(partials.map(({ status }) => status).sort(), [201, 409]);
+    const successfulKey = partials[0].status === 201 ? 'refund-a' : 'refund-b';
+    const partial = await partials.find(({ status }) => status === 201)!.json();
+    assert.deepEqual(await (await refund(first.id, successfulKey, 800)).json(), partial);
+    assert.equal((await refund(first.id, successfulKey, 801)).status, 409);
+    assert.equal((await (await request(`/api/v1/charges/${first.id}`, { key: aKey.key })).json()).status, 'partially_refunded');
+    assert.equal((await (await refund(first.id, 'remainder')).json()).amount_cents, 450);
+    assert.equal((await refund(first.id, 'nothing-left')).status, 409);
+    const final = await (await request(`/dashboard/v1/charges/${first.id}`, { cookie: a.cookie })).json();
+    assert.equal(final.status, 'refunded');
+    assert.equal(final.refunded_cents, 1250);
+    const types = final.events.map((event: { type: string }) => event.type);
+    assert.deepEqual(types.filter((type: string) => !type.startsWith('webhook_')),
+      ['created', 'provider_submitted', 'pending', 'paid', 'refunded', 'refunded']);
+    assert.ok(types.includes('webhook_delivered') && types.includes('webhook_failed'));
+    const { rows: [refundEvents] } = await db.query(`
+      SELECT count(*)::int AS count FROM webhook_deliveries
+      WHERE endpoint_id = $1 AND payload::jsonb ->> 'type' = 'charge.refunded'`, [endpoint.id]);
+    assert.equal(refundEvents.count, 2);
+
+    const pendingResponse = await refund(unknown.id, 'timeout-refund', 1000);
+    assert.equal(pendingResponse.status, 202);
+    const pendingRefund = await pendingResponse.json();
+    assert.equal((await refund(unknown.id, 'exceeds-after-timeout', 251)).status, 409);
+    const workerProviders = { sandbox: sandbox(origin), mercado_pago: remote };
+    const markDue = (id: string) => db.query('UPDATE refunds SET next_reconcile_at = now() WHERE id = $1', [id]);
+    await markDue(pendingRefund.id);
+    const claims = await Promise.all([reconcileRefundOne(db, workerProviders), reconcileRefundOne(db, workerProviders)]);
+    assert.deepEqual(claims.sort(), [false, true]);
+    assert.deepEqual(refundRequests.slice(0, 2), Array.from({ length: 2 }, () => ({
+      method: 'POST', path: '/v1/payments/42/refunds', key: pendingRefund.id, amount: 10,
+    })));
+    const rejectedResponse = await refund(unknown.id, 'timeout-refund', 1000);
+    assert.equal(rejectedResponse.status, 200);
+    assert.equal((await rejectedResponse.json()).status, 'failed');
+    const knownResponse = await refund(unknown.id, 'refund-after-rejection');
+    assert.equal(knownResponse.status, 202);
+    const knownRefund = await knownResponse.json();
+    assert.equal(knownRefund.amount_cents, 1250);
+    await markDue(knownRefund.id);
+    assert.equal(await reconcileRefundOne(db, workerProviders), true);
+    assert.deepEqual(refundRequests[3], { method: 'GET', path: '/v1/payments/42/refunds/102', key: null });
+    assert.equal(await reconcileRefundOne(db, workerProviders), false);
+    const reconciled = await (await request(`/dashboard/v1/charges/${unknown.id}`, { cookie: a.cookie })).json();
+    assert.equal(reconciled.status, 'refunded');
+    assert.equal(reconciled.refunded_cents, 1250);
+    assert.equal(reconciled.events.filter((event: { type: string }) => event.type === 'refunded').length, 1);
+    const { rows: [emissions] } = await db.query(`
+      SELECT count(*)::int AS count FROM webhook_deliveries
+      WHERE endpoint_id = $1 AND charge_id = $2 AND payload::jsonb ->> 'type' = 'charge.refunded'`, [endpoint.id, unknown.id]);
+    assert.equal(emissions.count, 1);
+
+    const customerResponse = await request('/api/v1/customers', {
+      key: aKey.key, body: { name: 'Ada', email: 'ADA@example.com', document: '1234' },
+    });
+    assert.equal(customerResponse.status, 201);
+    const customer = await customerResponse.json();
+    assert.equal(customer.email, 'ada@example.com');
+    assert.deepEqual((await (await request('/api/v1/customers', { key: aKey.key })).json()).items, [customer]);
+    assert.deepEqual((await (await request('/api/v1/customers', { key: bKey.key })).json()).items, []);
+    assert.equal((await request(`/api/v1/customers/${customer.id}`, { key: bKey.key })).status, 404);
+    const connected = { ...body, customer_id: customer.id };
+    assert.equal((await create(bKey.key, 'cust', connected)).status, 404);
+    assert.equal((await create(bKey.key, 'cust-link', connected, 'payment-links')).status, 404);
+    const forCustomer = await (await create(aKey.key, 'cust', connected)).json();
+    assert.equal(forCustomer.customer_id, customer.id);
+    assert.equal((await refund(forCustomer.id, 'not-paid', 1)).status, 409);
+    await getCheckout(forCustomer.id, 'approved');
+    assert.equal((await create(aKey.key, 'cust-link', connected, 'payment-links')).status, 201);
+    const customerDetail = await (await request(`/api/v1/customers/${customer.id}?limit=1`, { key: aKey.key })).json();
+    assert.deepEqual(customerDetail.totals, { count: 2, paid_cents: '1250', refunded_cents: '0' });
+    assert.equal(customerDetail.charges.items[0].kind, 'payment_link');
+    assert.equal(customerDetail.charges.next_offset, 1);
+    assert.equal((await request(`/dashboard/v1/webhook-endpoints/${endpoint.id}`, { cookie: a.cookie, method: 'DELETE' })).status, 204);
+    assert.equal((await request(resendPath, { cookie: a.cookie, method: 'POST' })).status, 409);
     assert.equal((await request(`/dashboard/v1/api-keys/${aKey.id}`, { cookie: a.cookie, method: 'DELETE' })).status, 204);
     assert.equal((await request('/api/v1/charges', { key: aKey.key })).status, 401);
     assert.equal((await request('/dashboard/v1/logout', { cookie: a.cookie, method: 'POST' })).status, 204);
