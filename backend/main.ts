@@ -2,7 +2,7 @@ import { isIP } from 'node:net';
 import { join } from 'node:path';
 
 import { migrate, openDatabase } from './db.ts';
-import { reconcileOne } from './charges.ts';
+import { expireBoletoOne, reconcileOne } from './charges.ts';
 import { sendMailOne, smtp } from './email.ts';
 import { configureSandboxLedger, runScheduledPayout, scheduledPayoutMerchants } from './ledger.ts';
 import { createMetrics } from './metrics.ts';
@@ -73,7 +73,7 @@ const worker = setInterval(() => {
   if (working) return;
   working = Promise.allSettled([deliverOne(db, encryptionKey), reconcileOne(db, providers, encryptionKey, baseUrl), reconcileRefundOne(db, providers),
     billSubscriptionOne(db, baseUrl, encryptionKey), sendMailOne(db, encryptionKey, mail), retrySubscriptionOne(db, baseUrl, encryptionKey),
-    sweepPayouts()])
+    sweepPayouts(), expireBoletoOne(db, encryptionKey, baseUrl)])
     .then((results) => {
       if (results.some(({ status }) => status === 'rejected')) log({ event: 'worker_error' });
       else metrics.tick();

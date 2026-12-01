@@ -23,7 +23,7 @@ export async function loadScreen(screen, signal) {
     const [entries, balance] = await Promise.all([collect('balance-entries', signal), api('balance', { signal })]);
     return { ...entries, balance };
   }
-  if (screen === 'branding') return api('branding', { signal });
+  if (['branding', 'risk-rules', 'revenue'].includes(screen)) return api(screen, { signal });
   if (screen === 'overview') {
     const [metrics, charges, links, customers] = await Promise.all([api('metrics', { signal }), collect('charges', signal), collect('payment-links', signal), collect('customers', signal)]);
     return { metrics, items: [...charges.items, ...links.items], truncated: charges.truncated || links.truncated, customers: customers.items };
@@ -39,8 +39,9 @@ export async function loadScreen(screen, signal) {
     return response.json();
   }
   if (screen === 'charges' || screen === 'payment-links') {
-    const [rows, customers] = await Promise.all([collect(screen, signal), collect('customers', signal)]);
-    return { ...rows, customers: customers.items };
+    const [rows, customers, recipients] = await Promise.all([collect(screen, signal), collect('customers', signal),
+      screen === 'charges' ? collect('recipients', signal) : null]);
+    return { ...rows, customers: customers.items, recipients: recipients?.items };
   }
   if (['settings', 'quickstart', 'audit-log'].includes(screen)) return {};
   return collect(screen, signal);

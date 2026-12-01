@@ -63,6 +63,31 @@ O [SDK TypeScript](sdk/README.md) cobre as operações centrais da API. Com a ap
 - Cada pagamento aprovado, inclusive de assinatura, gera uma fatura de teste numerada por lojista. Baixe-a nos detalhes da cobrança ou por `GET /api/v1/invoices/{id}` usando o ID da cobrança. Quando há endereço para comprovante, o e-mail inclui um link assinado válido por 30 dias. A fatura não tem valor fiscal.
 - Em **Marca do checkout**, o proprietário configura nome, cor e logotipo HTTPS do checkout e do portal. O texto usa a cor preta ou branca que oferece maior contraste. O navegador busca o logotipo sem enviar o endereço da página como referência; o servidor não baixa imagens externas.
 
+### Regras de risco no sandbox
+
+Em **Risco**, administradores e proprietários podem bloquear ou enviar para análise por valor mínimo, domínio exato do e-mail ou frequência por e-mail, IP ou cliente. Nas cobranças e links criados pelo painel ou API, um bloqueio tem prioridade sobre a análise. A frequência conta tentativas anteriores de novas operações, inclusive recusadas; reenvios idempotentes não contam. Para o e-mail, usa-se o pagador quando disponível ou o e-mail do cliente associado. Tentativas sem o dado da regra não correspondem à condição. Se sua integração aceita cobranças sem pagador ou cliente identificado, use também uma regra por IP para contar essas tentativas por endereço.
+
+As operações em `requires_review` não são enviadas ao provedor até um administrador ou proprietário aprovar a análise nos detalhes da operação. Bloqueios, análise e decisões emitem eventos `charge.risk_blocked`, `charge.requires_review`, `charge.review_approved` ou `charge.review_declined` nos webhooks e aparecem na auditoria. Chaves de API não podem editar regras nem decidir análises.
+
+As cobranças automáticas de assinatura, tanto as cobranças de período quanto as retentativas por inadimplência, não são avaliadas nem contam para a frequência. São geradas sem um IP de pagador. A revisão manual dessas cobranças também exigiria mudar o agendamento de retentativas e o cancelamento, para não substituir uma cobrança em análise nem permitir sua aprovação após o fim da assinatura.
+
+### Repasses sandbox
+
+Cadastre subcontas em **Recebedores** ou em `POST /api/v1/recipients` (escopo `recipients:write`). `GET /api/v1/recipients` mostra os saldos com o escopo `read`. Em uma cobrança sandbox, envie até 20 entradas em `splits`, cada uma com `recipient_id`, `kind` e `value`: `fixed` em centavos e `percent` em pontos-base do líquido após a tarifa. A soma não pode exceder o líquido e as subcontas devem pertencer ao mesmo lojista. A tarifa de cobranças com repasse é fixada na criação da cobrança.
+
+Os valores são creditados na mesma data de liquidação da captura. Reembolsos estornam a fração acumulada de cada repasse (arredondada para baixo); uma contestação retira o restante e uma vitória o devolve. A diferença de arredondamento fica com o lojista e cada repasse tem uma contrapartida no extrato. Subcontas não recebem saques nem transferências reais.
+
+### Métodos de pagamento sandbox
+
+- **Boleto:** use `method: "BOLETO"` com `provider: "sandbox"`. Envie `boleto_due_days` entre 1 e 30 (padrão 3) para definir a data em UTC. A linha digitável e o código de barras seguem o formato e dígitos verificadores FEBRABAN, mas usam um banco fictício (`000`). O checkout permite simular pagamento até o fim da data de vencimento UTC; o worker emite `charge.expired` para boletos não pagos após esse prazo, e um POST tardio não pode aprová-los.
+- **Pix:** uma cobrança sandbox pendente devolve `pix_code` e exibe o BR Code copia e cola e QR no checkout. O código segue a estrutura EMV e usa CRC-16/CCITT-FALSE, com chave fictícia em `example.test`. Não escaneie os códigos sandbox em aplicativos bancários.
+
+### Receita e idioma
+
+A tela **Receita** e `GET /api/v1/revenue` (escopo `read`) mostram assinaturas ativas, receita recorrente mensal projetada e cancelamentos dos últimos 30 dias. A projeção inclui assinaturas ativas e em atraso, mas não canceladas; não representa dinheiro recebido. Ela considera o próximo desconto vigente e divide planos anuais por 12. A taxa de cancelamento usa a quantidade de assinaturas ainda não canceladas no início da janela; cancelamentos anteriores à migração, sem data conhecida, não entram no histórico. O gráfico usa lançamentos sandbox: capturas menos reembolsos pela data UTC do lançamento, sem descontar tarifas, repasses ou contestações.
+
+O seletor Português/English guarda a escolha para o painel, checkout e portal. Sem escolha salva, o servidor usa `Accept-Language` e volta ao português quando não há idioma compatível. O painel traduz navegação, acesso, visão geral e relatórios de receita; telas operacionais e mensagens de validação existentes ainda podem aparecer em português.
+
 Chaves existentes mantêm acesso completo. No painel, selecione `read` para consultas gerais, `charges:write` para cobranças e links, `refunds:write` para reembolsos, `customers:write` para cadastro de clientes, `billing:write` para planos, assinaturas e cupons ou `webhooks:read` para listar endpoints em `GET /api/v1/webhook-endpoints` sem expor segredos. Os escopos são independentes; operações de escrita não concedem leitura. Uma chave sem o escopo necessário recebe `403 insufficient_scope`; uma chave expirada não autentica. Configurar endpoints e reenviar entregas continua sendo exclusivo do painel.
 
 ### Cupons, retentativas e portal

@@ -83,21 +83,33 @@ export function Payments({ data, screen, open, copy, onCreate, filters, index, o
   </section>;
 }
 
-export function PaymentForm({ onSubmit, disabled, customers = [] }) {
+export function PaymentForm({ onSubmit, disabled, customers = [], recipients = [] }) {
   const [method, setMethod] = useState('PIX');
   const [provider, setProvider] = useState('sandbox');
   const [amount, setAmount] = useState('');
   const [payerEmail, setPayerEmail] = useState('');
   const [customer, setCustomer] = useState('');
   const [attempted, setAttempted] = useState(false);
+  const [splitRecipients, setSplitRecipients] = useState([]);
+  const [splitError, setSplitError] = useState(false);
+  const [dueDays, setDueDays] = useState('3');
   const { cents, errors } = validatePayment(amount, method, provider, payerEmail);
   const shown = attempted ? errors : {};
   function submit(event) {
     event.preventDefault();
     setAttempted(true);
     if (Object.values(errors).some(Boolean)) { focusInvalid(event.currentTarget, errors); return; }
+    const form = new FormData(event.currentTarget);
+    const splits = provider === 'sandbox' ? splitRecipients.map((recipient_id) => ({
+      recipient_id, kind: form.get(`kind-${recipient_id}`), value: Number(form.get(`value-${recipient_id}`)),
+    })) : [];
+    const invalid = splits.some(({ value, kind }) => !Number.isInteger(value) || value < 1 || value > (kind === 'percent' ? 10000 : 100000000));
+    setSplitError(invalid);
+    if (invalid) return;
     onSubmit({ amount_cents: cents, method, provider,
       ...(customer ? { customer_id: customer } : {}),
+      ...(method === 'BOLETO' ? { boleto_due_days: Number(dueDays) } : {}),
+      ...(splits.length ? { splits } : {}),
       ...(method === 'PIX' && provider === 'mercado_pago' ? { payer_email: payerEmail.trim() } : {}) });
   }
   return <form className="stack" onSubmit={submit} noValidate>
@@ -106,14 +118,32 @@ export function PaymentForm({ onSubmit, disabled, customers = [] }) {
       placeholder="R$ 25,90" maxLength={24} required {...fieldErrorProps('amount', shown, 'amount-hint')} />
       {createElement(FieldError, { name: 'amount', message: shown.amount })}</label>
     <p id="amount-hint" className="muted">Digite o valor em reais, por exemplo 25,90.</p>
-    <label>Método<select value={method} onChange={(event) => setMethod(event.target.value)}><option value="PIX">Pix</option><option value="CARD">Cartão</option></select></label>
-    <label>Provedor<select value={provider} onChange={(event) => setProvider(event.target.value)}><option value="sandbox">Sandbox local</option><option value="mercado_pago">Mercado Pago (teste)</option></select></label>
+    <label>Método<select value={method} onChange={(event) => setMethod(event.target.value)}><option value="PIX">Pix</option><option value="CARD">Cartão</option>
+      {provider === 'sandbox' && <option value="BOLETO">Boleto</option>}</select></label>
+    <label>Provedor<select value={provider} onChange={(event) => setProvider(event.target.value)}><option value="sandbox">Sandbox local</option>
+      {method !== 'BOLETO' && <option value="mercado_pago">Mercado Pago (teste)</option>}</select></label>
+    {method === 'BOLETO' && <label>Vencimento (dias UTC)<input type="number" min="1" max="30" value={dueDays}
+      onChange={(event) => setDueDays(event.target.value)} required /></label>}
     {customers.length > 0 && <label>Cliente (opcional)<select value={customer} onChange={(event) => setCustomer(event.target.value)}>
       <option value="">Sem cliente</option>{customers.map((row) => <option key={row.id} value={row.id}>{row.name} · {row.email}</option>)}
     </select></label>}
     {method === 'PIX' && provider === 'mercado_pago' && <label>E-mail de teste do pagador<input name="payer_email" type="email" maxLength={254}
       value={payerEmail} onChange={(event) => setPayerEmail(event.target.value)} required {...fieldErrorProps('payer_email', shown)} />
       {createElement(FieldError, { name: 'payer_email', message: shown.payer_email })}</label>}
+    {provider === 'sandbox' && recipients.length > 0 && <fieldset className="stack"><legend>Repasses (opcional)</legend>
+      <label>Adicionar recebedor<select value="" disabled={splitRecipients.length >= 20} onChange={(event) => {
+        if (event.target.value) setSplitRecipients([...splitRecipients, event.target.value]);
+      }}><option value="">Selecione um recebedor</option>
+        {recipients.filter((row) => !splitRecipients.includes(row.id)).map((row) => <option key={row.id} value={row.id}>{row.name}</option>)}
+      </select></label>
+      {splitRecipients.map((id) => <div className="stack" key={id}>
+        <strong>{recipients.find((row) => row.id === id)?.name}</strong>
+        <label>Tipo<select name={`kind-${id}`}><option value="fixed">Fixo em centavos</option><option value="percent">Percentual (100 = 1%)</option></select></label>
+        <label>Valor do repasse<input name={`value-${id}`} type="number" min="1" /></label>
+        <button className="secondary" type="button" onClick={() => setSplitRecipients(splitRecipients.filter((recipient) => recipient !== id))}>Remover repasse</button>
+      </div>)}
+      {splitError && <p className="notice error" role="alert">Informe repasses inteiros e positivos dentro do limite.</p>}
+    </fieldset>}
     <p className="info">Sem dinheiro real. Dados de cartão nunca são solicitados no painel.</p>
     <button className="primary" disabled={disabled}>{disabled ? 'Salvando…' : 'Criar no sandbox'}</button>
   </form>;
@@ -125,14 +155,20 @@ const eventLabels = {
   webhook_delivered: 'Webhook entregue', webhook_failed: 'Falha na entrega do webhook',
   'dispute.opened': 'Contestação aberta', 'dispute.evidence_submitted': 'Evidência enviada',
   'dispute.won': 'Contestação ganha', 'dispute.lost': 'Contestação perdida',
+  'charge.expired': 'Boleto vencido',
+  risk_blocked: 'Bloqueada por regra de risco', review_approved: 'Análise aprovada', review_declined: 'Análise recusada',
 };
 
-export function PaymentDetails({ row, copy, onRefund, onDispute }) {
+export function PaymentDetails({ row, copy, onRefund, onDispute, onReview, busy }) {
   const paid = ['approved', 'partially_refunded', 'refunded'].includes(row.status);
   const contestable = !row.dispute_status && row.provider === 'sandbox' && paid && row.amount_cents > row.refunded_cents && !row.pending_refund_cents;
   const refundBlocked = row.dispute_status === 'open' || row.dispute_status === 'lost';
   return <>
     <div className="detail-total"><strong>{currency(row.amount_cents)}</strong>{createElement(Badge, { status: row.status })}</div>
+    {onReview && row.status === 'requires_review' && <div className="actions">
+      <button className="primary" disabled={busy} onClick={() => onReview(row, 'approve')}>Aprovar análise</button>
+      <button className="danger" disabled={busy} onClick={() => onReview(row, 'decline')}>Recusar análise</button>
+    </div>}
     <dl className="detail-list">
       <div><dt>ID da operação</dt><dd><code>{row.id}</code><button className="text-button" onClick={() => copy(row.id)}>Copiar ID</button></dd></div>
       <div><dt>Método</dt><dd>{methods[row.method]}</dd></div>
@@ -141,6 +177,7 @@ export function PaymentDetails({ row, copy, onRefund, onDispute }) {
       {row.customer_id && <div><dt>Cliente</dt><dd><code>{row.customer_id}</code></dd></div>}
       {row.refunded_cents > 0 && <div><dt>Total reembolsado</dt><dd>{currency(row.refunded_cents)}</dd></div>}
       {row.pending_refund_cents > 0 && <div><dt>Reembolso pendente</dt><dd>{currency(row.pending_refund_cents)}</dd></div>}
+      {row.boleto && <div><dt>Vencimento do boleto (UTC)</dt><dd>{row.boleto.due_date}</dd></div>}
     </dl>
     <h3>Linha do tempo</h3>
     <ol className="timeline">{(row.events ?? [{ id: 'created', type: 'created', created_at: row.created_at }]).map((event) => <li key={event.id}>
