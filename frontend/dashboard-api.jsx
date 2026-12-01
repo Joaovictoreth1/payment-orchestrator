@@ -39,8 +39,9 @@ export async function loadScreen(screen, signal) {
     return response.json();
   }
   if (screen === 'charges' || screen === 'payment-links') {
-    const [rows, customers] = await Promise.all([collect(screen, signal), collect('customers', signal)]);
-    return { ...rows, customers: customers.items };
+    const [rows, customers, recipients] = await Promise.all([collect(screen, signal), collect('customers', signal),
+      screen === 'charges' ? collect('recipients', signal) : null]);
+    return { ...rows, customers: customers.items, recipients: recipients?.items };
   }
   if (['settings', 'quickstart', 'audit-log'].includes(screen)) return {};
   return collect(screen, signal);

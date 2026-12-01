@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { currency, parseBrl } from './dashboard-data.ts';
 import { dateTime, Pager } from './dashboard-payments.jsx';
 
-const kinds = { capture: 'Captura', fee: 'Tarifa', refund: 'Reembolso', dispute: 'Contestação', dispute_reversal: 'Reversão de contestação', payout: 'Saque' };
+const kinds = { capture: 'Captura', fee: 'Tarifa', refund: 'Reembolso', dispute: 'Contestação', dispute_reversal: 'Reversão de contestação', payout: 'Saque',
+  split: 'Repasse', split_refund: 'Estorno de repasse', split_dispute: 'Repasse contestado', split_dispute_reversal: 'Devolução de repasse contestado' };
 const statuses = { open: 'Aberta', won: 'Ganha', lost: 'Perdida' };
 const amountFormatter = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 0 });
 
@@ -94,5 +95,25 @@ export function Branding({ data, busy, onSave }) {
       <label>Cor da marca<input type="color" name="color" defaultValue={data.color} required /></label>
       <div className="actions"><button className="primary" disabled={busy}>Salvar marca</button></div>
     </form>
+  </section>;
+}
+
+export function Recipients({ data, busy, onCreate }) {
+  const [index, setPage] = useState(0);
+  const page = Math.min(index, Math.max(0, Math.ceil(data.items.length / 10) - 1));
+  return <section className="panel records">
+    <h2>Recebedores sandbox</h2>
+    {onCreate && <form className="stack" onSubmit={(event) => {
+      event.preventDefault();
+      onCreate(new FormData(event.currentTarget).get('name'));
+    }}>
+      <label>Nome do recebedor<input name="name" maxLength={120} required /></label>
+      <div className="actions"><button className="primary" disabled={busy}>Cadastrar recebedor</button></div>
+    </form>}
+    {data.items.length ? <ul className="integration-list">{data.items.slice(page * 10, page * 10 + 10).map((row) =>
+      <li key={row.id}><div><strong>{row.name}</strong><small>{row.id}</small></div>
+        <div>Disponível: {exactMoney(row.available_cents)}<small>Pendente: {exactMoney(row.pending_cents)}</small></div></li>)}</ul>
+      : <p className="empty">Nenhum recebedor cadastrado.</p>}
+    <Pager page={page} total={data.items.length} onPage={setPage} />
   </section>;
 }

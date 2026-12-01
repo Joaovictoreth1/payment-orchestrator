@@ -8,6 +8,7 @@ import { invoiceLink } from './invoices.ts';
 import type { Payment, Provider, ProviderResult, Status } from './providers.ts';
 import { sandboxCheckoutUrl } from './providers.ts';
 import { evaluateRisk, recordRiskSignals, riskOperator } from './risk.ts';
+import { allocateSplits, saveSplits, type validateSplits } from './splits.ts';
 import { audit, type Actor } from './teams.ts';
 import { queueEvent } from './webhooks.ts';
 
@@ -17,7 +18,9 @@ export type Charge = Payment & {
   customer_id: string | null; refunded_cents: number;
   created_at: Date; updated_at: Date;
 };
-export type ChargeInput = Pick<Charge, 'kind' | 'provider' | 'method' | 'amount_cents' | 'payer_email'> & { customer_id?: string };
+export type ChargeInput = Pick<Charge, 'kind' | 'provider' | 'method' | 'amount_cents' | 'payer_email'> & {
+  customer_id?: string; splits?: ReturnType<typeof validateSplits>;
+};
 export type Providers = { sandbox: Provider; mercado_pago?: Provider };
 
 export function publicCharge(row: Charge) {
@@ -101,7 +104,7 @@ export async function createSandboxBillingCharge(client: PoolClient, baseUrl: st
 export async function createCharge(db: Pool, providers: Providers, merchant: string, key: string, input: ChargeInput,
   encryptionKey: Buffer, baseUrl: string, actor: Actor, ip: string | null) {
   const hash = digest(JSON.stringify(input));
-  const { charge, created, conflict, customerMissing } = await transaction(db, async (client) => {
+  const { charge, created, conflict, customerMissing, splitsInvalid } = await transaction(db, async (client) => {
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`${merchant}:${key}`]);
     const existing = await client.query<Charge & { request_hash: string }>(`
       SELECT c.*, i.request_hash FROM idempotency_keys i
@@ -112,14 +115,17 @@ export async function createCharge(db: Pool, providers: Providers, merchant: str
       'SELECT email FROM customers WHERE merchant_id = $1 AND id = $2', [merchant, input.customer_id])).rows[0];
     if (input.customer_id && !customer) return { customerMissing: true };
     if (!providers[input.provider]) return {};
+    const split = input.splits?.length ? await allocateSplits(client, merchant, input.amount_cents, input.splits) : undefined;
+    if (input.splits?.length && !split) return { splitsInvalid: true };
     const risk = await evaluateRisk(client, merchant, encryptionKey, {
       amount: input.amount_cents, email: input.payer_email ?? (customer ? customer.email : null), ip, customer: input.customer_id,
     });
     const status = risk.decision === 'block' ? 'declined' : risk.decision === 'review' ? 'requires_review' : 'processing';
     const { rows } = await client.query<Charge>(`
-      INSERT INTO charges (id, merchant_id, amount_cents, method, provider, kind, status, payer_email, customer_id)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
-    [randomUUID(), merchant, input.amount_cents, input.method, input.provider, input.kind, status, input.payer_email, input.customer_id ?? null]);
+      INSERT INTO charges (id, merchant_id, amount_cents, method, provider, kind, status, payer_email, customer_id, split_fee_bps)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *`,
+    [randomUUID(), merchant, input.amount_cents, input.method, input.provider, input.kind, status, input.payer_email, input.customer_id ?? null, split?.fee ?? null]);
+    if (split) await saveSplits(client, merchant, rows[0].id, split.allocations);
     await recordRiskSignals(client, merchant, rows[0].id, risk);
     await client.query('INSERT INTO idempotency_keys VALUES ($1, $2, $3, $4)', [merchant, key, hash, rows[0].id]);
     await recordEvent(client, merchant, rows[0].id, 'created');
@@ -127,7 +133,7 @@ export async function createCharge(db: Pool, providers: Providers, merchant: str
     if (risk.decision) await publishRisk(client, rows[0], actor, risk.decision === 'block' ? 'risk_blocked' : 'requires_review');
     return { charge: rows[0], created: true };
   });
-  if (!charge || !created || charge.status !== 'processing') return { charge, created, conflict, customerMissing };
+  if (!charge || !created || charge.status !== 'processing') return { charge, created, conflict, customerMissing, splitsInvalid };
   return { charge: await submitCharge(db, providers, charge, encryptionKey, baseUrl), created };
 }
 

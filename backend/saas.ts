@@ -19,6 +19,7 @@ import { sandboxCheckoutUrl, validMercadoSignature, validSandboxCheckout, type M
 import { limiter } from './rate-limit.ts';
 import { publicRefund, refundCharge } from './refunds.ts';
 import { riskRules, saveRiskRules, validateRiskRules } from './risk.ts';
+import { createRecipient, listRecipients, validateSplits } from './splits.ts';
 import { createSubscription, planFields, scheduleCancellation, subscriptionFields } from './subscriptions.ts';
 import { acceptInvite, audit, changeMember, createInvite, type Actor } from './teams.ts';
 import { confirmTotp, startTotp, verifyTotp } from './totp.ts';
@@ -390,6 +391,15 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
 
     const [collection, id, ...rest] = resource.split('/');
     if (id !== undefined && !uuid.test(id)) throw new ApiError(404, 'Not found');
+    if (resource === 'recipients' && method === 'GET') {
+      const paging = page(searchParams);
+      const { rows } = await listRecipients(db, merchant, paging.limit + 1, paging.offset);
+      return send(res, 200, paginated(rows, paging));
+    }
+    if (resource === 'recipients' && method === 'POST') {
+      const input = await json(req, ['name']);
+      return send(res, 201, await createRecipient(db, merchant, string(input.name, 'name', 120), actor));
+    }
     if (auth && resource === 'risk-rules') {
       if (auth.role === 'viewer') throw new ApiError(403, 'Admin or owner role required');
       if (method === 'GET') return send(res, 200, { rules: await riskRules(db, merchant) });
@@ -684,7 +694,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       if (method === 'POST' && !id) {
         const key = req.headers['idempotency-key'];
         if (typeof key !== 'string' || !/^[\w.:-]{1,128}$/.test(key)) throw new ApiError(400, 'Valid Idempotency-Key required');
-        const input = await json(req, ['amount_cents', 'method', 'provider', 'payer_email', 'customer_id']);
+        const input = await json(req, ['amount_cents', 'method', 'provider', 'payer_email', 'customer_id', 'splits']);
         const amount = input.amount_cents;
         const paymentMethod = input.method;
         const provider = input.provider ?? 'sandbox';
@@ -695,12 +705,15 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         if (payer === null && input.payer_email !== undefined) throw new ApiError(400, 'payer_email is only used for Mercado Pago Pix');
         const customer = input.customer_id === undefined ? undefined : string(input.customer_id, 'customer_id', 36).toLowerCase();
         if (customer !== undefined && !uuid.test(customer)) throw new ApiError(400, 'Invalid customer_id');
-        const { charge, created, conflict, customerMissing } = await createCharge(db, providers, merchant, key, {
+        const splits = input.splits === undefined ? undefined : validateSplits(input.splits);
+        if (input.splits !== undefined && (!splits || kind !== 'charge' || provider !== 'sandbox')) throw new ApiError(400, 'Invalid splits');
+        const { charge, created, conflict, customerMissing, splitsInvalid } = await createCharge(db, providers, merchant, key, {
           kind, amount_cents: amount, method: paymentMethod, provider, payer_email: payer,
-          customer_id: customer,
+          customer_id: customer, splits: splits?.length ? splits : undefined,
         }, encryptionKey, baseUrl, actor, ip ?? null);
         if (conflict) throw new ApiError(409, 'Idempotency key already used with another request');
         if (customerMissing) throw new ApiError(404, 'Customer not found');
+        if (splitsInvalid) throw new ApiError(400, 'Split recipients must belong to the merchant and allocations must fit the net amount');
         if (!charge) throw new ApiError(503, 'Provider disabled or unavailable');
         return send(res, created ? 201 : 200, chargeResponse(charge));
       }

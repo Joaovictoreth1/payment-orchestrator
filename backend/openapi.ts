@@ -19,16 +19,20 @@ const payment = {
   then: { required: ['payer_email'] },
   else: { not: { required: ['payer_email'] } },
 };
+const split = shape({ recipient_id: id, kind: { enum: ['fixed', 'percent'] }, value: amount }, ['recipient_id', 'kind', 'value']);
+const chargeInput = { ...payment, properties: { ...payment.properties, splits: { type: 'array', items: split, maxItems: 20,
+  description: 'Apenas no sandbox: valor fixo em centavos ou percentual em pontos-base do valor líquido.' } } };
 const customer = shape({ name: { type: 'string', maxLength: 120 }, email: { type: 'string', format: 'email' },
   document: nullable({ type: 'string', maxLength: 40 }) }, ['name', 'email']);
 const plan = shape({ name: { type: 'string', maxLength: 120 }, amount_cents: amount, interval: { enum: ['month', 'year'] },
   trial_days: { type: 'integer', minimum: 0, maximum: 365, default: 0 } }, ['name', 'amount_cents', 'interval']);
 const schemas = {
   Balance: shape({ available_cents: text, pending_cents: text, currency: { const: 'BRL' } }, ['available_cents', 'pending_cents', 'currency']),
-  BalanceEntry: shape({ id: text, kind: { enum: ['capture', 'fee', 'refund', 'dispute', 'dispute_reversal', 'payout'] },
+  BalanceEntry: shape({ id: text, kind: { enum: ['capture', 'fee', 'refund', 'dispute', 'dispute_reversal', 'payout', 'split', 'split_refund', 'split_dispute', 'split_dispute_reversal'] },
     source_id: id, charge_id: nullable(id), amount_cents: { type: 'integer' }, counter_account: text,
     counter_cents: { type: 'integer' }, available_at: timestamp, created_at: timestamp }),
   Payout: shape({ id, amount_cents: amount, currency: { const: 'BRL' }, created_at: timestamp }),
+  Recipient: shape({ id, name: text, created_at: timestamp, available_cents: text, pending_cents: text }),
   Dispute: shape({ id, charge_id: id, amount_cents: amount, status: { enum: ['open', 'won', 'lost'] }, evidence: nullable(text),
     evidence_at: nullable(timestamp), evidence_due_at: timestamp, created_at: timestamp, resolved_at: nullable(timestamp) }),
   Charge: shape({ id, ...paymentFields, amount_cents: { ...amount, minimum: 0 }, customer_id: nullable(id), currency: { const: 'BRL' },
@@ -61,6 +65,9 @@ export const publicRoutes: Route[] = [
   { method: 'GET', resource: 'openapi.json', summary: 'Consultar a especificação', output: { type: 'object' }, anonymous: true },
   { method: 'GET', resource: 'balance', summary: 'Consultar saldo sandbox', output: ref('Balance') },
   { method: 'GET', resource: 'balance-entries', summary: 'Consultar extrato sandbox', output: paged(ref('BalanceEntry')), paging: true },
+  { method: 'GET', resource: 'recipients', summary: 'Listar contas de repasse sandbox e saldos', output: paged(ref('Recipient')), paging: true },
+  { method: 'POST', resource: 'recipients', summary: 'Criar conta de repasse sandbox', input: shape({ name: text }, ['name']),
+    output: ref('Recipient'), codes: [201] },
   { method: 'POST', resource: 'payouts', summary: 'Simular saque do saldo disponível', input: shape({ amount_cents: amount }, ['amount_cents']),
     output: ref('Payout'), codes: [200, 201], idempotency: true },
   { method: 'GET', resource: 'disputes', summary: 'Listar contestações sandbox', output: paged(ref('Dispute')), paging: true },
@@ -74,7 +81,7 @@ export const publicRoutes: Route[] = [
   ...(['charges', 'payment-links'] as const).flatMap((resource): Route[] => [
     { method: 'GET', resource, summary: 'Listar operações', output: paged(ref('Charge')), paging: true },
     { method: 'GET', resource: `${resource}/{id}`, summary: 'Consultar operação', output: ref('Charge') },
-    { method: 'POST', resource, summary: 'Criar operação', input: payment, output: ref('Charge'), codes: [200, 201], idempotency: true },
+    { method: 'POST', resource, summary: 'Criar operação', input: resource === 'charges' ? chargeInput : payment, output: ref('Charge'), codes: [200, 201], idempotency: true },
   ]),
   { method: 'POST', resource: 'charges/{id}/refunds', summary: 'Solicitar reembolso', input: shape({ amount_cents: amount }),
     output: ref('Refund'), codes: [200, 201, 202], idempotency: true },
@@ -112,6 +119,7 @@ export function scopeFor(route: Route): ApiScope {
   if (route.method === 'GET') return 'read';
   if (route.resource.endsWith('/refunds')) return 'refunds:write';
   if (route.resource === 'payouts') return 'payouts:write';
+  if (route.resource === 'recipients') return 'recipients:write';
   const resource = route.resource.split('/')[0];
   if (resource === 'disputes' || route.resource.endsWith('/disputes')) return 'disputes:write';
   if (resource === 'charges' || resource === 'payment-links') return 'charges:write';

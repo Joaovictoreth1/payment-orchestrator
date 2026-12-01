@@ -67,6 +67,12 @@ Em **Risco**, administradores e proprietários podem bloquear ou enviar para an�
 
 As operações em `requires_review` não são enviadas ao provedor até um administrador ou proprietário aprovar a análise nos detalhes da operação. Bloqueios, análise e decisões emitem eventos `charge.risk_blocked`, `charge.requires_review`, `charge.review_approved` ou `charge.review_declined` nos webhooks e aparecem na auditoria. Chaves de API não podem editar regras nem decidir análises. As cobranças automáticas de assinaturas não passam por este fluxo.
 
+### Repasses sandbox
+
+Cadastre subcontas em **Recebedores** ou em `POST /api/v1/recipients` (escopo `recipients:write`). `GET /api/v1/recipients` mostra os saldos com o escopo `read`. Em uma cobrança sandbox, envie até 20 entradas em `splits`, cada uma com `recipient_id`, `kind` e `value`: `fixed` em centavos e `percent` em pontos-base do líquido após a tarifa. A soma não pode exceder o líquido e as subcontas devem pertencer ao mesmo lojista. A tarifa de cobranças com repasse é fixada na criação da cobrança.
+
+Os valores são creditados na mesma data de liquidação da captura. Reembolsos estornam a fração acumulada de cada repasse (arredondada para baixo); uma contestação retira o restante e uma vitória o devolve. A diferença de arredondamento fica com o lojista e cada repasse tem uma contrapartida no extrato. Subcontas não recebem saques nem transferências reais.
+
 Chaves existentes mantêm acesso completo. No painel, selecione `read` para consultas gerais, `charges:write` para cobranças e links, `refunds:write` para reembolsos, `customers:write` para cadastro de clientes, `billing:write` para planos, assinaturas e cupons ou `webhooks:read` para listar endpoints em `GET /api/v1/webhook-endpoints` sem expor segredos. Os escopos são independentes; operações de escrita não concedem leitura. Uma chave sem o escopo necessário recebe `403 insufficient_scope`; uma chave expirada não autentica. Configurar endpoints e reenviar entregas continua sendo exclusivo do painel.
 
 ### Cupons, retentativas e portal

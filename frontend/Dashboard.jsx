@@ -8,7 +8,7 @@ import { emptyFilters, readDashboardUrl, validateAccess, writeDashboardUrl } fro
 import { TwoFactor } from './dashboard-2fa.jsx';
 import { FieldError, fieldErrorProps, focusInvalid, Skeleton, ToastStack } from './dashboard-feedback.jsx';
 import { Deliveries, Integrations, Payload } from './dashboard-integrations.jsx';
-import { Branding, Disputes, Ledger } from './dashboard-ledger.jsx';
+import { Branding, Disputes, Ledger, Recipients } from './dashboard-ledger.jsx';
 import { Overview } from './dashboard-overview.jsx';
 import { PaymentDetails, PaymentForm, Payments, RefundForm } from './dashboard-payments.jsx';
 import { Quickstart } from './dashboard-quickstart.jsx';
@@ -20,7 +20,7 @@ import './dashboard.css';
 const navigation = [
   ['OPERAÇÃO', [['overview', 'Visão geral', 'grid'], ['charges', 'Cobranças', 'wallet'], ['payment-links', 'Links', 'link'], ['customers', 'Clientes', 'people'],
     ['plans', 'Planos', 'list'], ['subscriptions', 'Assinaturas', 'wallet'], ['coupons', 'Cupons', 'list'],
-    ['ledger', 'Saldo e extrato', 'wallet'], ['disputes', 'Contestações', 'list'], ['risk-rules', 'Risco', 'list']]],
+    ['ledger', 'Saldo e extrato', 'wallet'], ['recipients', 'Recebedores', 'people'], ['disputes', 'Contestações', 'list'], ['risk-rules', 'Risco', 'list']]],
   ['DESENVOLVEDOR', [['quickstart', 'Comece aqui', 'start'], ['api-reference', 'Documentação da API', 'start'], ['api-keys', 'Chaves de API', 'key'],
     ['webhook-endpoints', 'Webhooks', 'webhook'], ['webhook-deliveries', 'Entregas', 'list']]],
   ['EQUIPE', [['members', 'Equipe', 'people'], ['audit-log', 'Auditoria', 'list']]],
@@ -372,6 +372,9 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
           create: canWrite ? () => show({ kind: 'coupon', title: 'Novo cupom' }) : null,
           edit: canWrite ? (row) => show({ kind: 'coupon', title: 'Editar cupom', row }) : null })}
         {data && screen === 'ledger' && createElement(Ledger, { data, busy, onPayout: canWrite ? submitPayout : null })}
+        {data && screen === 'recipients' && createElement(Recipients, { data, busy, onCreate: canWrite ? (name) => run(async () => {
+          await write('recipients', { method: 'POST', data: { name } }); reload(); notify('Recebedor cadastrado.');
+        }) : null })}
         {data && screen === 'disputes' && createElement(Disputes, { data, busy,
           onCharge: (id) => navigate(() => ({ screen: 'charges', filters: emptyFilters, page: 0, selected: id }), true),
           onEvidence: canWrite ? (id, evidence) => run(async () => {
@@ -402,7 +405,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
     </div>
     {activeModal && createElement(Dialog, { title: activeModal.title, drawer: ['detail', 'payment', 'payload'].includes(activeModal.kind), onClose: closeModal, busy },
       error && <p role="alert" className="notice error">{error}</p>,
-      activeModal.kind === 'payment' && createElement(PaymentForm, { disabled: busy, onSubmit: submitPayment, customers: data?.customers }),
+      activeModal.kind === 'payment' && createElement(PaymentForm, { disabled: busy, onSubmit: submitPayment, customers: data?.customers, recipients: data?.recipients }),
       activeModal.kind === 'detail' && (selectedDetail?.row ? (screen === 'customers'
         ? createElement(CustomerDetails, { key: selected, row: selectedDetail.row, copy, busy,
           issuePortal: canWrite ? () => write(`customers/${selected}/portal`, { method: 'POST' }) : null })
@@ -455,7 +458,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
         {keys ? <><label>Nome da chave<input name="name" required maxLength={80} /></label>
           <fieldset><legend>Permissões</legend>{[['read', 'Leitura'], ['charges:write', 'Cobranças e links'], ['refunds:write', 'Reembolsos'],
             ['customers:write', 'Clientes'], ['billing:write', 'Planos, assinaturas e cupons'], ['webhooks:read', 'Consultar webhooks'],
-            ['payouts:write', 'Saques sandbox'], ['disputes:write', 'Contestações sandbox']].map(([scope, label]) =>
+            ['payouts:write', 'Saques sandbox'], ['disputes:write', 'Contestações sandbox'], ['recipients:write', 'Recebedores sandbox']].map(([scope, label]) =>
             <label key={scope}><input type="checkbox" name="scope" value={scope} defaultChecked={scope === 'read'} /> {label}</label>)}</fieldset>
           <label>Expiração (opcional, hora local)<input type="datetime-local" name="expires_at" /></label></>
           : <label>URL HTTPS do endpoint<input name="url" type="url" required maxLength={2048} /></label>}

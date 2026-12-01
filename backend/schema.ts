@@ -399,4 +399,90 @@ export const migrations = [
   );
   CREATE INDEX charge_risk_velocity ON charge_risk_signals (merchant_id, dimension, signal_hash, created_at);
   ` },
+  { version: 1007, sql: `
+  ALTER TABLE api_keys DROP CONSTRAINT api_keys_scopes,
+    ADD CONSTRAINT api_keys_scopes CHECK (scopes IS NULL OR (cardinality(scopes) > 0
+      AND scopes <@ ARRAY['read','charges:write','refunds:write','customers:write','billing:write','webhooks:read','payouts:write','disputes:write','recipients:write']::text[]));
+  ALTER TABLE charges ADD COLUMN split_fee_bps integer CHECK (split_fee_bps BETWEEN 0 AND 10000);
+  CREATE TABLE recipients (
+    merchant_id uuid NOT NULL REFERENCES merchants, id uuid NOT NULL, name text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (merchant_id, id)
+  );
+  CREATE TABLE charge_splits (
+    merchant_id uuid NOT NULL, charge_id uuid NOT NULL, recipient_id uuid NOT NULL,
+    amount_cents integer NOT NULL CHECK (amount_cents >= 0),
+    PRIMARY KEY (merchant_id, charge_id, recipient_id),
+    FOREIGN KEY (merchant_id, charge_id) REFERENCES charges (merchant_id, id),
+    FOREIGN KEY (merchant_id, recipient_id) REFERENCES recipients (merchant_id, id)
+  );
+  CREATE TABLE recipient_entries (
+    merchant_id uuid NOT NULL, charge_id uuid NOT NULL, recipient_id uuid NOT NULL,
+    balance_entry_id bigint NOT NULL REFERENCES balance_entries,
+    amount_cents integer NOT NULL CHECK (amount_cents <> 0), available_at timestamptz NOT NULL,
+    PRIMARY KEY (merchant_id, recipient_id, balance_entry_id),
+    FOREIGN KEY (merchant_id, charge_id, recipient_id) REFERENCES charge_splits (merchant_id, charge_id, recipient_id)
+  );
+  CREATE INDEX recipient_entries_charge ON recipient_entries (merchant_id, charge_id);
+  CREATE TRIGGER recipient_entries_append_only BEFORE UPDATE OR DELETE OR TRUNCATE ON recipient_entries
+    FOR EACH STATEMENT EXECUTE FUNCTION audit_log_append_only();
+  ALTER TABLE balance_entries DROP CONSTRAINT balance_entries_kind_check,
+    ADD CONSTRAINT balance_entries_kind_check CHECK (kind IN ('capture','fee','refund','dispute','dispute_reversal','payout','split','split_refund','split_dispute','split_dispute_reversal')),
+    DROP CONSTRAINT balance_entries_check,
+    ADD CONSTRAINT balance_entries_amount_cents_check CHECK (
+      (kind IN ('capture','dispute_reversal') AND amount_cents >= 0)
+      OR (kind IN ('split_refund','split_dispute') AND amount_cents > 0)
+      OR (kind IN ('fee','refund','dispute','payout','split','split_dispute_reversal') AND amount_cents < 0));
+  CREATE OR REPLACE FUNCTION post_sandbox_capture() RETURNS trigger LANGUAGE plpgsql AS $capture$
+  DECLARE settled timestamptz; fee integer;
+  BEGIN
+    IF NEW.provider <> 'sandbox' OR NEW.status <> 'approved' THEN RETURN NEW; END IF;
+    IF TG_OP = 'UPDATE' AND OLD.status = 'approved' THEN RETURN NEW; END IF;
+    PERFORM lock_sandbox_balance(NEW.merchant_id);
+    SELECT clock_timestamp() + make_interval(secs => settle_seconds),
+      (NEW.amount_cents::bigint * COALESCE(NEW.split_fee_bps, fee_bps) / 10000)::integer INTO settled, fee FROM sandbox_ledger_settings;
+    INSERT INTO balance_entries (merchant_id, kind, source_id, charge_id, amount_cents, counter_account, available_at)
+      VALUES (NEW.merchant_id, 'capture', NEW.id, NEW.id, NEW.amount_cents, 'sandbox_clearing', settled);
+    IF fee > 0 THEN
+      INSERT INTO balance_entries (merchant_id, kind, source_id, charge_id, amount_cents, counter_account, available_at)
+        VALUES (NEW.merchant_id, 'fee', NEW.id, NEW.id, -fee, 'sandbox_revenue', settled);
+    END IF;
+    RETURN NEW;
+  END;
+  $capture$;
+  CREATE FUNCTION post_recipient_split() RETURNS trigger LANGUAGE plpgsql AS $split$
+  DECLARE gross bigint; refunded bigint; moved integer; transfer_kind text;
+  BEGIN
+    IF NEW.kind NOT IN ('capture','refund','dispute','dispute_reversal') THEN RETURN NEW; END IF;
+    IF NOT EXISTS (SELECT 1 FROM charge_splits WHERE merchant_id = NEW.merchant_id AND charge_id = NEW.charge_id) THEN RETURN NEW; END IF;
+    SELECT amount_cents INTO gross FROM charges WHERE merchant_id = NEW.merchant_id AND id = NEW.charge_id;
+    SELECT COALESCE(-sum(amount_cents), 0) INTO refunded FROM balance_entries
+      WHERE merchant_id = NEW.merchant_id AND charge_id = NEW.charge_id AND kind = 'refund';
+    transfer_kind := CASE NEW.kind WHEN 'capture' THEN 'split' ELSE 'split_' || NEW.kind END;
+    WITH changes AS (
+      SELECT s.recipient_id, CASE NEW.kind
+        WHEN 'capture' THEN s.amount_cents
+        WHEN 'refund' THEN (s.amount_cents * (refunded + NEW.amount_cents) / gross) - (s.amount_cents * refunded / gross)
+        WHEN 'dispute' THEN (s.amount_cents * refunded / gross) - s.amount_cents
+        WHEN 'dispute_reversal' THEN -prior.amount_cents END AS cents
+      FROM charge_splits s
+      LEFT JOIN balance_entries debit ON NEW.kind = 'dispute_reversal' AND debit.merchant_id = NEW.merchant_id
+        AND debit.kind = 'dispute' AND debit.source_id = NEW.source_id
+      LEFT JOIN recipient_entries prior ON prior.balance_entry_id = debit.id AND prior.merchant_id = s.merchant_id
+        AND prior.recipient_id = s.recipient_id
+      WHERE s.merchant_id = NEW.merchant_id AND s.charge_id = NEW.charge_id
+    ), inserted AS (
+      INSERT INTO recipient_entries SELECT NEW.merchant_id, NEW.charge_id, recipient_id, NEW.id, cents, NEW.available_at
+      FROM changes WHERE cents <> 0 RETURNING amount_cents
+    ) SELECT -sum(amount_cents) INTO moved FROM inserted;
+    IF moved <> 0 THEN
+      INSERT INTO balance_entries (merchant_id, kind, source_id, charge_id, amount_cents, counter_account, available_at)
+        VALUES (NEW.merchant_id, transfer_kind, NEW.source_id, NEW.charge_id, moved, 'sandbox_recipients', NEW.available_at);
+    END IF;
+    RETURN NEW;
+  END;
+  $split$;
+  CREATE INDEX balance_entries_charge_refunds ON balance_entries (merchant_id, charge_id) WHERE kind = 'refund';
+  CREATE TRIGGER recipient_split AFTER INSERT ON balance_entries FOR EACH ROW EXECUTE FUNCTION post_recipient_split();
+  ` },
 ];

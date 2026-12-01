@@ -146,4 +146,41 @@ test('sandbox balance settles net entries and serializes payouts against availab
   await capture();
   assert.equal(await runScheduledPayout(db, merchant), undefined);
   assert.equal((await summary()).available_cents, '975');
+
+  const recipient = async (name: string, h = auth) => (await request(dashboard + 'recipients', { name }, randomUUID(), h)).json();
+  const splitA = await recipient('Primeiro');
+  const splitB = await recipient('Segundo');
+  const foreign = await recipient('Outro', otherAuth);
+  const splitCharge = (splits: object[]) => request(dashboard + 'charges', { amount_cents: 1000, method: 'PIX', splits });
+  const fixed = (recipient_id: string, value: number) => ({ recipient_id, value, kind: 'fixed' });
+  assert.equal((await splitCharge([fixed(foreign.id, 100)])).status, 400);
+  assert.equal((await splitCharge([fixed(splitA.id, 976)])).status, 400);
+  const splits = [fixed(splitA.id, 300), { recipient_id: splitB.id, kind: 'percent', value: 2500 }];
+  const splitPayment = await (await splitCharge(splits)).json();
+  await configureSandboxLedger(db, '0', '0');
+  const paid = await fetch(origin + new URL(splitPayment.checkout_url).pathname, { method: 'POST', body: new URLSearchParams({ outcome: 'approved' }) });
+  assert.equal(paid.status, 200);
+  const available = async () => {
+    const { items } = await (await request(dashboard + 'recipients')).json();
+    const balances = new Map(items.map((row: { id: string; available_cents: string }) => [row.id, row.available_cents]));
+    return [balances.get(splitA.id), balances.get(splitB.id)];
+  };
+  assert.deepEqual(await available(), ['300', '243']);
+  assert.equal((await summary()).available_cents, '1407');
+  const refundSplit = (amount_cents: number) => request(dashboard + `charges/${splitPayment.id}/refunds`, { amount_cents });
+  assert.equal((await refundSplit(333)).status, 201);
+  assert.equal((await refundSplit(167)).status, 201);
+  assert.deepEqual(await available(), ['150', '122']);
+  const splitDispute = await (await open(splitPayment.id)).json();
+  assert.deepEqual(await available(), ['0', '0']);
+  assert.equal((await request(disputes + splitDispute.id + '/resolve', { outcome: 'won' })).status, 200);
+  assert.deepEqual(await available(), ['150', '122']);
+  assert.deepEqual((await Promise.all([refundSplit(200), refundSplit(300)])).map((res) => res.status), [201, 201]);
+  assert.deepEqual(await available(), ['0', '0']);
+  assert.equal((await summary()).available_cents, '950');
+  await assert.rejects(db.query('DELETE FROM recipient_entries'), /append-only/);
+  const transfers = await db.query<{ net: string }>(`SELECT (COALESCE(sum(amount_cents), 0) + COALESCE((
+    SELECT sum(amount_cents) FROM recipient_entries WHERE charge_id = $1), 0))::text AS net
+    FROM balance_entries WHERE charge_id = $1 AND kind LIKE 'split%'`, [splitPayment.id]);
+  assert.equal(transfers.rows[0].net, '0');
 });

@@ -2,8 +2,9 @@
 
 export interface Schemas {
   Balance: { available_cents: string; pending_cents: string; currency: "BRL" };
-  BalanceEntry: { id: string; kind: "capture" | "fee" | "refund" | "dispute" | "dispute_reversal" | "payout"; source_id: string; charge_id: string | null; amount_cents: number; counter_account: string; counter_cents: number; available_at: string; created_at: string };
+  BalanceEntry: { id: string; kind: "capture" | "fee" | "refund" | "dispute" | "dispute_reversal" | "payout" | "split" | "split_refund" | "split_dispute" | "split_dispute_reversal"; source_id: string; charge_id: string | null; amount_cents: number; counter_account: string; counter_cents: number; available_at: string; created_at: string };
   Payout: { id: string; amount_cents: number; currency: "BRL"; created_at: string };
+  Recipient: { id: string; name: string; created_at: string; available_cents: string; pending_cents: string };
   Dispute: { id: string; charge_id: string; amount_cents: number; status: "open" | "won" | "lost"; evidence: string | null; evidence_at: string | null; evidence_due_at: string; created_at: string; resolved_at: string | null };
   Charge: { id: string; amount_cents: number; method: "PIX" | "CARD"; provider: "sandbox" | "mercado_pago"; customer_id: string | null; currency: "BRL"; kind: "charge" | "payment_link"; status: "processing" | "pending" | "approved" | "declined" | "unknown" | "partially_refunded" | "refunded" | "requires_review"; checkout_url: string | null; refunded_cents: number; created_at: string; updated_at: string };
   Refund: { id: string; charge_id: string; amount_cents: number; currency: "BRL"; status: "approved" | "pending" | "failed"; created_at: string };
@@ -18,7 +19,7 @@ export interface Schemas {
 export interface Operations {
   'POST charges/{id}/disputes': { body: never; result: Schemas["Dispute"] };
   'GET charges': { body: never; result: { items: Array<Schemas["Charge"]>; next_offset: number | null } };
-  'POST charges': { body: { amount_cents: number; method: "PIX" | "CARD"; provider?: "sandbox" | "mercado_pago" | null; customer_id?: string; payer_email?: string } & (({ provider: "mercado_pago"; method: "PIX" } & { payer_email: string }) | (({ provider?: Exclude<"sandbox" | "mercado_pago" | null, "mercado_pago"> } | { method: Exclude<"PIX" | "CARD", "PIX"> }) & { payer_email?: never })); result: Schemas["Charge"] };
+  'POST charges': { body: { amount_cents: number; method: "PIX" | "CARD"; provider?: "sandbox" | "mercado_pago" | null; customer_id?: string; payer_email?: string; splits?: Array<{ recipient_id: string; kind: "fixed" | "percent"; value: number }> } & (({ provider: "mercado_pago"; method: "PIX" } & { payer_email: string }) | (({ provider?: Exclude<"sandbox" | "mercado_pago" | null, "mercado_pago"> } | { method: Exclude<"PIX" | "CARD", "PIX"> }) & { payer_email?: never })); result: Schemas["Charge"] };
   'GET charges/{id}': { body: never; result: Schemas["Charge"] };
   'POST charges/{id}/refunds': { body: { amount_cents?: number }; result: Schemas["Refund"] };
   'GET customers': { body: never; result: { items: Array<Schemas["Customer"]>; next_offset: number | null } };
