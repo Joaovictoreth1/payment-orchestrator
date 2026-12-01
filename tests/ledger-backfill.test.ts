@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { test, type TestContext } from 'node:test';
 import { signup } from '../backend/auth.ts';
 import { migrate, openDatabase } from '../backend/db.ts';
@@ -28,6 +29,38 @@ async function beforeLedger(t: TestContext) {
   }
   return { db, merchant: (await signup(db, 'backfill@example.test', 'sandbox-password-123'))! };
 }
+
+test('ledger migration waits for an in-flight refund before locking refunds', { skip: !connection }, async (t) => {
+  const { db, merchant } = await beforeLedger(t);
+  const charge = randomUUID();
+  const refund = randomUUID();
+  await db.query(`INSERT INTO charges (id, merchant_id, amount_cents, method, provider, kind, status)
+    VALUES ($1, $2, 1000, 'PIX', 'sandbox', 'charge', 'approved')`, [charge, merchant]);
+  await db.query(`INSERT INTO refunds (id, merchant_id, charge_id, idempotency_key, amount_cents, status)
+    VALUES ($1, $2, $3, 'in-flight', 100, 'pending')`, [refund, merchant, charge]);
+  const client = await db.connect();
+  let migration: Promise<void> | undefined;
+  try {
+    await client.query('BEGIN');
+    await client.query("SET LOCAL lock_timeout = '2s'");
+    const { rows: [{ pid }] } = await client.query('SELECT pg_backend_pid() AS pid');
+    await client.query('SELECT id FROM charges WHERE id = $1 FOR UPDATE', [charge]);
+    migration = migrate(db);
+    void migration.catch(() => {});
+    const blocked = async () => (await db.query('SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))', [pid])).rowCount === 1;
+    for (let i = 0; i < 100 && !await blocked(); i++) await delay(10);
+    assert(await blocked(), 'migration should wait on the active refund');
+    await client.query("UPDATE refunds SET status = 'approved' WHERE id = $1", [refund]);
+    await client.query("UPDATE charges SET refunded_cents = 100, status = 'partially_refunded' WHERE id = $1", [charge]);
+    await client.query('COMMIT');
+    await migration;
+    assert.equal((await db.query("SELECT amount_cents FROM balance_entries WHERE kind = 'refund' AND source_id = $1", [refund])).rows[0].amount_cents, -100);
+  } finally {
+    await client.query('ROLLBACK');
+    client.release();
+    await migration?.catch(() => {});
+  }
+});
 
 test('latest statement page keeps newer captures ahead of older backfilled refunds', { skip: !connection }, async (t) => {
   const { db, merchant } = await beforeLedger(t);
