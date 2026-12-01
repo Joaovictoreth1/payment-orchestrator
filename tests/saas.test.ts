@@ -15,8 +15,9 @@ test('an unavailable database fails readiness but not liveness', async (t) => {
   const db = openDatabase('postgresql://localhost/unused');
   await db.end();
   const baseUrl = 'http://127.0.0.1';
+  const encryptionKey = randomBytes(32);
   const server = createSaasServer({
-    db, baseUrl, encryptionKey: randomBytes(32), providers: { sandbox: sandbox(baseUrl) },
+    db, baseUrl, encryptionKey, providers: { sandbox: sandbox(baseUrl, encryptionKey) },
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -38,8 +39,9 @@ test('readiness returns 503 before the container deadline when the pool is busy'
   t.after(() => db.end());
   const client = await db.connect();
   const baseUrl = 'http://127.0.0.1';
+  const encryptionKey = randomBytes(32);
   const server = createSaasServer({
-    db, baseUrl, encryptionKey: randomBytes(32), providers: { sandbox: sandbox(baseUrl) },
+    db, baseUrl, encryptionKey, providers: { sandbox: sandbox(baseUrl, encryptionKey) },
   });
   try {
     server.listen(0, '127.0.0.1');
@@ -99,7 +101,7 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
   const origin = 'http://127.0.0.1';
   const launch = async (pool = db) => {
     const server = createSaasServer({
-      db: pool, encryptionKey, providers: { sandbox: sandbox(origin), mercado_pago: remote }, baseUrl: origin,
+      db: pool, encryptionKey, providers: { sandbox: sandbox(origin, encryptionKey), mercado_pago: remote }, baseUrl: origin,
     });
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
@@ -197,18 +199,26 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
     const ownerDetails = await request(`/dashboard/v1/charges/${first.id}`, { cookie: a.cookie });
     assert.equal((await ownerDetails.json()).idempotency_key, 'order-1');
     const apiDetails = await request(`/api/v1/charges/${first.id}`, { key: aKey.key });
-    assert.equal('idempotency_key' in await apiDetails.json(), false);
-    const getCheckout = (id: string, outcome?: string) => fetch(`${instance.base}/checkout/${id}`, outcome
+    const { checkout_url: checkoutUrl, ...details } = await apiDetails.json();
+    assert.equal('idempotency_key' in details, false);
+    const getCheckout = (url: string, outcome?: string) => fetch(instance.base + new URL(url, instance.base).pathname, outcome
       ? { method: 'POST', body: new URLSearchParams({ outcome }) } : undefined);
-    assert.match(await (await getCheckout(first.id)).text(), /Simular Pix pago/);
-    assert.match(await (await getCheckout(first.id, 'approved')).text(), /Pagamento aprovado/);
-    assert.match(await (await getCheckout(first.id, 'declined')).text(), /Pagamento aprovado/);
+    const readKey = await (await request('/dashboard/v1/api-keys', { cookie: a.cookie, body: { name: 'Read-only', scopes: ['read'] } })).json();
+    const readDetails = await (await request(`/api/v1/charges/${first.id}`, { key: readKey.key })).json();
+    assert.equal((await getCheckout('/checkout/' + readDetails.id, 'approved')).status, 404);
+    assert.equal(readDetails.checkout_url, null);
+    const readList = await (await request('/api/v1/charges', { key: readKey.key })).json();
+    assert.equal(readList.items.find((item: { id: string }) => item.id === first.id).checkout_url, null);
+    assert.match(await (await getCheckout(checkoutUrl)).text(), /Simular Pix pago/);
+    assert.match(await (await getCheckout(checkoutUrl, 'approved')).text(), /Pagamento aprovado/);
+    assert.match(await (await getCheckout(checkoutUrl, 'declined')).text(), /Pagamento aprovado/);
 
     const linkResponse = await create(aKey.key, 'link-1', { ...body, method: 'CARD' }, 'payment-links');
     assert.equal(linkResponse.status, 201);
     const link = await linkResponse.json();
-    assert.match(await (await getCheckout(link.id)).text(), /Simular aprovação/);
-    assert.match(await (await getCheckout(link.id, 'declined')).text(), /Pagamento recusado/);
+    assert.equal((await getCheckout(checkoutUrl.replace(first.id, link.id), 'approved')).status, 404);
+    assert.match(await (await getCheckout(link.checkout_url)).text(), /Simular aprovação/);
+    assert.match(await (await getCheckout(link.checkout_url, 'declined')).text(), /Pagamento recusado/);
     const linkDetail = await request(`/api/v1/payment-links/${link.id}`, { key: aKey.key });
     assert.equal((await linkDetail.json()).status, 'declined');
     assert.equal((await request(`/api/v1/charges/${link.id}`, { key: aKey.key })).status, 404);
@@ -222,7 +232,7 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
     assert.equal((await create(aKey.key, 'remote', { ...body, method: 'CARD', provider: 'mercado_pago' } as typeof body)).status, 200);
     assert.equal(providerAttempts, 1);
     await db.query("UPDATE charges SET updated_at = now() - interval '61 seconds' WHERE id=$1", [unknown.id]);
-    await reconcileOne(db, { sandbox: sandbox(origin), mercado_pago: remote }, encryptionKey);
+    await reconcileOne(db, { sandbox: sandbox(origin, encryptionKey), mercado_pago: remote }, encryptionKey);
     assert.equal((await (await request(`/api/v1/charges/${unknown.id}`, { key: aKey.key })).json()).status, 'approved');
     assert.equal(providerAttempts, 1);
     const page = await (await request('/api/v1/charges?limit=1', { key: aKey.key })).json();
@@ -326,7 +336,7 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
     assert.equal(pendingResponse.status, 202);
     const pendingRefund = await pendingResponse.json();
     assert.equal((await refund(unknown.id, 'exceeds-after-timeout', 251)).status, 409);
-    const workerProviders = { sandbox: sandbox(origin), mercado_pago: remote };
+    const workerProviders = { sandbox: sandbox(origin, encryptionKey), mercado_pago: remote };
     const markDue = (id: string) => db.query('UPDATE refunds SET next_reconcile_at = now() WHERE id = $1', [id]);
     await markDue(pendingRefund.id);
     const claims = await Promise.all([reconcileRefundOne(db, workerProviders), reconcileRefundOne(db, workerProviders)]);
@@ -369,12 +379,15 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
     const forCustomer = await (await create(aKey.key, 'cust', connected)).json();
     assert.equal(forCustomer.customer_id, customer.id);
     assert.equal((await refund(forCustomer.id, 'not-paid', 1)).status, 409);
-    await getCheckout(forCustomer.id, 'approved');
+    await getCheckout(forCustomer.checkout_url, 'approved');
     assert.equal((await create(aKey.key, 'cust-link', connected, 'payment-links')).status, 201);
     const customerDetail = await (await request(`/api/v1/customers/${customer.id}?limit=1`, { key: aKey.key })).json();
     assert.deepEqual(customerDetail.totals, { count: 2, paid_cents: '1250', refunded_cents: '0' });
     assert.equal(customerDetail.charges.items[0].kind, 'payment_link');
     assert.equal(customerDetail.charges.next_offset, 1);
+    const readHistory = await (await request(`/api/v1/customers/${customer.id}`, { key: readKey.key })).json();
+    assert.equal(readHistory.charges.items.length, 2);
+    assert(readHistory.charges.items.every((item: { checkout_url: string | null }) => item.checkout_url === null));
     assert.equal((await request(`/dashboard/v1/webhook-endpoints/${endpoint.id}`, { cookie: a.cookie, method: 'DELETE' })).status, 204);
     assert.equal((await request(resendPath, { cookie: a.cookie, method: 'POST' })).status, 409);
     assert.equal((await request(`/dashboard/v1/api-keys/${aKey.id}`, { cookie: a.cookie, method: 'DELETE' })).status, 204);

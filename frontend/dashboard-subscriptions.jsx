@@ -18,7 +18,9 @@ export function Billing({ screen, data, onCreate, onCancel, onCharge, busy }) {
       <div><strong>{plans ? row.name : names.get(row.plan_id) ?? row.plan_id}</strong>
         <small>{plans ? `${currency(row.amount_cents)} / ${row.interval === 'month' ? 'mês' : 'ano'} · ${row.trial_days} dia(s) de teste`
           : `${customers.get(row.customer_id) ?? row.customer_id} · ${row.next_bill_at ? dateTime(row.next_bill_at) : 'Sem próxima cobrança'}`}</small>
-        {!plans && row.cancel_at_period_end && row.status !== 'canceled' && <small>Cancelamento agendado</small>}</div>
+        {!plans && row.cancel_at_period_end && row.status !== 'canceled' && <small>Cancelamento agendado</small>}
+        {!plans && row.coupon_code && <small>Cupom: {row.coupon_code}</small>}
+        {!plans && row.dunning_at && <small>Próxima tentativa: {dateTime(row.dunning_at)}</small>}</div>
       {!plans && <><span className="pill">{status[row.status]}</span><div className="actions">
         {row.current_charge_id && <button className="secondary" onClick={() => onCharge(row.current_charge_id)}>Ver cobrança</button>}
         {onCancel && row.status !== 'canceled' && !row.cancel_at_period_end && <button className="secondary" disabled={busy} onClick={() => onCancel(row)}>Cancelar ao fim do período</button>}
@@ -34,7 +36,7 @@ export function BillingForm({ plans, data, onSubmit, busy }) {
   return <form className="stack" onSubmit={(event) => {
     event.preventDefault(); setError('');
     const form = Object.fromEntries(new FormData(event.currentTarget));
-    if (!plans) { onSubmit(form); return; }
+    if (!plans) { if (!form.coupon_code) delete form.coupon_code; onSubmit(form); return; }
     const amount = parseBrl(form.amount);
     if (!amount || amount > 100_000_000) { setError('Informe um valor positivo de até R$ 1.000.000,00.'); return; }
     onSubmit({ name: form.name, amount_cents: amount, interval: form.interval, trial_days: Number(form.trial_days) });
@@ -47,6 +49,7 @@ export function BillingForm({ plans, data, onSubmit, busy }) {
     </> : <>
       <label>Plano<select name="plan_id" required>{data.plans.map((row) => <option value={row.id} key={row.id}>{row.name}</option>)}</select></label>
       <label>Cliente<select name="customer_id" required>{data.customers.map((row) => <option value={row.id} key={row.id}>{row.name} · {row.email}</option>)}</select></label>
+      <label>Código do cupom (opcional)<input name="coupon_code" maxLength={40} pattern="[A-Za-z0-9_\-]+" /></label>
     </>}
     {error && <p className="notice error" role="alert">{error}</p>}
     <button className="primary" disabled={busy}>{plans ? 'Criar plano' : 'Criar assinatura'}</button>

@@ -23,7 +23,7 @@ test('TOTP matches the RFC 6238 SHA-1 vectors', () => {
 
 test('SMTP rejects a previously queued recipient that is not a single mailbox', async () => {
   const send = smtp('smtp://127.0.0.1:1', 'sender@example.test')!;
-  await assert.rejects(send({ to: 'billing,team@example.test', subject: 'Fixture', text: 'Fixture' }), /^Error: Invalid email recipient$/);
+  await assert.rejects(send({ to: 'billing,team@example.test', subject: 'Fixture', text: 'Fixture', messageId: '<fixture@example.test>' }), /^Error: Invalid email recipient$/);
 });
 
 const connection = process.env.TEST_DATABASE_URL;
@@ -43,7 +43,7 @@ test('launch routes, account step-up, delivery and health telemetry', { skip: !c
   const token = randomBytes(32).toString('hex');
   const logs: Record<string, unknown>[] = [];
   const baseUrl = 'https://example.test';
-  const server = createSaasServer({ db, providers: { sandbox: sandbox(baseUrl) }, baseUrl, encryptionKey: encryptedWith,
+  const server = createSaasServer({ db, providers: { sandbox: sandbox(baseUrl, encryptedWith) }, baseUrl, encryptionKey: encryptedWith,
     dashboardDir: join(import.meta.dirname, '../frontend'), metricsToken: token, log: (entry) => logs.push(entry) });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -108,6 +108,7 @@ test('launch routes, account step-up, delivery and health telemetry', { skip: !c
   }
   const endpoint = await request('/dashboard/v1/webhook-endpoints', 'POST', { url: 'https://hooks.example.test/' }, merchant);
   assert.equal(endpoint.status, 201);
+  const scopedEndpoint = await endpoint.json();
   const invite = await request('/dashboard/v1/invites', 'POST', { email: 'invite@example.test', role: 'viewer' }, merchant);
   assert.equal(invite.status, 201);
   assert.equal(new URL((await invite.json()).url).pathname, '/app');
@@ -121,16 +122,31 @@ test('launch routes, account step-up, delivery and health telemetry', { skip: !c
       /Pagamento aprovado/);
   }
   assert.equal(await sendMailOne(db, encryptedWith), undefined);
-  assert.equal(await sendMailOne(db, encryptedWith, async () => { throw new Error('SMTP offline'); }), 'retry');
+  let retriedId: string | undefined;
+  assert.equal(await sendMailOne(db, encryptedWith, async ({ messageId }) => {
+    retriedId = messageId;
+    throw Object.assign(new Error('SMTP temporary rejection'), { responseCode: 451 });
+  }), 'retry');
   const { rows: queued } = await db.query('SELECT id, attempts, next_attempt_at > now() AS delayed, message_ciphertext FROM email_outbox');
   assert.equal(queued.length, 2);
   assert.equal(queued.filter((row) => row.attempts === 1 && row.delayed).length, 1);
   assert(!JSON.stringify(queued).includes('@example.test'));
   await db.query('UPDATE email_outbox SET next_attempt_at = now()');
   const received: string[] = [];
-  const send = async (mail: { to: string }) => { received.push(mail.to); };
+  const ids: string[] = [];
+  const send = async (mail: { to: string; messageId: string }) => { received.push(mail.to); ids.push(mail.messageId); };
   await Promise.all([sendMailOne(db, encryptedWith, send), sendMailOne(db, encryptedWith, send)]);
   assert.deepEqual(received.sort(), ['invite@example.test', 'payer@example.test']);
+  assert(ids.includes(retriedId!));
+  const uncertain = await request('/dashboard/v1/invites', 'POST', { email: 'ambiguous@example.test', role: 'viewer' }, merchant);
+  assert.equal(uncertain.status, 201);
+  assert.equal(await sendMailOne(db, encryptedWith, async () => {
+    const state = await db.query('SELECT 1 FROM email_outbox WHERE sending_at IS NOT NULL AND sent_at IS NULL');
+    assert.equal(state.rowCount, 1);
+    throw new Error('Connection lost before acknowledgement');
+  }), 'held');
+  assert.equal(await sendMailOne(db, encryptedWith, send), undefined);
+  assert.equal((await db.query('SELECT 1 FROM email_outbox WHERE sending_at IS NOT NULL AND sent_at IS NULL')).rowCount, 1);
   assert.equal(await deliverOne(db, encryptedWith, async () => 204), true);
   assert.equal(await deliverOne(db, encryptedWith, async () => 503), true);
   const scrape = await request('/metrics', 'GET', undefined, { authorization: 'Bearer ' + token });
@@ -171,6 +187,26 @@ test('launch routes, account step-up, delivery and health telemetry', { skip: !c
   const addKey = async (name: string) => (await (await request('/dashboard/v1/api-keys', 'POST', { name }, merchant)).json()).key;
   const firstKey = await addKey('launch A');
   const secondKey = await addKey('launch B');
+  const ttl = new Date(Date.now() + 3_600_000).toISOString();
+  const limitedKey = await (await request('/dashboard/v1/api-keys', 'POST', { name: 'Read only', scopes: ['read'], expires_at: ttl }, merchant)).json();
+  assert.deepEqual(limitedKey.scopes, ['read']);
+  assert.equal(limitedKey.expires_at, ttl);
+  const scopedHeaders = { authorization: 'Bearer ' + limitedKey.key, 'idempotency-key': 'scope' };
+  const denied = await request('/api/v1/charges', 'POST', { amount_cents: 500, method: 'PIX' }, scopedHeaders);
+  assert.equal(denied.status, 403);
+  assert.equal((await denied.json()).code, 'insufficient_scope');
+  assert.equal((await request('/api/v1/charges', 'GET', undefined, scopedHeaders)).status, 200);
+  assert.equal((await request('/api/v1/webhook-endpoints', 'GET', undefined, scopedHeaders)).status, 403);
+  const webhookKey = await (await request('/dashboard/v1/api-keys', 'POST', { name: 'List webhooks', scopes: ['webhooks:read'] }, merchant)).json();
+  const webhookHeaders = { authorization: 'Bearer ' + webhookKey.key };
+  const webhooks = await request('/api/v1/webhook-endpoints', 'GET', undefined, webhookHeaders);
+  assert.equal(webhooks.status, 200);
+  assert.deepEqual(await webhooks.json(), [{ id: scopedEndpoint.id, url: 'https://hooks.example.test/', created_at: scopedEndpoint.created_at, disabled_at: null }]);
+  assert.equal((await request('/api/v1/webhook-endpoints', 'POST', { url: 'https://example.test/new' }, webhookHeaders)).status, 404);
+  const listed = await (await request('/dashboard/v1/api-keys', 'GET', undefined, merchant)).json();
+  assert.deepEqual(listed.find((row: { id: string }) => row.id === limitedKey.id).scopes, ['read']);
+  await db.query("UPDATE api_keys SET expires_at = now() - interval '1 second' WHERE id = $1", [limitedKey.id]);
+  assert.equal((await request('/api/v1/charges', 'GET', undefined, scopedHeaders)).status, 401);
   const getCharges = (key: string) => request('/api/v1/charges', 'GET', undefined, { authorization: 'Bearer ' + key });
   for (let i = 0; i < 120; i++) assert.equal((await getCharges(firstKey)).status, 200);
   const rate = await getCharges(firstKey);
@@ -184,15 +220,15 @@ test('launch routes, account step-up, delivery and health telemetry', { skip: !c
   assert.equal(publicRate.status, 429);
   assert.match(publicRate.headers.get('ratelimit')!, /r=0/);
   const queries = t.mock.method(db, 'query');
-  const denied = await getCharges('sk_test_' + randomBytes(32).toString('base64url'));
-  assert.equal(denied.status, 429);
+  const rateLimitedInvalidCredential = await getCharges('sk_test_' + randomBytes(32).toString('base64url'));
+  assert.equal(rateLimitedInvalidCredential.status, 429);
   assert.equal(queries.mock.callCount(), 0);
   queries.mock.restore();
 
   const sendInvite = (email: string) => request('/dashboard/v1/invites', 'POST', { email, role: 'viewer' }, merchant);
   const repeated = await Promise.all(Array.from({ length: 4 }, () => sendInvite('repeat@example.test')));
   assert.deepEqual(repeated.map(({ status }) => status).sort(), [201, 201, 201, 429]);
-  for (let i = 0; i < 6; i++) assert.equal((await sendInvite(`invite-${i}@example.test`)).status, 201);
+  for (let i = 0; i < 5; i++) assert.equal((await sendInvite(`invite-${i}@example.test`)).status, 201);
   assert.equal((await sendInvite('over-quota@example.test')).status, 429);
   assert.equal((await db.query("SELECT id FROM email_outbox WHERE id LIKE 'invite:%'")).rowCount, 10);
   const duplicateRecipient = await request('/dashboard/v1/invites', 'POST', { email: 'REPEAT@example.test', role: 'viewer' },
@@ -214,7 +250,8 @@ test('legacy account identifiers still work for login but not signup', { skip: !
   });
   await migrate(db);
   const baseUrl = 'http://127.0.0.1';
-  const server = createSaasServer({ db, providers: { sandbox: sandbox(baseUrl) }, baseUrl, encryptionKey: randomBytes(32) });
+  const encryptionKey = randomBytes(32);
+  const server = createSaasServer({ db, providers: { sandbox: sandbox(baseUrl, encryptionKey) }, baseUrl, encryptionKey });
   server.listen(0, '127.0.0.1');
   t.after(() => server.close());
   await once(server, 'listening');

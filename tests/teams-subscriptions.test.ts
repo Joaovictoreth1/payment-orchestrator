@@ -7,12 +7,13 @@ import { migrate, openDatabase } from '../backend/db.ts';
 import { matchPublicRoute, publicRoutes } from '../backend/openapi.ts';
 import { sandbox } from '../backend/providers.ts';
 import { createSaasServer } from '../backend/saas.ts';
-import { billSubscriptionOne } from '../backend/subscriptions.ts';
+import { billSubscriptionOne, retrySubscriptionOne } from '../backend/subscriptions.ts';
 import { changeMember } from '../backend/teams.ts';
 
 const connection = process.env.TEST_DATABASE_URL;
 const origin = 'http://127.0.0.1';
-const options = { encryptionKey: randomBytes(32), providers: { sandbox: sandbox(origin) }, baseUrl: origin };
+const encryptionKey = randomBytes(32);
+const options = { encryptionKey, providers: { sandbox: sandbox(origin, encryptionKey) }, baseUrl: origin };
 const password = 'only a test password';
 
 async function serve(db: ReturnType<typeof openDatabase>) {
@@ -216,25 +217,34 @@ test('teams enforce roles, one-use invites, tenant switching and append-only aud
     assert.equal(started.status, 201);
     const subscription = await started.json();
     assert.equal((await req(`subscriptions/${subscription.id}/cancel`, { cookie: b.cookie, method: 'POST' })).status, 404);
-    const runBill = () => billSubscriptionOne(db, origin);
+    const runBill = () => billSubscriptionOne(db, origin, encryptionKey);
     assert.deepEqual((await Promise.all([runBill(), runBill()])).sort(), [false, true]);
     const getSub = async () => (await req(`subscriptions/${subscription.id}`, { key: key.key })).json();
     const initialPeriod = await getSub();
     assert.ok(initialPeriod.current_charge_id);
     const restarted = openDatabase(connection!);
     try {
-      assert.equal(await billSubscriptionOne(restarted, origin), false);
+      assert.equal(await billSubscriptionOne(restarted, origin, encryptionKey), false);
     } finally {
       await restarted.end();
     }
     const billedCharge = await (await req(`charges/${initialPeriod.current_charge_id}`, { key: key.key })).json();
     assert.equal(billedCharge.amount_cents, 2500);
-    assert.equal(billedCharge.checkout_url, `${origin}/checkout/${billedCharge.id}`);
-    const checkout = (id: string, outcome: string) => fetch(app.url + `/checkout/${id}`, {
-      method: 'POST', body: new URLSearchParams({ outcome }),
-    });
+    assert.equal(new URL(billedCharge.checkout_url).pathname.split('.').at(0), `/checkout/${billedCharge.id}`);
+    const checkout = async (id: string, outcome: string) => {
+      const { checkout_url } = await (await req(`charges/${id}`, { key: key.key })).json();
+      return fetch(app.url + new URL(checkout_url).pathname, {
+        method: 'POST', body: new URLSearchParams({ outcome }),
+      });
+    };
     assert.equal((await checkout(initialPeriod.current_charge_id, 'declined')).status, 200);
     assert.equal((await getSub()).status, 'past_due');
+    await db.query('UPDATE subscriptions SET dunning_at = now() WHERE id = $1', [subscription.id]);
+    assert.equal(await retrySubscriptionOne(db, origin, options.encryptionKey), true);
+    const retry = await getSub();
+    assert.notEqual(retry.current_charge_id, initialPeriod.current_charge_id);
+    assert.equal((await checkout(retry.current_charge_id, 'approved')).status, 200);
+    assert.equal((await getSub()).status, 'active');
     const makeDue = () => db.query(`UPDATE subscriptions SET next_bill_at = now(), billing_anchor = now() - interval '1 month' WHERE id = $1`, [subscription.id]);
     await makeDue();
     assert.equal(await runBill(), true);
@@ -252,7 +262,7 @@ test('teams enforce roles, one-use invites, tenant switching and append-only aud
       WHERE endpoint_id = $1 AND payload::jsonb #>> '{data,id}' = $2`, [endpoint.id, subscription.id]);
     assert.deepEqual(events.map(({ type }) => type).sort(), [
       'subscription.active', 'subscription.billed', 'subscription.billed', 'subscription.cancel_scheduled',
-      'subscription.canceled', 'subscription.created', 'subscription.past_due',
+      'subscription.canceled', 'subscription.created', 'subscription.past_due', 'subscription.retry',
     ]);
 
     const ending = await item('subscriptions', admin, { plan_id: plan.id, customer_id: customer.id });

@@ -24,6 +24,7 @@ export function publicCharge(row: Charge) {
 
 export async function applyResult(db: Pool, charge: Charge, result: ProviderResult, encryptionKey: Buffer) {
   return await transaction(db, async (client) => {
+    await client.query('SELECT id FROM subscriptions WHERE merchant_id = $1 AND current_charge_id = $2 FOR UPDATE', [charge.merchant_id, charge.id]);
     const locked = await client.query<Charge>(
       'SELECT * FROM charges WHERE id = $1 AND merchant_id = $2 FOR UPDATE', [charge.id, charge.merchant_id],
     );
@@ -49,25 +50,40 @@ export async function applyResult(db: Pool, charge: Charge, result: ProviderResu
       }
       if (result.status === 'declined' || result.status === 'approved') {
         const status = result.status === 'declined' ? 'past_due' : 'active';
-        const { rows: [subscription] } = await client.query<{ id: string; status: string }>(`
-          UPDATE subscriptions SET status = $3 WHERE merchant_id = $1 AND current_charge_id = $2
-          AND status <> 'canceled' AND status <> $3 RETURNING id, status`, [charge.merchant_id, charge.id, status]);
-        if (subscription) await queueEvent(client, charge.merchant_id, `subscription.${status}`, subscription, null);
+        const { rows: [subscription] } = await client.query<{ id: string; status: string; dunning_attempt: number }>(`
+          UPDATE subscriptions SET status = $3,
+            dunning_started_at = CASE WHEN $3 = 'past_due' THEN COALESCE(dunning_started_at, now()) END,
+            dunning_at = CASE WHEN $3 = 'past_due' THEN COALESCE(dunning_at, now() + interval '1 day') END,
+            dunning_attempt = CASE WHEN $3 = 'active' THEN 0 ELSE dunning_attempt END
+          WHERE merchant_id = $1 AND current_charge_id = $2 AND status <> 'canceled'
+          AND (status <> $3 OR ($3 = 'past_due' AND dunning_at IS NULL)) RETURNING id, status, dunning_attempt`,
+        [charge.merchant_id, charge.id, status]);
+        if (subscription) {
+          await queueEvent(client, charge.merchant_id, `subscription.${status}`, { id: subscription.id, status }, null);
+          if (status === 'past_due' && old.customer_id) {
+            const to = old.payer_email ?? (await client.query<{ email: string }>(
+              'SELECT email FROM customers WHERE merchant_id = $1 AND id = $2', [old.merchant_id, old.customer_id])).rows[0]?.email;
+            if (to) await queueMail(client, encryptionKey, old.merchant_id, 'dunning:failed:' + old.id, {
+              to, subject: 'Falha no pagamento de teste · Orquestrador',
+              text: 'O pagamento sandbox da sua assinatura foi recusado. Novas tentativas serão agendadas.',
+            });
+          }
+        }
       }
     }
     return rows[0];
   });
 }
 
-export async function createSandboxBillingCharge(client: PoolClient, baseUrl: string, merchant: string, customer: string, amount: number) {
+export async function createSandboxBillingCharge(client: PoolClient, baseUrl: string, merchant: string, customer: string, amount: number, key: Buffer) {
   const id = randomUUID();
   const { rows: [charge] } = await client.query<Charge>(`
     INSERT INTO charges (id, merchant_id, amount_cents, method, provider, kind, status, checkout_url, customer_id)
-    VALUES ($1, $2, $3, 'PIX', 'sandbox', 'charge', 'pending', $4, $5) RETURNING *`,
-  [id, merchant, amount, sandboxCheckoutUrl(baseUrl, id), customer]);
+    VALUES ($1, $2, $3, 'PIX', 'sandbox', 'charge', $4, $5, $6) RETURNING *`,
+  [id, merchant, amount, amount === 0 ? 'approved' : 'pending', amount === 0 ? null : sandboxCheckoutUrl(baseUrl, id, key), customer]);
   await recordEvent(client, merchant, id, 'created');
-  await recordEvent(client, merchant, id, 'provider_submitted', { provider: 'sandbox' });
-  await recordEvent(client, merchant, id, 'pending');
+  if (amount > 0) await recordEvent(client, merchant, id, 'provider_submitted', { provider: 'sandbox' });
+  await recordEvent(client, merchant, id, amount === 0 ? 'paid' : 'pending');
   await queueEvent(client, merchant, 'charge.created', publicCharge(charge));
   return charge;
 }
