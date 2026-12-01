@@ -12,6 +12,7 @@ import { createSaasServer } from '../backend/saas.ts';
 import { createInvite } from '../backend/teams.ts';
 import { validateAccess } from '../frontend/dashboard-data.ts';
 import { totp } from '../backend/totp.ts';
+import { parseTrustProxy } from '../backend/trusted-proxy.ts';
 import { deliverOne } from '../backend/webhooks.ts';
 import { startWorker } from '../backend/worker.ts';
 
@@ -85,7 +86,8 @@ test('launch routes, account step-up, delivery and health telemetry', { skip: !c
   const logs: Record<string, unknown>[] = [];
   const baseUrl = 'https://example.test';
   const server = createSaasServer({ db, providers: { sandbox: sandbox(baseUrl, encryptedWith) }, baseUrl, encryptionKey: encryptedWith,
-    dashboardDir: join(import.meta.dirname, '../frontend'), metricsToken: token, log: (entry) => logs.push(entry) });
+    dashboardDir: join(import.meta.dirname, '../frontend'), trustProxy: parseTrustProxy('127.0.0.1/32'),
+    metricsToken: token, log: (entry) => logs.push(entry) });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => server.close());
@@ -217,9 +219,18 @@ test('launch routes, account step-up, delivery and health telemetry', { skip: !c
   assert.equal((await factor('disable', { password: auth.password, code: backups[1] })).status, 401);
   assert.equal((await factor('disable', { password: auth.password, code: totp(enrollment.secret, step + 1) })).status, 204);
   assert.equal((await login()).status, 200);
+  const factorAttempts = async (address: string) => request('/dashboard/v1/2fa/confirm', 'POST', { code: 'invalid' },
+    { cookie: 'payment_session=' + await issueSession(db, inviter), 'x-forwarded-for': address });
+  for (let i = 0; i < 10; i++) assert.equal((await factorAttempts('192.0.2.1')).status, 401);
+  const accountBlocked = await factorAttempts('192.0.2.2');
+  assert.equal(accountBlocked.status, 429);
+  assert(Number(accountBlocked.headers.get('retry-after')) >= 1);
+  assert.equal((await request('/dashboard/v1/2fa/confirm', 'POST', { code: 'invalid' },
+    { ...session, 'x-forwarded-for': '192.0.2.2' })).status, 401);
   let blocked: Response | undefined;
   for (let i = 0; i < 17; i++) {
-    const result = await request('/dashboard/v1/2fa/confirm', 'POST', { code: '000000' }, session);
+    const result = await request('/dashboard/v1/2fa/confirm', 'POST', { code: '000000' },
+      { ...session, 'x-forwarded-for': '192.0.2.1' });
     if (result.status === 429) { blocked = result; break; }
   }
   assert(blocked);
@@ -258,7 +269,7 @@ test('launch routes, account step-up, delivery and health telemetry', { skip: !c
   const remaining = Number((await request('/api/v1/openapi.json')).headers.get('ratelimit-remaining'));
   assert(remaining > 0);
   for (let i = 0; i < remaining; i++) assert.equal((await request('/api/v1/openapi.json')).status, 200);
-  const publicRate = await request('/api/v1/openapi.json', 'GET', undefined, { 'x-forwarded-for': '192.0.2.5' });
+  const publicRate = await request('/api/v1/openapi.json');
   assert.equal(publicRate.status, 429);
   assert.match(publicRate.headers.get('ratelimit')!, /r=0/);
   const queries = t.mock.method(db, 'query');
