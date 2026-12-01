@@ -245,4 +245,86 @@ export const migrations = [
   CREATE INDEX invite_mail_quota_recipient ON invite_mail_quota (recipient_hash, queued_at);
   CREATE INDEX invite_mail_quota_queued ON invite_mail_quota (queued_at);
   ` },
+  { version: 1001, sql: `
+  ALTER TABLE api_keys DROP CONSTRAINT api_keys_scopes,
+    ADD CONSTRAINT api_keys_scopes CHECK (scopes IS NULL OR (cardinality(scopes) > 0
+      AND scopes <@ ARRAY['read','charges:write','refunds:write','customers:write','billing:write','webhooks:read','payouts:write']::text[]));
+  CREATE TABLE sandbox_ledger_settings (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    fee_bps integer NOT NULL DEFAULT 0 CHECK (fee_bps BETWEEN 0 AND 10000),
+    settle_seconds integer NOT NULL DEFAULT 86400 CHECK (settle_seconds BETWEEN 0 AND 2592000)
+  );
+  INSERT INTO sandbox_ledger_settings DEFAULT VALUES;
+  CREATE TABLE balance_entries (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    merchant_id uuid NOT NULL REFERENCES merchants,
+    kind text NOT NULL CHECK (kind IN ('capture','fee','refund','dispute','dispute_reversal','payout')),
+    source_id uuid NOT NULL,
+    charge_id uuid,
+    amount_cents integer NOT NULL CHECK (
+      (kind IN ('capture','dispute_reversal') AND amount_cents >= 0)
+      OR (kind IN ('fee','refund','dispute','payout') AND amount_cents < 0)),
+    counter_account text NOT NULL,
+    counter_cents integer GENERATED ALWAYS AS (-amount_cents) STORED,
+    available_at timestamptz NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    UNIQUE (merchant_id, kind, source_id),
+    FOREIGN KEY (merchant_id, charge_id) REFERENCES charges (merchant_id, id)
+  );
+  CREATE INDEX balance_entries_merchant ON balance_entries (merchant_id, id DESC);
+  CREATE INDEX balance_entries_available ON balance_entries (merchant_id, available_at);
+  CREATE TRIGGER balance_entries_append_only BEFORE UPDATE OR DELETE OR TRUNCATE ON balance_entries
+    FOR EACH STATEMENT EXECUTE FUNCTION audit_log_append_only();
+  CREATE TABLE payouts (
+    id uuid PRIMARY KEY, merchant_id uuid NOT NULL REFERENCES merchants,
+    amount_cents integer NOT NULL CHECK (amount_cents > 0),
+    idempotency_key text NOT NULL, created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    UNIQUE (merchant_id, idempotency_key)
+  );
+  INSERT INTO balance_entries (merchant_id, kind, source_id, charge_id, amount_cents, counter_account, available_at, created_at)
+    SELECT merchant_id, 'capture', id, id, amount_cents, 'sandbox_clearing', updated_at, updated_at
+    FROM charges WHERE provider = 'sandbox' AND status IN ('approved','partially_refunded','refunded');
+  INSERT INTO balance_entries (merchant_id, kind, source_id, charge_id, amount_cents, counter_account, available_at, created_at)
+    SELECT r.merchant_id, 'refund', r.id, r.charge_id, -r.amount_cents, 'sandbox_clearing', r.created_at, r.created_at
+    FROM refunds r JOIN charges c ON c.merchant_id = r.merchant_id AND c.id = r.charge_id
+    WHERE c.provider = 'sandbox' AND r.status = 'approved';
+  CREATE FUNCTION lock_sandbox_balance(merchant uuid) RETURNS void LANGUAGE sql AS $lock$
+    SELECT pg_advisory_xact_lock(hashtextextended('sandbox-balance:' || merchant, 0));
+  $lock$;
+  CREATE FUNCTION post_sandbox_capture() RETURNS trigger LANGUAGE plpgsql AS $capture$
+  DECLARE settled timestamptz; fee integer;
+  BEGIN
+    IF NEW.provider <> 'sandbox' OR NEW.status <> 'approved' THEN RETURN NEW; END IF;
+    IF TG_OP = 'UPDATE' AND OLD.status = 'approved' THEN RETURN NEW; END IF;
+    PERFORM lock_sandbox_balance(NEW.merchant_id);
+    SELECT clock_timestamp() + make_interval(secs => settle_seconds),
+      (NEW.amount_cents::bigint * fee_bps / 10000)::integer INTO settled, fee FROM sandbox_ledger_settings;
+    INSERT INTO balance_entries (merchant_id, kind, source_id, charge_id, amount_cents, counter_account, available_at)
+      VALUES (NEW.merchant_id, 'capture', NEW.id, NEW.id, NEW.amount_cents, 'sandbox_clearing', settled);
+    IF fee > 0 THEN
+      INSERT INTO balance_entries (merchant_id, kind, source_id, charge_id, amount_cents, counter_account, available_at)
+        VALUES (NEW.merchant_id, 'fee', NEW.id, NEW.id, -fee, 'sandbox_revenue', settled);
+    END IF;
+    RETURN NEW;
+  END;
+  $capture$;
+  CREATE TRIGGER sandbox_capture AFTER INSERT OR UPDATE OF status ON charges
+    FOR EACH ROW EXECUTE FUNCTION post_sandbox_capture();
+  CREATE FUNCTION post_sandbox_refund() RETURNS trigger LANGUAGE plpgsql AS $refund$
+  DECLARE settled timestamptz;
+  BEGIN
+    IF NEW.status <> 'approved' THEN RETURN NEW; END IF;
+    IF TG_OP = 'UPDATE' AND OLD.status = 'approved' THEN RETURN NEW; END IF;
+    SELECT available_at INTO settled FROM balance_entries
+      WHERE merchant_id = NEW.merchant_id AND kind = 'capture' AND source_id = NEW.charge_id;
+    IF NOT FOUND THEN RETURN NEW; END IF;
+    PERFORM lock_sandbox_balance(NEW.merchant_id);
+    INSERT INTO balance_entries (merchant_id, kind, source_id, charge_id, amount_cents, counter_account, available_at)
+      VALUES (NEW.merchant_id, 'refund', NEW.id, NEW.charge_id, -NEW.amount_cents, 'sandbox_clearing', settled);
+    RETURN NEW;
+  END;
+  $refund$;
+  CREATE TRIGGER sandbox_refund AFTER INSERT OR UPDATE OF status ON refunds
+    FOR EACH ROW EXECUTE FUNCTION post_sandbox_refund();
+  ` },
 ];

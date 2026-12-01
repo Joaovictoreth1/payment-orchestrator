@@ -45,6 +45,12 @@ Em **Configurações → Autenticação em dois fatores**, digite a senha atual,
 
 ## API v1
 
+### Saldo e saques sandbox
+
+`GET /api/v1/balance` retorna centavos disponíveis e pendentes como strings inteiras; `GET /api/v1/balance-entries` lista o extrato paginado. Cada lançamento tem uma contrapartida de mesmo valor e sinal oposto. Capturas, tarifas e reembolsos aprovados são lançados na própria transação da cobrança. Cobranças do provedor integrado não entram no saldo sandbox.
+
+`POST /api/v1/payouts` simula um saque imediato do saldo disponível, exige `Idempotency-Key` e escopo `payouts:write`, e emite `payout.created`. Não há conta bancária nem movimentação real. `SANDBOX_FEE_BPS` (padrão 0, arredondado para baixo ao centavo) e `SANDBOX_SETTLEMENT_SECONDS` (padrão 86400) valem para novas capturas; configure os mesmos valores em todas as réplicas. Cobranças e reembolsos sandbox anteriores são importados como já liquidados e sem tarifa. Reembolsos seguem a liquidação da captura original, mas não devolvem a tarifa. Um reembolso posterior a um saque pode deixar o saldo negativo, o que impede novos saques até o saldo se recompor.
+
 Chaves existentes mantêm acesso completo. No painel, selecione `read` para consultas gerais, `charges:write` para cobranças e links, `refunds:write` para reembolsos, `customers:write` para cadastro de clientes, `billing:write` para planos, assinaturas e cupons ou `webhooks:read` para listar endpoints em `GET /api/v1/webhook-endpoints` sem expor segredos. Os escopos são independentes; operações de escrita não concedem leitura. Uma chave sem o escopo necessário recebe `403 insufficient_scope`; uma chave expirada não autentica. Configurar endpoints e reenviar entregas continua sendo exclusivo do painel.
 
 ### Cupons, retentativas e portal

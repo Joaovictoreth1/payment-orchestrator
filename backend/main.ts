@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { migrate, openDatabase } from './db.ts';
 import { reconcileOne } from './charges.ts';
 import { sendMailOne, smtp } from './email.ts';
+import { configureSandboxLedger } from './ledger.ts';
 import { createMetrics } from './metrics.ts';
 import { MercadoPago, sandbox } from './providers.ts';
 import { reconcileRefundOne } from './refunds.ts';
@@ -48,6 +49,7 @@ const log = (entry: Record<string, unknown>) => console.info(JSON.stringify(entr
 const db = openDatabase(databaseUrl);
 db.on('error', () => log({ event: 'database_idle_error' }));
 await migrate(db);
+await configureSandboxLedger(db, process.env.SANDBOX_FEE_BPS, process.env.SANDBOX_SETTLEMENT_SECONDS);
 if (!mail) log({ event: 'email_queued_only' });
 const server = createSaasServer({ db, providers, baseUrl, encryptionKey, mercado, mercadoSecret, log, metrics, metricsToken, trustProxy,
   dashboardDir: join(import.meta.dirname, 'public') });

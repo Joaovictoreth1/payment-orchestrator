@@ -1,0 +1,80 @@
+import assert from 'node:assert/strict';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { test } from 'node:test';
+import { session, signup } from '../backend/auth.ts';
+import { migrate, openDatabase } from '../backend/db.ts';
+import { configureSandboxLedger } from '../backend/ledger.ts';
+import { sandbox } from '../backend/providers.ts';
+import { createSaasServer } from '../backend/saas.ts';
+
+const connection = process.env.TEST_DATABASE_URL;
+test('sandbox balance settles net entries and serializes payouts against available funds', { skip: !connection }, async (t) => {
+  const schema = 'ledger_test_' + randomUUID().replaceAll('-', '');
+  const admin = openDatabase(connection!);
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  const url = new URL(connection!);
+  url.searchParams.set('options', `-c search_path=${schema}`);
+  const db = openDatabase(url.href);
+  t.after(async () => {
+    await db.end();
+    try { await admin.query(`DROP SCHEMA ${schema} CASCADE`); } finally { await admin.end(); }
+  });
+  await migrate(db);
+  const merchant = (await signup(db, 'merchant@example.test', 'sandbox-password-123'))!;
+  const other = (await signup(db, 'other@example.test', 'sandbox-password-123'))!;
+  const auth = { cookie: 'payment_session=' + await session(db, merchant), 'x-merchant-id': merchant };
+  const otherAuth = { cookie: 'payment_session=' + await session(db, other), 'x-merchant-id': other };
+  const baseUrl = 'http://127.0.0.1';
+  const encryptionKey = randomBytes(32);
+  const server = createSaasServer({ db, providers: { sandbox: sandbox(baseUrl, encryptionKey) }, baseUrl, encryptionKey });
+  server.listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await once(server, 'listening');
+  const address = server.address();
+  assert(address && typeof address !== 'string');
+  const origin = `${baseUrl}:${address.port}`;
+  const request = (route: string, data?: object, key: string = randomUUID(), headers: Record<string, string> = auth) => fetch(origin + route, {
+    headers: { ...headers, ...(data ? { 'content-type': 'application/json', 'idempotency-key': key } : {}) },
+    method: data ? 'POST' : 'GET', body: data && JSON.stringify(data),
+  });
+  const dashboard = '/dashboard/v1/';
+  const summary = async () => (await request(dashboard + 'balance')).json();
+  const capture = async () => {
+    const response = await request(dashboard + 'charges', { amount_cents: 1000, method: 'PIX' });
+    assert.equal(response.status, 201);
+    const charge = await response.json();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const checkout = await fetch(origin + new URL(charge.checkout_url).pathname, { method: 'POST', body: new URLSearchParams({ outcome: 'approved' }) });
+      assert.match(await checkout.text(), /Pagamento aprovado/);
+    }
+    return charge.id as string;
+  };
+  await configureSandboxLedger(db, '250', '86400');
+  const charge = await capture();
+  assert.deepEqual(await summary(), { currency: 'BRL', pending_cents: '975', available_cents: '0' });
+  assert.equal((await request(dashboard + 'payouts', { amount_cents: 1 })).status, 409);
+  const refund = () => request(dashboard + `charges/${charge}/refunds`, { amount_cents: 100 }, 'partial-refund');
+  assert.equal((await refund()).status, 201);
+  assert.equal((await refund()).status, 200);
+  assert.deepEqual(await summary(), { currency: 'BRL', pending_cents: '875', available_cents: '0' });
+  await configureSandboxLedger(db, '250', '0');
+  await capture();
+  const payout = (key: string, amount = 800) => request(dashboard + 'payouts', { amount_cents: amount }, key);
+  const attempts = await Promise.all(['first', 'second'].map(async (key) => ({ key, response: await payout(key) })));
+  assert.deepEqual(attempts.map(({ response }) => response.status).sort(), [201, 409]);
+  const winningKey = attempts.find(({ response }) => response.status === 201)!.key;
+  assert.equal((await payout(winningKey)).status, 200);
+  assert.equal((await payout(winningKey, 100)).status, 409);
+  assert.deepEqual(await summary(), { currency: 'BRL', pending_cents: '875', available_cents: '175' });
+  const { items } = await (await request(dashboard + 'balance-entries')).json();
+  assert.deepEqual(items.map(({ kind, amount_cents }: { kind: string; amount_cents: number }) => [kind, amount_cents]),
+    [['payout', -800], ['fee', -25], ['capture', 1000], ['refund', -100], ['fee', -25], ['capture', 1000]]);
+  for (const entry of items) assert.equal(entry.amount_cents + entry.counter_cents, 0);
+  assert.deepEqual(await (await request(dashboard + 'balance-entries', undefined, undefined, otherAuth)).json(), { items: [], next_offset: null });
+  await assert.rejects(db.query('DELETE FROM balance_entries'), /append-only/);
+  const readKey = await (await request(dashboard + 'api-keys', { name: 'Read', scopes: ['read'] })).json();
+  const denied = await request('/api/v1/payouts', { amount_cents: 1 }, 'no-payout', { authorization: 'Bearer ' + readKey.key });
+  assert.equal(denied.status, 403);
+  assert.equal((await denied.json()).code, 'insufficient_scope');
+});
