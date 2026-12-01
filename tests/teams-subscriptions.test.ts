@@ -38,7 +38,23 @@ test('the served OpenAPI 3.1 document covers every registered public method and 
     assert.equal(spec.openapi, '3.1.0');
     const documented = Object.entries(spec.paths).flatMap(([url, methods]) =>
       Object.keys(methods as object).map((method) => `${method.toUpperCase()} ${url}`));
-    assert.deepEqual(documented.sort(), publicRoutes.map((route) => `${route.method} /api/v1/${route.resource}`).sort());
+    assert.deepEqual(documented.filter((route) => route.includes(' /api/v1/')).sort(),
+      publicRoutes.map((route) => `${route.method} /api/v1/${route.resource}`).sort());
+    assert.deepEqual(documented.filter((route) => route.includes(' /dashboard/v1/')).sort(), [
+      'DELETE /dashboard/v1/customers/{id}/portal/{linkId}',
+      'GET /dashboard/v1/customers/{id}/portal',
+      'GET /dashboard/v1/report-settings',
+      'GET /dashboard/v1/search',
+      'POST /dashboard/v1/customers/{id}/portal',
+      'PUT /dashboard/v1/report-settings',
+    ]);
+    for (const [path, operations] of Object.entries(spec.paths)) {
+      if (path.startsWith('/dashboard/v1/')) {
+        for (const operation of Object.values(operations as Record<string, { security: unknown }>)) {
+          assert.deepEqual(operation.security, [{ dashboardSession: [] }]);
+        }
+      }
+    }
     for (const route of publicRoutes) assert.equal(matchPublicRoute(route.method, route.resource.replace('{id}', randomUUID())), route);
     for (const path of ['/api/v1/charges', '/api/v1/payment-links']) {
       const schema = spec.paths[path].post.requestBody.content['application/json'].schema;
