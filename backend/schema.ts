@@ -200,6 +200,41 @@ export const migrations = [
   CREATE TRIGGER count_webhook_attempts AFTER UPDATE OF attempts ON webhook_deliveries
     FOR EACH ROW EXECUTE FUNCTION count_payment_operation();
   `,
+  `
+  ALTER TABLE api_keys ADD COLUMN expires_at timestamptz, ADD COLUMN scopes text[],
+    ADD CONSTRAINT api_keys_scopes CHECK (scopes IS NULL OR (cardinality(scopes) > 0
+      AND scopes <@ ARRAY['read','charges:write','refunds:write','customers:write','billing:write']::text[]));
+  `,
+  `
+  CREATE TABLE coupons (
+    id uuid PRIMARY KEY, merchant_id uuid NOT NULL REFERENCES merchants ON DELETE CASCADE,
+    code text NOT NULL, kind text NOT NULL CHECK (kind IN ('percent','fixed')),
+    value integer NOT NULL CHECK (value > 0 AND (kind <> 'percent' OR value <= 100)),
+    periods integer CHECK (periods > 0),
+    max_redemptions integer CHECK (max_redemptions > 0),
+    redeemed integer NOT NULL DEFAULT 0,
+    expires_at timestamptz, archived_at timestamptz, created_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (merchant_id, code)
+  );
+  ALTER TABLE subscriptions ADD COLUMN coupon_code text, ADD COLUMN discount_kind text,
+    ADD COLUMN discount_value integer, ADD COLUMN discount_periods integer,
+    ADD COLUMN dunning_at timestamptz, ADD COLUMN dunning_started_at timestamptz,
+    ADD COLUMN dunning_attempt integer NOT NULL DEFAULT 0;
+  CREATE INDEX subscriptions_dunning_due ON subscriptions (dunning_at, id) WHERE dunning_at IS NOT NULL;
+  ALTER TABLE charges DROP CONSTRAINT charges_amount_cents_check,
+    ADD CONSTRAINT charges_amount_cents_check CHECK (amount_cents > 0 OR (amount_cents = 0 AND provider = 'sandbox' AND status = 'approved'));
+  `,
+  `
+  ALTER TABLE email_outbox ADD COLUMN sending_at timestamptz;
+  DROP INDEX email_outbox_due;
+  CREATE INDEX email_outbox_due ON email_outbox (next_attempt_at)
+    WHERE sent_at IS NULL AND sending_at IS NULL AND attempts < 8;
+  `,
+  `
+  ALTER TABLE api_keys DROP CONSTRAINT api_keys_scopes,
+    ADD CONSTRAINT api_keys_scopes CHECK (scopes IS NULL OR (cardinality(scopes) > 0
+      AND scopes <@ ARRAY['read','charges:write','refunds:write','customers:write','billing:write','webhooks:read']::text[]));
+  `,
   { version: 1000, sql: `
   CREATE TABLE invite_mail_quota (
     actor_id uuid NOT NULL,

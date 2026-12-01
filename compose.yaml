@@ -24,6 +24,7 @@ services:
       MERCADO_PAGO_ACCESS_TOKEN: ${MERCADO_PAGO_ACCESS_TOKEN:-}
       MERCADO_PAGO_WEBHOOK_SECRET: ${MERCADO_PAGO_WEBHOOK_SECRET:-}
       METRICS_TOKEN: ${METRICS_TOKEN:-}
+      TRUST_PROXY: ${TRUST_PROXY:-}
       SMTP_URL: ${SMTP_URL-smtp://mailpit:1025}
       SMTP_FROM: ${SMTP_FROM-Orquestrador <sandbox@example.test>}
     ports:

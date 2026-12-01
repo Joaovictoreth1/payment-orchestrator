@@ -31,6 +31,7 @@ Use `GET /live` para monitorar o processo sem consultar o banco. `GET /health` c
 | `SMTP_URL`, `SMTP_FROM` | Transporte e remetente. Use `smtps://` ou `smtp://` com STARTTLS fora do Mailpit local. |
 | `MAILPIT_PORT` | Porta da caixa de entrada local (padrão: 8025); publicada apenas no loopback. |
 | `METRICS_TOKEN` | Token Bearer para `/metrics`; gere com `openssl rand -hex 32`. Sem token, a rota fica indisponível. |
+| `TRUST_PROXY` | Lista opcional de CIDRs dos proxies de confiança. Vazio mantém o limite por IP da conexão. |
 
 ## Autenticação em dois fatores
 
@@ -39,12 +40,20 @@ Em **Configurações → Autenticação em dois fatores**, digite a senha atual,
 ## E-mail e observabilidade
 
 - O Compose usa Mailpit por padrão; consulte as mensagens de teste em <http://127.0.0.1:8025/>. Em Node nativo, sem configuração SMTP, os e-mails ficam na fila; para obter o mesmo comportamento no Compose, defina **ambas** as variáveis SMTP como vazias. Os convites continuam compartilháveis pelo link gerado no painel.
-- A aprovação de um pagamento gera comprovante de teste se houver e-mail do pagador ou do cliente vinculado. Convites e comprovantes são gravados na mesma transação da operação. Em uma janela de 24 horas, cada conta pode criar até 10 convites e cada endereço pode receber até 3, somando todos os lojistas. O worker tenta até oito vezes com espera exponencial e não envia convites expirados. Se o SMTP aceitar a mensagem mas o processo parar antes de gravar a confirmação, a retentativa poderá duplicá-la.
+- A aprovação de um pagamento gera comprovante de teste se houver e-mail do pagador ou do cliente vinculado. Convites e comprovantes são gravados na mesma transação da operação. Em uma janela de 24 horas, cada conta pode criar até 10 convites e cada endereço pode receber até 3, somando todos os lojistas. O worker persiste `sending_at` antes de falar com o SMTP e mantém o mesmo `Message-ID` em cada tentativa. Respostas SMTP 4xx geram até oito tentativas com espera exponencial. Se o resultado for incerto, a mensagem fica retida para conferência; verifique os registros do SMTP pelo `Message-ID` antes de reenfileirar. Uma queda antes do envio efetivo pode deixar uma mensagem sem entrega; liberar manualmente uma mensagem já aceita pode duplicá-la. Não há garantia de deduplicação no destinatário.
 - `GET /metrics` exige `Authorization: Bearer <token>`. Expõe contagem por status HTTP, histograma de duração e segundos desde o último ciclo bem-sucedido do worker. Os contadores de transições de cobrança e tentativas de webhooks são persistentes e começam na instalação da migração. Ao coletar múltiplas réplicas, não some as cópias desses contadores globais; as métricas HTTP e de worker são por processo.
 - As respostas trazem `X-Request-Id`, usado nos logs JSON. Os logs de requisição não incluem IP, URL, corpo, cabeçalhos do cliente nem credenciais. Em uma origem pública HTTPS, o servidor inclui HSTS; o proxy deve terminar TLS nessa configuração.
-- Limites por minuto e por processo: 15 requisições de autenticação/2FA por IP, 240 requisições públicas e de API por IP (antes da autenticação da chave) e 120 chamadas por chave válida da API. Uma resposta `429` inclui `Retry-After` e informações de limite. Se um limitador atingir 20 mil chaves na mesma janela, novas chaves passam a usar contadores compartilhados e podem dividir a cota. O servidor usa o IP da conexão direta, não confia em cabeçalhos de proxy e não compartilha os limites entre réplicas.
+- Limites por minuto e por processo: 15 requisições de autenticação/2FA por IP, 240 requisições públicas e de API por IP (antes da autenticação da chave), 30 requisições do portal por IP e 120 chamadas por chave válida da API. Uma resposta `429` inclui `Retry-After` e informações de limite. Após 20 mil chaves na mesma janela, novas chaves podem dividir contadores. Por padrão o IP da conexão direta é usado. Com `TRUST_PROXY`, o servidor lê `X-Forwarded-For` da direita para a esquerda até o primeiro endereço não confiável. Inclua apenas redes dedicadas aos seus proxies, garanta que o proxy de borda defina ou acrescente o IP real e bloqueie acesso direto à origem. Os limites não são compartilhados entre réplicas.
 
 ## API v1
+
+Chaves existentes mantêm acesso completo. No painel, selecione `read` para consultas gerais, `charges:write` para cobranças e links, `refunds:write` para reembolsos, `customers:write` para cadastro de clientes, `billing:write` para planos, assinaturas e cupons ou `webhooks:read` para listar endpoints em `GET /api/v1/webhook-endpoints` sem expor segredos. Os escopos são independentes; operações de escrita não concedem leitura. Uma chave sem o escopo necessário recebe `403 insufficient_scope`; uma chave expirada não autentica. Configurar endpoints e reenviar entregas continua sendo exclusivo do painel.
+
+### Cupons, retentativas e portal
+
+- Em **Cupons** ou `/api/v1/coupons`, cadastre descontos percentuais inteiros ou fixos em centavos. `periods: 1` vale para um período; `null` vale para todos. O cadastro aceita limite de resgates e expiração. Passe `coupon_code` ao criar a assinatura; editar ou arquivar o cupom não altera os descontos já concedidos. O desconto percentual é arredondado para baixo no centavo; um período gratuito não abre checkout.
+- Depois de uma recusa no checkout de assinatura, o worker notifica o cliente e agenda três retentativas sandbox (normalmente nos dias 1, 3 e 5, com pelo menos dois dias entre tentativas efetivas). O mesmo período e desconto são mantidos. Uma aprovação encerra as retentativas; se ainda estiver em atraso dois dias após a última tentativa, a assinatura é cancelada como não paga. Webhooks incluem `subscription.past_due`, `subscription.retry`, `subscription.active`, `subscription.unpaid` e `subscription.canceled`. Não há débito automático.
+- Em **Clientes → Ver histórico**, proprietários e administradores podem gerar um link assinado, válido por uma hora. O portal exibe apenas as últimas cem cobranças e assinaturas do cliente e permite agendar cancelamento. O link é uma credencial de acesso: compartilhe em privado e exclua a rota `/portal/` de logs de acesso do proxy. Não há revogação individual antes da expiração.
 
 ```sh
 BASE_URL=http://127.0.0.1:3000
@@ -64,6 +73,8 @@ curl --fail-with-body "$BASE_URL/api/v1/charges?limit=10&offset=0" \
 ```
 
 As coleções `charges` e `payment-links` também oferecem `GET /api/v1/<coleção>/<id>`. Os valores são em centavos de BRL. Abra o `checkout_url` para simular o pagamento. Cada link corresponde a uma cobrança, não a uma página reutilizável. Listagens retornam `items` e `next_offset` (ou `null`). O primeiro POST válido retorna `201`; repetir a mesma operação com a mesma chave retorna o registro existente com `200`; reutilizar a chave com outra operação ou valores retorna `409`.
+
+Links sandbox são assinados e permitem simular o pagamento sem login: compartilhe-os somente com o pagador. Chaves com escopos sem `charges:write` recebem `checkout_url: null`. Links antigos compostos só pelo ID não funcionam mais; consulte novamente a cobrança ou o link com uma chave autorizada ou pelo painel.
 
 ### Clientes e reembolsos
 
@@ -114,7 +125,7 @@ Eventos disponíveis: `subscription.created`, `subscription.billed`, `subscripti
 
 Em **Equipe**, gere um link para o e-mail do convidado e compartilhe-o por um canal privado. Ele aparece uma vez, expira em 24 horas e pode ser usado uma vez. O convidado pode criar sua conta ou aceitar com a conta existente desse e-mail. Quem criou a conta por convite pode usar o cadastro com o mesmo e-mail e senha para abrir seu próprio lojista, sem perder os acessos existentes. O seletor **Lojista** alterna entre os espaços da conta. As migrações preservam as credenciais e sessões existentes e atribuem a cada conta anterior a função de proprietário do respectivo lojista.
 
-Em **Auditoria**, filtre por ação e/ou UUID do ator. O registro inclui ator (usuário ou chave de API), IP da conexão, data e alvo. São registradas alterações efetivas de equipe, chaves e webhooks, novas solicitações de reembolso e novos reenvios. Não são armazenados segredos no histórico. Em ambientes com proxy, o IP é o da conexão direta, não um cabeçalho encaminhado. As assinaturas só geram cobranças sandbox e não fazem cobrança recorrente real.
+Em **Auditoria**, filtre por ação e/ou UUID do ator. O registro inclui ator (usuário ou chave de API), IP da conexão, data e alvo. São registradas alterações efetivas de equipe, chaves e webhooks, novas solicitações de reembolso, novos reenvios e geração de links do portal. Não são armazenados segredos no histórico. Em ambientes com proxy, a auditoria registra o IP da conexão direta, mesmo quando o limitador usa `TRUST_PROXY`. As assinaturas só geram cobranças sandbox e não fazem cobrança recorrente real.
 
 ## Arquitetura
 
