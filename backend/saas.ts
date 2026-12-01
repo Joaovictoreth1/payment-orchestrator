@@ -19,6 +19,8 @@ import { sandboxCheckoutUrl, validMercadoSignature, validSandboxCheckout, type M
 import { limiter } from './rate-limit.ts';
 import { publicRefund, refundCharge } from './refunds.ts';
 import { riskRules, saveRiskRules, validateRiskRules } from './risk.ts';
+import { revenueAnalytics } from './revenue.ts';
+import { languageLinks, selectLanguage, type Language } from './language.ts';
 import { boletoDetails, pixCode, pixSvg } from './sandbox-payment.ts';
 import { createRecipient, listRecipients, validateSplits } from './splits.ts';
 import { createSubscription, planFields, scheduleCancellation, subscriptionFields } from './subscriptions.ts';
@@ -146,21 +148,28 @@ function authCookie(req: IncomingMessage) {
   return req.headers.cookie?.split(';').map((part) => part.trim()).find((part) => part.startsWith('payment_session='))?.slice(16);
 }
 
-function checkout(res: ServerResponse, charge: Charge, brand: Awaited<ReturnType<typeof readBranding>>) {
-  const amount = (charge.amount_cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
-  const message = { pending: 'Aguardando pagamento', processing: 'Preparando cobrança', approved: 'Pagamento aprovado', declined: 'Pagamento recusado', unknown: 'Status desconhecido',
-    requires_review: 'Pagamento em análise', expired: 'Boleto vencido',
-    partially_refunded: 'Pagamento parcialmente reembolsado', refunded: 'Pagamento reembolsado' }[charge.status];
+function checkout(res: ServerResponse, charge: Charge, brand: Awaited<ReturnType<typeof readBranding>>, language: Language) {
+  const en = language === 'en';
+  const amount = (charge.amount_cents / 100).toLocaleString(language, { style: 'currency', currency: 'BRL' });
+  const messages = en ? { pending: 'Awaiting payment', processing: 'Preparing payment', approved: 'Payment approved', declined: 'Payment declined',
+    unknown: 'Unknown status', requires_review: 'Payment under review', expired: 'Boleto expired',
+    partially_refunded: 'Payment partly refunded', refunded: 'Payment refunded' }
+    : { pending: 'Aguardando pagamento', processing: 'Preparando cobrança', approved: 'Pagamento aprovado', declined: 'Pagamento recusado', unknown: 'Status desconhecido',
+      requires_review: 'Pagamento em análise', expired: 'Boleto vencido',
+      partially_refunded: 'Pagamento parcialmente reembolsado', refunded: 'Pagamento reembolsado' };
+  const title = en ? 'Sandbox checkout' : 'Checkout de teste';
+  const pay = en ? { PIX: 'Simulate Pix payment', BOLETO: 'Simulate Boleto payment', CARD: 'Simulate approval' }
+    : { PIX: 'Simular Pix pago', BOLETO: 'Simular boleto pago', CARD: 'Simular aprovação' };
   const buttons = charge.status === 'pending' ? `<form method="post">
-    <button name="outcome" value="approved">${{ PIX: 'Simular Pix pago', BOLETO: 'Simular boleto pago', CARD: 'Simular aprovação' }[charge.method]}</button>
-    <button name="outcome" value="declined">Simular recusa</button></form>` : '';
+    <button name="outcome" value="approved">${pay[charge.method]}</button>
+    <button name="outcome" value="declined">${en ? 'Simulate decline' : 'Simular recusa'}</button></form>` : '';
   const pix = charge.status === 'pending' && charge.method === 'PIX' ? pixCode(charge.id, charge.amount_cents) : null;
   const boleto = charge.status === 'pending' && charge.boleto_expires_at ? boletoDetails(charge.id, charge.amount_cents, charge.boleto_expires_at) : null;
-  const details = pix ? `<div class="stack checkout-payment">${pixSvg(pix)}<label>Pix copia e cola<textarea readonly rows="4">${pix}</textarea></label></div>`
-    : boleto ? `<div class="stack checkout-payment"><p>Vencimento: <time datetime="${boleto.due_date}">${boleto.due_date}</time> (UTC)</p>
-      <label>Linha digitável<input readonly value="${boleto.digitable_line}"></label>
-      <label>Código de barras<input readonly value="${boleto.barcode}"></label></div>` : '';
-  send(res, 200, `<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Checkout de teste</title><link rel="stylesheet" href="/assets/dashboard.css">${brandStyles(brand)}<main class="saas-shell"><section class="panel stack">${brandBadge(brand)}<h1>Checkout de teste</h1><p>Nenhum dinheiro será movimentado.</p><p>${amount} · ${{ PIX: 'Pix', CARD: 'Cartão', BOLETO: 'Boleto' }[charge.method]}</p><p role="status">${message}</p>${details}${buttons}</section></main></html>`, media.html, 'no-referrer', true);
+  const details = pix ? `<div class="stack checkout-payment">${pixSvg(pix)}<label>${en ? 'Pix copy and paste' : 'Pix copia e cola'}<textarea readonly rows="4">${pix}</textarea></label></div>`
+    : boleto ? `<div class="stack checkout-payment"><p>${en ? 'Due date' : 'Vencimento'}: <time datetime="${boleto.due_date}">${boleto.due_date}</time> (UTC)</p>
+      <label>${en ? 'Payment line' : 'Linha digitável'}<input readonly value="${boleto.digitable_line}"></label>
+      <label>${en ? 'Barcode' : 'Código de barras'}<input readonly value="${boleto.barcode}"></label></div>` : '';
+  send(res, 200, `<!doctype html><html lang="${language}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title><link rel="stylesheet" href="/assets/dashboard.css">${brandStyles(brand)}<main class="saas-shell"><section class="panel stack">${languageLinks(language)}${brandBadge(brand)}<h1>${title}</h1><p>${en ? 'No real money will move.' : 'Nenhum dinheiro será movimentado.'}</p><p>${amount} · ${{ PIX: 'Pix', CARD: en ? 'Card' : 'Cartão', BOLETO: 'Boleto' }[charge.method]}</p><p role="status">${messages[charge.status]}</p>${details}${buttons}</section></main></html>`, media.html, 'no-referrer', true);
 }
 
 export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashboardDir, mercado, mercadoSecret, log,
@@ -177,6 +186,15 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     if (!req.url?.startsWith('/')) throw new ApiError(404, 'Not found');
     const { pathname: path, searchParams } = new URL(req.url, baseUrl);
     const method = req.method;
+    const requestedLanguage = searchParams.get('lang');
+    const language = selectLanguage(requestedLanguage, req.headers.cookie, req.headers['accept-language']);
+    if (path === '/app' || path.startsWith('/checkout/') || path.startsWith('/portal/')) {
+      res.setHeader('Content-Language', language);
+      res.setHeader('Vary', 'Accept-Language, Cookie');
+      if (method === 'GET' && (requestedLanguage === 'en' || requestedLanguage === 'pt-BR')) {
+        res.setHeader('Set-Cookie', `payment_language=${language}; Path=/; SameSite=Lax; Max-Age=31536000${secure}`);
+      }
+    }
     const ip = clientIp(req.socket.remoteAddress, req.headers['x-forwarded-for'], trustProxy);
     const authEntry = ['/dashboard/v1/signup', '/dashboard/v1/login', '/dashboard/v1/accept-invite'].includes(path);
     const factorWrite = /^\/dashboard\/v1\/2fa\/(start|confirm|disable)$/.test(path);
@@ -197,7 +215,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         res.setHeader('Location', path);
         return send(res, 303, null);
       }
-      const html = await portalPage(db, context.merchant, context.customer);
+      const html = await portalPage(db, context.merchant, context.customer, language);
       if (!html) throw new ApiError(404, 'Portal link invalid or expired');
       return send(res, 200, html, media.html, 'strict-origin', true);
     }
@@ -215,7 +233,10 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       return send(res, 200, { status: 'ok' });
     }
     const asset = method === 'GET' && dashboardDir ? staticFiles.get(path) : undefined;
-    if (asset && dashboardDir) return send(res, 200, await readFile(join(dashboardDir, asset[0])), asset[1]);
+    if (asset && dashboardDir) {
+      const file = await readFile(join(dashboardDir, asset[0]));
+      return send(res, 200, path === '/app' ? file.toString().replace('lang="pt-BR"', `lang="${language}"`) : file, asset[1]);
+    }
     const [, brandHex] = /^\/assets\/checkout-brand\/([a-f0-9]{6})\.css$/.exec(path) ?? [];
     if (method === 'GET' && brandHex) {
       const color = '#' + brandHex;
@@ -248,15 +269,20 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     const [, checkoutId, signature] = /^\/checkout\/([^./]+)\.([^/]+)$/.exec(path) ?? [];
     if (checkoutId && uuid.test(checkoutId) && validSandboxCheckout(checkoutId, signature, encryptionKey)
       && (method === 'GET' || method === 'POST')) {
-      const { rows } = await db.query<Charge>("SELECT * FROM charges WHERE id = $1 AND provider = 'sandbox'", [checkoutId]);
+      const { rows } = await db.query<Charge & { boleto_is_due: boolean }>(
+        "SELECT *, boleto_expires_at <= statement_timestamp() AS boleto_is_due FROM charges WHERE id = $1 AND provider = 'sandbox'", [checkoutId]);
       const charge = rows[0];
       if (!charge) throw new ApiError(404, 'Not found');
       const brand = await readBranding(db, charge.merchant_id);
-      if (method === 'GET') return checkout(res, charge, brand);
+      if (method === 'GET') {
+        const display = charge.boleto_is_due && ['pending', 'processing', 'unknown', 'requires_review'].includes(charge.status)
+          ? { ...charge, status: 'expired' as const } : charge;
+        return checkout(res, display, brand, language);
+      }
       const result = new URLSearchParams(await read(req, 'application/x-www-form-urlencoded')).get('outcome');
       if (result !== 'approved' && result !== 'declined') throw new ApiError(400, 'Invalid outcome');
       if (charge.status !== 'processing') await applyResult(db, charge, { status: result }, encryptionKey, baseUrl);
-      return checkout(res, (await db.query<Charge>('SELECT * FROM charges WHERE id = $1', [checkoutId])).rows[0], brand);
+      return checkout(res, (await db.query<Charge>('SELECT * FROM charges WHERE id = $1', [checkoutId])).rows[0], brand, language);
     }
 
     const dashboard = path.startsWith('/dashboard/v1/');
@@ -398,6 +424,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
 
     const [collection, id, ...rest] = resource.split('/');
     if (id !== undefined && !uuid.test(id)) throw new ApiError(404, 'Not found');
+    if (resource === 'revenue' && method === 'GET') return send(res, 200, await revenueAnalytics(db, merchant));
     if (resource === 'recipients' && method === 'GET') {
       const paging = page(searchParams);
       const { rows } = await listRecipients(db, merchant, paging.limit + 1, paging.offset);

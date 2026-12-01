@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { selectLanguage } from '../backend/language.ts';
 import { boletoDetails, boletoMod10, boletoMod11, crc16Ccitt, pixCode } from '../backend/sandbox-payment.ts';
 
 test('boleto uses FEBRABAN field checks and the February 2025 factor reset', () => {
@@ -29,4 +30,11 @@ test('Pix copia e cola uses EMV TLVs and CRC-16/CCITT-FALSE', () => {
   assert.equal(fields.get('53'), '986');
   assert.equal(fields.get('54'), '123.45');
   assert.equal(fields.get('63'), crc16Ccitt(code.slice(0, -4)));
+});
+
+test('language selection prioritizes selector, then cookie, then a weighted Accept-Language', () => {
+  assert.equal(selectLanguage('pt-BR', 'payment_language=en', 'en-US'), 'pt-BR');
+  assert.equal(selectLanguage(null, 'payment_language=en; other=1', 'pt-BR'), 'en');
+  assert.equal(selectLanguage(null, undefined, 'es,en-GB;q=0.8,pt;q=0.5'), 'en');
+  assert.equal(selectLanguage(null, undefined, 'en;q=0,es'), 'pt-BR');
 });

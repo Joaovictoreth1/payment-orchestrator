@@ -495,4 +495,9 @@ export const migrations = [
   CREATE INDEX charges_boleto_expiry ON charges (boleto_expires_at, id)
     WHERE boleto_expires_at IS NOT NULL AND status IN ('processing','pending','unknown','requires_review');
   ` },
+  { version: 1009, sql: `
+  ALTER TABLE subscriptions ADD COLUMN canceled_at timestamptz;
+  UPDATE subscriptions SET canceled_at = '-infinity' WHERE status = 'canceled';
+  CREATE INDEX balance_entries_revenue ON balance_entries (merchant_id, created_at) WHERE kind IN ('capture','refund');
+  ` },
 ];

@@ -10,6 +10,7 @@ import { FieldError, fieldErrorProps, focusInvalid, Skeleton, ToastStack } from 
 import { Deliveries, Integrations, Payload } from './dashboard-integrations.jsx';
 import { Branding, Disputes, Ledger, Recipients } from './dashboard-ledger.jsx';
 import { Overview } from './dashboard-overview.jsx';
+import { Revenue } from './dashboard-revenue.jsx';
 import { PaymentDetails, PaymentForm, Payments, RefundForm } from './dashboard-payments.jsx';
 import { Quickstart } from './dashboard-quickstart.jsx';
 import { RiskRules } from './dashboard-risk.jsx';
@@ -18,7 +19,7 @@ import { AuditLog, InviteAccess, RoleSelect, roles, Team } from './dashboard-tea
 import './dashboard.css';
 
 const navigation = [
-  ['OPERAÇÃO', [['overview', 'Visão geral', 'grid'], ['charges', 'Cobranças', 'wallet'], ['payment-links', 'Links', 'link'], ['customers', 'Clientes', 'people'],
+  ['OPERAÇÃO', [['overview', 'Visão geral', 'grid'], ['revenue', 'Receita', 'grid'], ['charges', 'Cobranças', 'wallet'], ['payment-links', 'Links', 'link'], ['customers', 'Clientes', 'people'],
     ['plans', 'Planos', 'list'], ['subscriptions', 'Assinaturas', 'wallet'], ['coupons', 'Cupons', 'list'],
     ['ledger', 'Saldo e extrato', 'wallet'], ['recipients', 'Recebedores', 'people'], ['disputes', 'Contestações', 'list'], ['risk-rules', 'Risco', 'list']]],
   ['DESENVOLVEDOR', [['quickstart', 'Comece aqui', 'start'], ['api-reference', 'Documentação da API', 'start'], ['api-keys', 'Chaves de API', 'key'],
@@ -27,6 +28,19 @@ const navigation = [
   ['PREFERÊNCIAS', [['settings', 'Configurações', 'settings'], ['branding', 'Marca do checkout', 'settings']]],
 ];
 const labels = Object.fromEntries(navigation.flatMap(([, items]) => items.map(([key, label]) => [key, label])));
+const enLabels = { overview: 'Overview', revenue: 'Revenue', charges: 'Payments', 'payment-links': 'Payment links', customers: 'Customers',
+  plans: 'Plans', subscriptions: 'Subscriptions', coupons: 'Coupons', ledger: 'Balance and statement', recipients: 'Recipients', disputes: 'Disputes',
+  'risk-rules': 'Risk', quickstart: 'Quickstart', 'api-reference': 'API reference', 'api-keys': 'API keys', 'webhook-endpoints': 'Webhooks',
+  'webhook-deliveries': 'Deliveries', members: 'Team', 'audit-log': 'Audit log', settings: 'Settings', branding: 'Checkout branding' };
+const enGroups = { OPERAÇÃO: 'OPERATIONS', DESENVOLVEDOR: 'DEVELOPER', EQUIPE: 'TEAM', PREFERÊNCIAS: 'PREFERENCES' };
+
+function LanguageSelect({ language }) {
+  return <label>{language === 'en' ? 'Language' : 'Idioma'}<select value={language} onChange={(event) => {
+    const url = new URL(location.href);
+    url.searchParams.set('lang', event.target.value);
+    location.assign(url.href);
+  }}><option value="pt-BR">Português</option><option value="en">English</option></select></label>;
+}
 const paths = {
   grid: 'M3 3h7v7H3zm11 0h7v7h-7zM3 14h7v7H3zm11 0h7v7h-7z',
   wallet: 'M3 6h18v13H3zM3 10h18M7 15h4',
@@ -42,7 +56,8 @@ function icon(name) {
   return <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]} /></svg>;
 }
 
-function Access({ onAccess }) {
+function Access({ onAccess, language }) {
+  const en = language === 'en';
   const [signup, setSignup] = useState(() => new URLSearchParams(location.search).get('signup') === '1');
   const [stepUp, setStepUp] = useState(false);
   const [message, setMessage] = useState('');
@@ -73,23 +88,24 @@ function Access({ onAccess }) {
   }
   return <main className="access">
     <div className="access-intro">
-      <a href="/">← Página inicial</a>
-      <p className="eyebrow">ORQUESTRADOR / PAGAMENTOS</p>
-      <h1>Seu controle de pagamentos começa aqui.</h1><p>Gerencie cobranças, links e integrações em um ambiente seguro de testes.</p>
-      <span className="badge">SANDBOX · SEM DINHEIRO REAL</span>
+      <a href="/">{en ? '← Home' : '← Página inicial'}</a>
+      <p className="eyebrow">{en ? 'ORQUESTRADOR / PAYMENTS' : 'ORQUESTRADOR / PAGAMENTOS'}</p>
+      <h1>{en ? 'Manage your payments in one place.' : 'Seu controle de pagamentos começa aqui.'}</h1>
+      <p>{en ? 'Manage payments, links and integrations in a sandbox.' : 'Gerencie cobranças, links e integrações em um ambiente seguro de testes.'}</p>
+      <span className="badge">{en ? 'SANDBOX · NO REAL MONEY' : 'SANDBOX · SEM DINHEIRO REAL'}</span>
     </div>
-    <section className="panel"><h2>{signup ? 'Criar conta de lojista' : 'Acessar o painel'}</h2>
+    <section className="panel"><LanguageSelect language={language} /><h2>{en ? signup ? 'Create a merchant account' : 'Sign in' : signup ? 'Criar conta de lojista' : 'Acessar o painel'}</h2>
       <form className="stack" onSubmit={submit} noValidate>
-        <label>E-mail<input name="email" type={signup ? 'email' : 'text'} inputMode="email" autoComplete="username" maxLength={254} required {...fieldErrorProps('email', errors)} />
+        <label>{en ? 'Email' : 'E-mail'}<input name="email" type={signup ? 'email' : 'text'} inputMode="email" autoComplete="username" maxLength={254} required {...fieldErrorProps('email', errors)} />
           {createElement(FieldError, { name: 'email', message: errors.email })}</label>
-        <label>Senha<input name="password" type="password" autoComplete={signup ? 'new-password' : 'current-password'} minLength={signup ? 12 : 1}
+        <label>{en ? 'Password' : 'Senha'}<input name="password" type="password" autoComplete={signup ? 'new-password' : 'current-password'} minLength={signup ? 12 : 1}
           maxLength={128} required {...fieldErrorProps('password', errors, signup ? 'password-hint' : undefined)} />
           {createElement(FieldError, { name: 'password', message: errors.password })}</label>
-        {signup && <p id="password-hint" className="muted">Use pelo menos 12 caracteres.</p>}
-        {stepUp && <label>Código do autenticador ou de recuperação<input name="code" autoComplete="one-time-code" maxLength={24} /></label>}
-        <button className="primary" disabled={busy}>{signup ? 'Criar conta' : 'Entrar'}</button>
+        {signup && <p id="password-hint" className="muted">{en ? 'Use at least 12 characters.' : 'Use pelo menos 12 caracteres.'}</p>}
+        {stepUp && <label>{en ? 'Authenticator or recovery code' : 'Código do autenticador ou de recuperação'}<input name="code" autoComplete="one-time-code" maxLength={24} /></label>}
+        <button className="primary" disabled={busy}>{en ? signup ? 'Create account' : 'Sign in' : signup ? 'Criar conta' : 'Entrar'}</button>
       </form>
-      <button className="text-button" disabled={busy} onClick={() => { setSignup(!signup); setStepUp(false); setMessage(''); setErrors({}); }}>{signup ? 'Já tenho uma conta' : 'Criar uma conta'}</button>
+      <button className="text-button" disabled={busy} onClick={() => { setSignup(!signup); setStepUp(false); setMessage(''); setErrors({}); }}>{en ? signup ? 'I already have an account' : 'Create an account' : signup ? 'Já tenho uma conta' : 'Criar uma conta'}</button>
       {message && <p role="alert" className="notice error">{message}</p>}
     </section>
   </main>;
@@ -137,7 +153,9 @@ function MerchantSelect({ merchant, onSwitch, busy }) {
   </select></label>;
 }
 
-function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setTheme }) {
+function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setTheme, language }) {
+  const en = language === 'en';
+  const screenLabels = en ? enLabels : labels;
   const [view, setView] = useState(stateFromLocation);
   const { screen, selected } = view;
   const canWrite = merchant.role !== 'viewer';
@@ -326,32 +344,34 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
   return <div className="app" onKeyDown={(event) => {
     if (event.key === 'Escape' && mobile) { setMobile(false); menu.current?.focus(); }
   }}>
-    <a className="skip-link" href="#painel">Ir para o conteúdo</a>
+    <a className="skip-link" href="#painel">{en ? 'Skip to content' : 'Ir para o conteúdo'}</a>
     <aside className={mobile ? 'sidebar sidebar-open' : 'sidebar'} id="navigation">
       <div className="brand"><span className="brand-icon" aria-hidden="true">O</span><div>Orquestrador<small>PAYMENT WORKSPACE</small></div></div>
-      <nav aria-label="Áreas do painel">{navigation.filter(([, entries]) => entries.some(([value]) => accessible(value))).map(([group, entries]) => <div className="nav-group" key={group}>
-        <p>{group}</p>{entries.filter(([value]) => accessible(value)).map(([value, label, symbol]) => <button className="secondary nav-button" key={value}
-          aria-pressed={screen === value} onClick={() => go(value)}>{icon(symbol)}{label}</button>)}</div>)}</nav>
-      <div className="sidebar-footer"><span className="badge">SANDBOX</span><p>Operações de teste, sem transações reais.</p></div>
+      <nav aria-label={en ? 'Dashboard sections' : 'Áreas do painel'}>{navigation.filter(([, entries]) => entries.some(([value]) => accessible(value))).map(([group, entries]) => <div className="nav-group" key={group}>
+        <p>{en ? enGroups[group] : group}</p>{entries.filter(([value]) => accessible(value)).map(([value, , symbol]) => <button className="secondary nav-button" key={value}
+          aria-pressed={screen === value} onClick={() => go(value)}>{icon(symbol)}{screenLabels[value]}</button>)}</div>)}</nav>
+      <div className="sidebar-footer"><span className="badge">SANDBOX</span><p>{en ? 'Test operations only. No real transactions.' : 'Operações de teste, sem transações reais.'}</p></div>
     </aside>
     <div className="workspace">
       <header className="topbar">
         <button ref={menu} className="secondary menu-button" aria-expanded={mobile} aria-controls="navigation" onClick={toggleMenu}>☰ Menu</button>
-        <span className="breadcrumb">Workspace <span>/</span> {labels[screen]}</span>
+        <span className="breadcrumb">Workspace <span>/</span> {screenLabels[screen]}</span>
         <div className="profile"><span className="badge"><span aria-hidden="true">●</span> Sandbox</span>
+          <LanguageSelect language={language} />
           <span className="avatar" aria-hidden="true">{merchant.email.slice(0, 2).toUpperCase()}</span>
           <span className="merchant" title={merchant.email}>{merchant.email}</span>
           {merchant.merchants.length > 1 && createElement(MerchantSelect, { merchant, busy, onSwitch: (id) => run(() => onSwitch(id)) })}
-          <button className="secondary" disabled={busy} onClick={() => run(async () => { await api('logout', { method: 'POST' }); onLogout(); })}>Sair</button></div>
+          <button className="secondary" disabled={busy} onClick={() => run(async () => { await api('logout', { method: 'POST' }); onLogout(); })}>{en ? 'Sign out' : 'Sair'}</button></div>
       </header>
       <main id="painel" className="content" tabIndex="-1">
-        <div className="page-title"><div><p className="eyebrow">PAINEL DO LOJISTA</p><h1 ref={heading} tabIndex="-1">{labels[screen]}</h1></div>
-          {!['settings', 'quickstart'].includes(screen) && <button className="secondary" onClick={reload}>↻ Atualizar</button>}</div>
+        <div className="page-title"><div><p className="eyebrow">{en ? 'MERCHANT DASHBOARD' : 'PAINEL DO LOJISTA'}</p><h1 ref={heading} tabIndex="-1">{screenLabels[screen]}</h1></div>
+          {!['settings', 'quickstart'].includes(screen) && <button className="secondary" onClick={reload}>{en ? '↻ Refresh' : '↻ Atualizar'}</button>}</div>
         {!activeModal && error && <p role="alert" className="notice error">{error}</p>}
         {!accessible(screen) && <p className="notice error" role="alert">Você não tem acesso a esta área.</p>}
         {!current && accessible(screen) && createElement(Skeleton, { overview: screen === 'overview' })}
         {current?.error && <p className="notice error" role="alert">Não foi possível carregar. {current.error} Tente atualizar.</p>}
-        {data && screen === 'overview' && createElement(Overview, { data, onCharges: () => go('charges'), onCreate: canWrite ? () => createPayment('charges') : null })}
+        {data && screen === 'overview' && createElement(Overview, { data, language, onCharges: () => go('charges'), onCreate: canWrite ? () => createPayment('charges') : null })}
+        {data && screen === 'revenue' && createElement(Revenue, { data, language })}
         {data && ['charges', 'payment-links'].includes(screen) && createElement(Payments, { key: screen, data, screen, copy, open: openRecord, onCreate: canWrite ? () => createPayment(screen) : null,
           filters: view.filters, index: view.page,
           onFilter: (key, value) => navigate((current) => current.screen === screen
@@ -477,6 +497,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
 }
 
 function App() {
+  const language = document.documentElement.lang;
   const [merchant, setMerchant] = useState(undefined);
   const [error, setError] = useState('');
   const [invite, setInvite] = useState(() => /^#invite=([\w-]{43})$/.exec(location.hash)?.[1]);
@@ -522,8 +543,8 @@ function App() {
       try { await api('logout', { method: 'POST' }); setMerchant(null); } catch (failure) { setError(failure.message); }
     }}>Sair</button></section></main>;
   return merchant ? createElement(Workspace, { key: `${merchant.id}:${merchant.role}`, merchant, onSwitch: switchMerchant, refreshAccount,
-    onLogout: () => setMerchant(null), theme, setTheme })
-    : <>{error && <p className="initial" role="alert">{error}</p>}{createElement(Access, { onAccess: (account) => { setError(''); setMerchant(account); } })}</>;
+    onLogout: () => setMerchant(null), theme, setTheme, language })
+    : <>{error && <p className="initial" role="alert">{error}</p>}{createElement(Access, { language, onAccess: (account) => { setError(''); setMerchant(account); } })}</>;
 }
 
 createRoot(document.getElementById('root')).render(createElement(App));

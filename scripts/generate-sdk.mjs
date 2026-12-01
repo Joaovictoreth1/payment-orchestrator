@@ -21,7 +21,7 @@ function type(schema) {
     }
     return object;
   }
-  return ({ integer: 'number', boolean: 'boolean', string: 'string', null: 'null', object: 'Record<string, unknown>' })[schema.type] ?? 'unknown';
+  return ({ integer: 'number', number: 'number', boolean: 'boolean', string: 'string', null: 'null', object: 'Record<string, unknown>' })[schema.type] ?? 'unknown';
 }
 
 const spec = openApi();
