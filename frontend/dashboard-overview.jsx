@@ -1,14 +1,14 @@
 import { useState } from 'react';
-import { approvedTrend, currency } from './dashboard-data.ts';
+import { approvedTrend, currency, paidStatuses } from './dashboard-data.ts';
 
 export function Overview({ data, onCharges, onCreate }) {
   const [focused, setFocused] = useState(null);
   const [hovered, setHovered] = useState(null);
   const byStatus = Object.fromEntries(data.metrics.map((row) => [row.status, row]));
-  const approved = byStatus.approved?.count ?? 0;
+  const approved = paidStatuses.reduce((total, status) => total + (byStatus[status]?.count ?? 0), 0);
   const declined = byStatus.declined?.count ?? 0;
   const open = ['pending', 'processing', 'unknown'].reduce((sum, key) => sum + (byStatus[key]?.count ?? 0), 0);
-  const volume = Number(byStatus.approved?.amount_cents ?? 0);
+  const volume = paidStatuses.reduce((total, status) => total + Number(byStatus[status]?.amount_cents ?? 0), 0);
   const total = approved + declined + open;
   const rate = approved + declined ? new Intl.NumberFormat('pt-BR', { style: 'percent', maximumFractionDigits: 1 }).format(approved / (approved + declined)) : '—';
   const stats = [

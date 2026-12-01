@@ -50,19 +50,45 @@ curl --fail-with-body "$BASE_URL/api/v1/charges?limit=10&offset=0" \
 
 As coleções `charges` e `payment-links` também oferecem `GET /api/v1/<coleção>/<id>`. Os valores são em centavos de BRL. Abra o `checkout_url` para simular o pagamento. Cada link corresponde a uma cobrança, não a uma página reutilizável. Listagens retornam `items` e `next_offset` (ou `null`). O primeiro POST válido retorna `201`; repetir a mesma operação com a mesma chave retorna o registro existente com `200`; reutilizar a chave com outra operação ou valores retorna `409`.
 
+### Clientes e reembolsos
+
+| Endpoint | Uso |
+|---|---|
+| `POST /api/v1/customers` | Cadastro com `name`, `email` e `document` opcional. |
+| `GET /api/v1/customers` | Lista paginada de clientes do lojista. |
+| `GET /api/v1/customers/:id` | Cadastro, total de operações, valores brutos pagos e reembolsados (centavos em strings) e histórico paginado de cobranças e links. |
+| `POST /api/v1/charges/:id/refunds` | Reembolso total ou parcial de pagamento aprovado. Requer `Idempotency-Key`. |
+
+Ao criar uma cobrança ou link, envie `customer_id` para associar um cliente do mesmo lojista. A associação não substitui o `payer_email` exigido pelo Pix do Mercado Pago. No painel, abra **Clientes** para consultar o histórico ou cadastre um cliente e selecione-o ao criar uma operação.
+
+```sh
+curl --fail-with-body "$BASE_URL/api/v1/charges/$CHARGE_ID/refunds" \
+  -H "Authorization: Bearer $API_KEY" \
+  -H 'Content-Type: application/json' -H 'Idempotency-Key: reembolso-42' \
+  -d '{"amount_cents":500}'
+```
+
+Envie `{}` para reembolsar todo o saldo disponível. Reembolsos aprovados mudam o status da cobrança para `partially_refunded` ou `refunded` e emitem `charge.refunded`. Reembolsos que excedam o saldo disponível ou tentativas sobre cobranças não aprovadas retornam `409`. O mesmo pedido com a mesma chave retorna o reembolso já registrado. A resposta inclui o status do reembolso: `approved`, `failed` ou `pending`. Se o Mercado Pago não confirmar o resultado, a API retorna `202` com `pending` e reserva o valor. O worker consulta o reembolso no Mercado Pago; se ainda não recebeu o ID do provedor, repete a solicitação com a mesma chave de idempotência. Um resultado confirmado atualiza a cobrança ou libera a reserva se o reembolso for recusado. Reenvie o pedido original com a mesma chave da API para consultar o estado; não use uma chave nova para a mesma operação. O painel permite iniciar o reembolso e consultar os 100 eventos mais recentes nos detalhes da cobrança.
+
+### Reenvio de webhook e início rápido
+
+Na tela **Entregas**, **Reenviar** agenda uma nova entrega para um endpoint ativo, sem alterar a original. O evento mantém o ID e o corpo e recebe uma nova assinatura no envio. A rota `POST /dashboard/v1/webhook-deliveries/:id/resend` exige sessão do painel (não aceita chave de API) e permite até 10 novos reenvios por minuto por lojista. Se já houver um reenvio pendente para o mesmo evento e endpoint, a rota retorna esse reenvio com `200` em vez de criar outro com `201`.
+
+Em **Comece aqui**, copie exemplos de criação de cobrança com curl, Node.js e Python e de verificação de HMAC sobre o corpo bruto. Os exemplos usam `sk_test_...`, nunca uma chave real.
+
 ## Arquitetura
 
 - **React + esbuild:** painel de mesma origem com cadastro, login, métricas, criação e consulta de cobranças e links, chaves, endpoints e histórico de entregas.
 - **Node.js + TypeScript:** API HTTP com chave Bearer e API do painel com cookie de sessão. Senhas usam scrypt com salt; sessões e chaves de API ficam armazenadas como hashes. As consultas autenticadas são escopadas pelo ID do lojista.
 - **PostgreSQL:** migrações versionadas, cobranças e idempotência persistente. A cobrança e a primeira notificação são gravadas antes de chamar o provedor; a transação protege chaves idempotentes concorrentes.
 - **Provedores:** sandbox local e Mercado Pago opcional. Para Mercado Pago use `provider: "mercado_pago"`; Pix exige `payer_email` de teste e usa Payments API, e cartão usa Checkout Pro hospedado. No Mercado Pago configure notificações de pagamentos para `/webhooks/mercado-pago` na sua origem HTTPS. A API verifica a assinatura e consulta o pagamento no provedor antes de atualizar a cobrança. Um timeout deixa o status `unknown`; o worker consulta o mesmo provedor pela referência externa, sem reenviar a cobrança a outro provedor.
-- **Webhooks do lojista:** o worker entrega `charge.created` e `charge.updated` a destinos HTTPS públicos. O header `X-Payment-Signature: t=<segundos Unix>,v1=<hex>` contém HMAC-SHA256 de `timestamp.corpo_bruto`. Verifique o timestamp e compare a assinatura em tempo constante; use o ID do evento para deduplicar. Entrega é pelo menos uma vez, sem garantia de ordem; tentativas não-2xx ou falhas são reagendadas com backoff de 15 segundos, dobrando a cada falha, até seis tentativas no total.
+- **Webhooks do lojista:** o worker entrega `charge.created`, `charge.updated` e `charge.refunded` a destinos HTTPS públicos. O header `X-Payment-Signature: t=<segundos Unix>,v1=<hex>` contém HMAC-SHA256 de `timestamp.corpo_bruto`. Verifique o timestamp e compare a assinatura em tempo constante; use o ID do evento para deduplicar. Entrega é pelo menos uma vez, sem garantia de ordem; tentativas não-2xx ou falhas são reagendadas com backoff de 15 segundos, dobrando a cada falha, até seis tentativas no total.
 
 ## Segurança e limites
 
 Não envie PAN, CVV, dados reais ou credenciais de produção. O checkout local é acessível a quem possui a URL, apenas para simulação. O app usa verificações de origem no painel, resolução de DNS com validação de IP para entrega de webhooks e não segue redirecionamentos de webhook. Preserve a chave de criptografia do ambiente e os segredos de cada endpoint fora do Git.
 
-Este MVP não é indicado para produção: ainda não tem onboarding de contas Mercado Pago por lojista (a configuração de teste é do ambiente), recuperação de senha, reembolsos, nem políticas de retenção e operação de filas. Após um timeout, o checkout de cartão pode ficar `unknown` se nenhuma transação tiver sido registrada; não crie outra cobrança só para destravar o status. Os testes do adaptador usam HTTP simulado, sem certificar a integração com uma conta externa.
+Este MVP não é indicado para produção: ainda não tem onboarding de contas Mercado Pago por lojista (a configuração de teste é do ambiente), recuperação de senha nem políticas de retenção e operação de filas. Após um timeout, o checkout de cartão pode ficar `unknown` se nenhuma transação tiver sido registrada; não crie outra cobrança só para destravar o status. Use dados fictícios nos cadastros de clientes. Os testes do adaptador usam HTTP simulado, sem certificar a integração com uma conta externa.
 
 ## Verificação
 

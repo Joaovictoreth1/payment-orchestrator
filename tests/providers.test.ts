@@ -12,6 +12,17 @@ const remote = {
   point_of_interaction: { transaction_data: { ticket_url: 'https://www.mercadopago.com.br/pix/123' } },
 };
 
+test('Mercado Pago refunds against the payment ID with the same provider idempotency key', async () => {
+  const adapter = new MercadoPago('TEST-example', base, async (url, options) => {
+    assert.equal(url, 'https://api.mercadopago.com/v1/payments/123/refunds');
+    assert.equal(options?.method, 'POST');
+    assert.equal(new Headers(options?.headers).get('x-idempotency-key'), 'refund-id');
+    assert.deepEqual(JSON.parse(String(options?.body)), { amount: 6.25 });
+    return Response.json({ id: 456, amount: 6.25, status: 'approved' });
+  });
+  assert.deepEqual(await adapter.refund('123', 625, 'refund-id'), { status: 'approved', provider_id: '456' });
+});
+
 test('Mercado Pago Pix creates a payment, then searches by the same external reference', async () => {
   const fetcher: typeof fetch = async (url, options) => {
     const headers = new Headers(options?.headers);
