@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { digest, session as issueSession, signup } from '../backend/auth.ts';
@@ -24,6 +25,18 @@ test('TOTP matches the RFC 6238 SHA-1 vectors', () => {
 test('SMTP rejects a previously queued recipient that is not a single mailbox', async () => {
   const send = smtp('smtp://127.0.0.1:1', 'sender@example.test')!;
   await assert.rejects(send({ to: 'billing,team@example.test', subject: 'Fixture', text: 'Fixture', messageId: '<fixture@example.test>' }), /^Error: Invalid email recipient$/);
+});
+
+test('SMTP connects to an IPv6 literal', async (t) => {
+  const server = createServer((socket) => socket.end('554 Fixture reached\r\n'));
+  server.listen(0, '::1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const address = server.address();
+  assert(address && typeof address !== 'string');
+  const send = smtp(`smtp://[::1]:${address.port}`, 'sender@example.test')!;
+  await assert.rejects(send({ to: 'payer@example.test', subject: 'Fixture', text: 'Fixture', messageId: '<fixture@example.test>' }),
+    { responseCode: 554 });
 });
 
 const connection = process.env.TEST_DATABASE_URL;
