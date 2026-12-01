@@ -105,17 +105,18 @@ for (const [resource, body, table] of [
   }
 });
 
-test('teams enforce roles, one-use invites, tenant switching and append-only audit; subscription periods bill once', { skip: !connection }, async () => {
+test('teams enforce roles, one-use invites, tenant switching and append-only audit; subscription periods bill once', { skip: !connection }, async (t) => {
   const db = openDatabase(connection!);
   await migrate(db);
   const app = await serve(db);
   const merchants = new Map<string, string>();
-  const req = (resource: string, { cookie, data, method = data ? 'POST' : 'GET', key,
+  const req = (resource: string, { cookie, data, method = data ? 'POST' : 'GET', key, idempotency,
     merchant = cookie ? merchants.get(cookie) : undefined }: {
-    cookie?: string; data?: object; method?: string; key?: string; merchant?: string | null;
+    cookie?: string; data?: object; method?: string; key?: string; idempotency?: string; merchant?: string | null;
   } = {}) => fetch(app.url + (key ? '/api/v1/' : '/dashboard/v1/') + resource, {
     method, headers: { ...(cookie ? { Cookie: cookie } : {}), ...(data ? { 'Content-Type': 'application/json' } : {}),
-      ...(key ? { Authorization: `Bearer ${key}` } : {}), ...(merchant ? { 'X-Merchant-Id': merchant } : {}) }, body: data ? JSON.stringify(data) : undefined,
+      ...(key ? { Authorization: `Bearer ${key}` } : {}), ...(merchant ? { 'X-Merchant-Id': merchant } : {}),
+      ...(idempotency ? { 'Idempotency-Key': idempotency } : {}) }, body: data ? JSON.stringify(data) : undefined,
   });
   const cookieOf = (response: Response) => response.headers.get('set-cookie')!.split(';')[0];
   async function signup() {
@@ -250,6 +251,35 @@ test('teams enforce roles, one-use invites, tenant switching and append-only aud
     const billedCharge = await (await req(`charges/${initialPeriod.current_charge_id}`, { key: key.key })).json();
     assert.equal(billedCharge.amount_cents, 2500);
     assert.equal(new URL(billedCharge.checkout_url).pathname.split('.').at(0), `/checkout/${billedCharge.id}`);
+    await t.test('dashboard viewers receive payment details, but not checkout credentials', async () => {
+      const viewer = guest;
+      assert.equal((await req('switch-merchant', { cookie: viewer, data: { merchant_id: a.id } })).status, 204);
+      const read = async (resource: string, cookie = viewer) => {
+        const response = await req(resource, { cookie });
+        assert.equal(response.status, 200, resource);
+        return response.json();
+      };
+      const details = await read(`charges/${billedCharge.id}`);
+      assert.equal(details.id, billedCharge.id);
+      assert.ok(details.checkout_url === null, 'Viewer received a checkout credential');
+      assert.equal((await read('charges')).items.find((row: { id: string }) => row.id === billedCharge.id).checkout_url, null);
+      assert.equal((await read(`customers/${customer.id}`)).charges.items[0].checkout_url, null);
+      const createdLink = await req('payment-links', { cookie: admin, idempotency: randomUUID(),
+        data: { provider: 'sandbox', method: 'PIX', amount_cents: 2500 } });
+      assert.equal(createdLink.status, 201);
+      const link = await createdLink.json();
+      assert.equal((await read(`payment-links/${link.id}`)).checkout_url, null);
+      assert.equal((await read('payment-links')).items[0].checkout_url, null);
+      const deliveries = (cookie?: string) => read('webhook-deliveries?limit=100', cookie);
+      const billed = async (cookie?: string) => (await deliveries(cookie)).items.find(
+        (row: { event: { type: string } }) => row.event.type === 'subscription.billed').event.data.charge;
+      assert.equal((await billed()).id, billedCharge.id);
+      assert.equal((await billed()).checkout_url, undefined);
+      assert.ok((await billed(admin)).checkout_url);
+      const created = (await deliveries()).items.find((row: { event: { type: string; data: { id: string } } }) =>
+        row.event.type === 'charge.created' && row.event.data.id === billedCharge.id).event.data;
+      assert.equal(created.checkout_url, undefined);
+    });
     const checkout = async (id: string, outcome: string) => {
       const { checkout_url } = await (await req(`charges/${id}`, { key: key.key })).json();
       return fetch(app.url + new URL(checkout_url).pathname, {
