@@ -136,6 +136,12 @@ function role(value: unknown): Role {
   throw new ApiError(400, 'Invalid role');
 }
 
+async function requireIntegrationWriter(client: PoolClient, merchant: string, user: string) {
+  const allowed = await client.query(`SELECT 1 FROM merchant_members
+    WHERE merchant_id = $1 AND user_id = $2 AND role IN ('owner', 'admin') FOR SHARE`, [merchant, user]);
+  if (!allowed.rowCount) throw new ApiError(403, 'Admin or owner role required');
+}
+
 function page(search: URLSearchParams) {
   const limit = Number(search.get('limit') ?? 25);
   const offset = Number(search.get('offset') ?? 0);
@@ -852,9 +858,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
           || scopes.some((item) => !apiScopes.includes(item)))) throw new ApiError(400, 'Invalid scopes');
         const expiry = optionalExpiry(input.expires_at);
         return send(res, 201, await transaction(db, async (client) => {
-          const allowed = await client.query(`SELECT 1 FROM merchant_members
-            WHERE merchant_id = $1 AND user_id = $2 AND role IN ('owner', 'admin') FOR SHARE`, [merchant, actor.id]);
-          if (!allowed.rowCount) throw new ApiError(403, 'Admin or owner role required');
+          await requireIntegrationWriter(client, merchant, actor.id);
           const key = await createApiKey(client, merchant, string(input.name, 'name', 80),
             scopes === null ? null : [...new Set(scopes as ApiScope[])], expiry);
           await audit(client, merchant, actor, 'key.created', key.id);
@@ -889,6 +893,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
           throw new ApiError(400, 'Use an HTTPS public hostname without credentials, port, or fragment');
         }
         return send(res, 201, await transaction(db, async (client) => {
+          await requireIntegrationWriter(client, merchant, actor.id);
           const endpoint = await registerEndpoint(client, merchant, url, encryptionKey);
           await audit(client, merchant, actor, 'webhook.created', endpoint.id);
           return endpoint;

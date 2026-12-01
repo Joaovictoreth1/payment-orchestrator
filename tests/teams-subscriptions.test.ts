@@ -73,7 +73,10 @@ test('the served OpenAPI 3.1 document covers every registered public method and 
   }
 });
 
-test('API-key issuance requires membership at the time of the write', { skip: !connection, timeout: 10_000 }, async (t) => {
+for (const [resource, body, table] of [
+  ['api-keys', { name: 'Integration' }, 'api_keys'],
+  ['webhook-endpoints', { url: 'https://example.com/events' }, 'webhook_endpoints'],
+] as const) test(`${resource} creation requires membership at the time of the write`, { skip: !connection, timeout: 10_000 }, async (t) => {
   const db = openDatabase(connection!);
   await migrate(db);
   const app = await serve(db);
@@ -90,12 +93,12 @@ test('API-key issuance requires membership at the time of the write', { skip: !c
       }
       return result;
     }) as typeof db.query);
-    const response = await fetch(app.url + '/dashboard/v1/api-keys', {
+    const response = await fetch(app.url + '/dashboard/v1/' + resource, {
       method: 'POST', headers: { Cookie: `payment_session=${credential}`, 'Content-Type': 'application/json', 'X-Merchant-Id': owner },
-      body: JSON.stringify({ name: 'Integration' }),
+      body: JSON.stringify(body),
     });
     assert.equal(response.status, 403);
-    assert.equal((await db.query('SELECT 1 FROM api_keys WHERE merchant_id = $1', [owner])).rowCount, 0);
+    assert.equal((await db.query(`SELECT 1 FROM ${table} WHERE merchant_id = $1`, [owner])).rowCount, 0);
   } finally {
     await app.close();
     await db.end();
