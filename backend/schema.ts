@@ -246,6 +246,7 @@ export const migrations = [
   CREATE INDEX invite_mail_quota_queued ON invite_mail_quota (queued_at);
   ` },
   { version: 1001, sql: `
+  LOCK TABLE charges IN EXCLUSIVE MODE;
   ALTER TABLE api_keys DROP CONSTRAINT api_keys_scopes,
     ADD CONSTRAINT api_keys_scopes CHECK (scopes IS NULL OR (cardinality(scopes) > 0
       AND scopes <@ ARRAY['read','charges:write','refunds:write','customers:write','billing:write','webhooks:read','payouts:write']::text[]));
