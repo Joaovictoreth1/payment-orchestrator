@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { test } from 'node:test';
+import pg from 'pg';
 import { digest } from '../backend/auth.ts';
 import { reconcileOne } from '../backend/charges.ts';
 import { migrate, openDatabase } from '../backend/db.ts';
@@ -9,10 +10,58 @@ import { sandbox } from '../backend/providers.ts';
 import { createSaasServer } from '../backend/saas.ts';
 import { deliverOne, signDelivery } from '../backend/webhooks.ts';
 
+test('an unavailable database fails readiness but not liveness', async (t) => {
+  const db = openDatabase('postgresql://localhost/unused');
+  await db.end();
+  const baseUrl = 'http://127.0.0.1';
+  const server = createSaasServer({
+    db, baseUrl, encryptionKey: randomBytes(32), providers: { sandbox: sandbox(baseUrl) },
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())));
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const url = `${baseUrl}:${address.port}`;
+  const health = await fetch(url + '/health');
+  assert.equal(health.status, 503);
+  assert.deepEqual(await health.json(), { status: 'not_ready' });
+  const live = await fetch(url + '/live');
+  assert.equal(live.status, 200);
+  assert.deepEqual(await live.json(), { status: 'ok' });
+});
+
 const connection = process.env.TEST_DATABASE_URL;
+test('readiness returns 503 before the container deadline when the pool is busy', { skip: !connection }, async (t) => {
+  const db = new pg.Pool({ connectionString: connection, max: 1, connectionTimeoutMillis: 5_000 });
+  t.after(() => db.end());
+  const client = await db.connect();
+  const baseUrl = 'http://127.0.0.1';
+  const server = createSaasServer({
+    db, baseUrl, encryptionKey: randomBytes(32), providers: { sandbox: sandbox(baseUrl) },
+  });
+  try {
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    const probe = () => fetch(`${baseUrl}:${address.port}/health`, { signal: AbortSignal.timeout(2_000) });
+    const results = await Promise.all([probe(), probe()]);
+    for (const response of results) {
+      assert.equal(response.status, 503);
+      assert.deepEqual(await response.json(), { status: 'not_ready' });
+    }
+    assert.equal(db.waitingCount, 1);
+  } finally {
+    client.release();
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+});
+
 test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhooks', { skip: !connection }, async (t) => {
   const db = openDatabase(connection!);
-  t.after(() => db.end());
+  const replicaDb = openDatabase(connection!);
+  t.after(() => Promise.all([db.end(), replicaDb.end()]));
   await migrate(db);
   await migrate(db);
   const encryptionKey = randomBytes(32);
@@ -22,9 +71,9 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
     async reconcile() { return { status: 'approved' as const }; },
   };
   const origin = 'http://127.0.0.1';
-  const launch = async () => {
+  const launch = async (pool = db) => {
     const server = createSaasServer({
-      db, encryptionKey, providers: { sandbox: sandbox(origin), mercado_pago: remote }, baseUrl: origin,
+      db: pool, encryptionKey, providers: { sandbox: sandbox(origin), mercado_pago: remote }, baseUrl: origin,
     });
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
@@ -37,9 +86,9 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
   };
   let instance = await launch();
   try {
-    function request(path: string, options: { body?: object; cookie?: string; key?: string; idempotency?: string; method?: string } = {}) {
+    function request(path: string, options: { body?: object; cookie?: string; key?: string; idempotency?: string; method?: string } = {}, base = instance.base) {
       const { body, cookie, key, idempotency, method } = options;
-      return fetch(instance.base + path, {
+      return fetch(base + path, {
         method: method ?? (body ? 'POST' : 'GET'),
         headers: {
           ...(body ? { 'Content-Type': 'application/json' } : {}),
@@ -50,6 +99,9 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
         body: body && JSON.stringify(body),
       });
     }
+    const health = await request('/health');
+    assert.equal(health.status, 200);
+    assert.deepEqual(await health.json(), { status: 'ok' });
     async function signup() {
       const credentials = { email: `${randomUUID()}@example.com`, password: 'only a test password' };
       const response = await request('/dashboard/v1/signup', { body: credentials });
@@ -86,7 +138,12 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
     const body = { amount_cents: 1250, method: 'PIX' };
     const create = (key: string, idempotency: string, data = body, resource = 'charges') =>
       request(`/api/v1/${resource}`, { key, idempotency, body: data });
-    const calls = await Promise.all([create(aKey.key, 'order-1'), create(aKey.key, 'order-1')]);
+    const replica = await launch(replicaDb);
+    t.after(replica.close);
+    const calls = await Promise.all([
+      create(aKey.key, 'order-1'),
+      request('/api/v1/charges', { key: aKey.key, idempotency: 'order-1', body }, replica.base),
+    ]);
     assert.deepEqual(calls.map((res) => res.status).sort(), [200, 201]);
     const [first, second] = await Promise.all(calls.map((res) => res.json()));
     assert.equal(first.id, second.id);
