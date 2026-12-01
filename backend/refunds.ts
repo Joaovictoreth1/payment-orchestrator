@@ -4,6 +4,7 @@ import { recordEvent } from './charge-events.ts';
 import { publicCharge, type Charge, type Providers } from './charges.ts';
 import { transaction } from './db.ts';
 import type { RefundResult } from './providers.ts';
+import { audit, type Actor } from './teams.ts';
 import { queueEvent } from './webhooks.ts';
 
 type Refund = {
@@ -15,7 +16,7 @@ export function publicRefund({ id, charge_id, amount_cents, status, created_at }
   return { id, charge_id, amount_cents, currency: 'BRL', status, created_at };
 }
 
-export async function refundCharge(db: Pool, providers: Providers, merchant: string, id: string, key: string, requested: number | null) {
+export async function refundCharge(db: Pool, providers: Providers, merchant: string, id: string, key: string, requested: number | null, actor: Actor) {
   const { refund, charge, error } = await transaction(db, async (client) => {
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`refund:${merchant}:${key}`]);
     const { rows: [charge] } = await client.query<Charge>(
@@ -36,6 +37,7 @@ export async function refundCharge(db: Pool, providers: Providers, merchant: str
     const { rows: [refund] } = await client.query<Refund>(`
       INSERT INTO refunds (id, merchant_id, charge_id, idempotency_key, requested_cents, amount_cents, status)
       VALUES ($1, $2, $3, $4, $5, $6, 'pending') RETURNING *`, [randomUUID(), merchant, id, key, requested, amount]);
+    await audit(client, merchant, actor, 'refund.requested', refund.id);
     return { refund, charge };
   });
   if (!refund || !charge) return { refund, error, created: false };

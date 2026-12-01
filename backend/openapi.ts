@@ -1,0 +1,101 @@
+const amount = { type: 'integer', minimum: 1, maximum: 100_000_000 };
+const id = { type: 'string', format: 'uuid' };
+const text = { type: 'string' };
+const timestamp = { type: 'string', format: 'date-time' };
+const shape = (properties: object, required: string[] = []) => ({ type: 'object', properties, required, additionalProperties: false });
+const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
+const nullable = (schema: object) => ({ anyOf: [schema, { type: 'null' }] });
+const paged = (schema: object) => shape({ items: { type: 'array', items: schema }, next_offset: nullable({ type: 'integer' }) }, ['items', 'next_offset']);
+const statuses = ['processing', 'pending', 'approved', 'declined', 'unknown', 'partially_refunded', 'refunded'];
+const paymentFields = { amount_cents: amount, method: { enum: ['PIX', 'CARD'] }, provider: { enum: ['sandbox', 'mercado_pago'] } };
+const payment = {
+  ...shape({
+    ...paymentFields, customer_id: id, provider: { enum: [...paymentFields.provider.enum, null], default: 'sandbox' },
+    payer_email: { type: 'string', format: 'email', maxLength: 254, description: 'Obrigatório para Pix no Mercado Pago; não envie nos demais casos.' },
+  }, ['amount_cents', 'method']),
+  if: { required: ['provider', 'method'], properties: { provider: { const: 'mercado_pago' }, method: { const: 'PIX' } } },
+  then: { required: ['payer_email'] },
+  else: { not: { required: ['payer_email'] } },
+};
+const customer = shape({ name: { type: 'string', maxLength: 120 }, email: { type: 'string', format: 'email' },
+  document: nullable({ type: 'string', maxLength: 40 }) }, ['name', 'email']);
+const plan = shape({ name: { type: 'string', maxLength: 120 }, amount_cents: amount, interval: { enum: ['month', 'year'] },
+  trial_days: { type: 'integer', minimum: 0, maximum: 365, default: 0 } }, ['name', 'amount_cents', 'interval']);
+const schemas = {
+  Charge: shape({ id, ...paymentFields, customer_id: nullable(id), currency: { const: 'BRL' },
+    kind: { enum: ['charge', 'payment_link'] }, status: { enum: statuses }, checkout_url: nullable(text),
+    refunded_cents: { type: 'integer' }, created_at: timestamp, updated_at: timestamp }),
+  Refund: shape({ id, charge_id: id, amount_cents: amount, currency: { const: 'BRL' },
+    status: { enum: ['approved', 'pending', 'failed'] }, created_at: timestamp }),
+  Customer: shape({ id, ...customer.properties, created_at: timestamp }),
+  CustomerDetail: shape({ id, ...customer.properties, created_at: timestamp,
+    totals: shape({ count: { type: 'integer' }, paid_cents: text, refunded_cents: text }), charges: paged(ref('Charge')) }),
+  Plan: shape({ id, ...plan.properties, created_at: timestamp }),
+  Subscription: shape({ id, plan_id: id, customer_id: id, current_charge_id: nullable(id), created_at: timestamp,
+    next_bill_at: nullable(timestamp), status: { enum: ['active', 'past_due', 'canceled'] }, cancel_at_period_end: { type: 'boolean' } }),
+  Error: shape({ error: text }, ['error']),
+};
+
+type Route = {
+  method: 'GET' | 'POST'; resource: string; summary: string; output: object; codes?: number[];
+  input?: object; paging?: boolean; idempotency?: boolean; anonymous?: boolean;
+};
+export const publicRoutes: Route[] = [
+  { method: 'GET', resource: 'openapi.json', summary: 'Consultar a especificação', output: { type: 'object' }, anonymous: true },
+  ...(['charges', 'payment-links'] as const).flatMap((resource): Route[] => [
+    { method: 'GET', resource, summary: 'Listar operações', output: paged(ref('Charge')), paging: true },
+    { method: 'GET', resource: `${resource}/{id}`, summary: 'Consultar operação', output: ref('Charge') },
+    { method: 'POST', resource, summary: 'Criar operação', input: payment, output: ref('Charge'), codes: [200, 201], idempotency: true },
+  ]),
+  { method: 'POST', resource: 'charges/{id}/refunds', summary: 'Solicitar reembolso', input: shape({ amount_cents: amount }),
+    output: ref('Refund'), codes: [200, 201, 202], idempotency: true },
+  { method: 'GET', resource: 'customers', summary: 'Listar clientes', output: paged(ref('Customer')), paging: true },
+  { method: 'GET', resource: 'customers/{id}', summary: 'Consultar cliente e histórico', output: ref('CustomerDetail'), paging: true },
+  { method: 'POST', resource: 'customers', summary: 'Cadastrar cliente', input: customer, output: ref('Customer'), codes: [201] },
+  { method: 'GET', resource: 'plans', summary: 'Listar planos', output: paged(ref('Plan')), paging: true },
+  { method: 'GET', resource: 'plans/{id}', summary: 'Consultar plano', output: ref('Plan') },
+  { method: 'POST', resource: 'plans', summary: 'Criar plano', input: plan, output: ref('Plan'), codes: [201] },
+  { method: 'GET', resource: 'subscriptions', summary: 'Listar assinaturas', output: paged(ref('Subscription')), paging: true },
+  { method: 'GET', resource: 'subscriptions/{id}', summary: 'Consultar assinatura', output: ref('Subscription') },
+  { method: 'POST', resource: 'subscriptions', summary: 'Criar assinatura', input: shape({ plan_id: id, customer_id: id }, ['plan_id', 'customer_id']),
+    output: ref('Subscription'), codes: [201] },
+  { method: 'POST', resource: 'subscriptions/{id}/cancel', summary: 'Cancelar ao fim do período', output: ref('Subscription') },
+];
+
+export function matchPublicRoute(method: string | undefined, resource: string) {
+  const parts = resource.split('/');
+  return publicRoutes.find((route) => {
+    const template = route.resource.split('/');
+    return route.method === method && parts.length === template.length
+      && template.every((part, index) => part === '{id}' ? Boolean(parts[index]) : part === parts[index]);
+  });
+}
+
+const jsonContent = (schema: object) => ({ 'application/json': { schema } });
+export function openApi() {
+  const paths: Record<string, Record<string, object>> = {};
+  for (const route of publicRoutes) {
+    const parameters = [];
+    if (route.resource.includes('{id}')) parameters.push({ name: 'id', in: 'path', required: true, schema: id });
+    if (route.paging) parameters.push(
+      { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100, default: 25 } },
+      { name: 'offset', in: 'query', schema: { type: 'integer', minimum: 0, maximum: 1_000_000, default: 0 } },
+    );
+    if (route.idempotency) parameters.push({ name: 'Idempotency-Key', in: 'header', required: true,
+      schema: { type: 'string', pattern: '^[A-Za-z0-9_.:-]{1,128}$' } });
+    (paths[`/api/v1/${route.resource}`] ??= {})[route.method.toLowerCase()] = {
+      summary: route.summary, parameters,
+      ...(route.anonymous ? { security: [] } : {}),
+      ...(route.input ? { requestBody: { required: true, content: jsonContent(route.input) } } : {}),
+      responses: {
+        ...Object.fromEntries((route.codes ?? [200]).map((code) => [code, { description: 'Resposta da operação', content: jsonContent(route.output) }])),
+        default: { description: 'Erro da API', content: jsonContent(ref('Error')) },
+      },
+    };
+  }
+  return {
+    openapi: '3.1.0', info: { title: 'Orquestrador de Pagamentos', version: '1.0.0', description: 'API de pagamentos sandbox. Valores em centavos de BRL.' },
+    security: [{ bearerAuth: [] }], paths,
+    components: { schemas, securitySchemes: { bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'sk_test_...' } } },
+  };
+}

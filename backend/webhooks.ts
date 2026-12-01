@@ -7,6 +7,7 @@ import type { Pool, PoolClient } from 'pg';
 import { token } from './auth.ts';
 import { recordEvent } from './charge-events.ts';
 import { transaction } from './db.ts';
+import { audit, type Actor } from './teams.ts';
 
 export function endpointUrl(value: string) {
   const url = new URL(value);
@@ -31,7 +32,7 @@ function decrypt(value: string, key: Buffer) {
   return Buffer.concat([cipher.update(data.subarray(28)), cipher.final()]).toString();
 }
 
-export async function registerEndpoint(db: Pool, merchant: string, url: URL, key: Buffer) {
+export async function registerEndpoint(db: PoolClient, merchant: string, url: URL, key: Buffer) {
   const secret = token('whsec_');
   const { rows } = await db.query(
     'INSERT INTO webhook_endpoints (id, merchant_id, url, secret_ciphertext) VALUES ($1, $2, $3, $4) RETURNING id, url, created_at',
@@ -40,15 +41,15 @@ export async function registerEndpoint(db: Pool, merchant: string, url: URL, key
   return { ...rows[0], secret };
 }
 
-export async function queueEvent<T extends { id: string }>(client: PoolClient, merchant: string, type: string, data: T) {
+export async function queueEvent<T extends { id: string }>(client: PoolClient, merchant: string, type: string, data: T, chargeId: string | null = data.id) {
   const payload = JSON.stringify({ id: randomUUID(), type, created_at: new Date().toISOString(), data });
   await client.query(`
     INSERT INTO webhook_deliveries (id, endpoint_id, payload, charge_id)
     SELECT gen_random_uuid(), id, $2, $3 FROM webhook_endpoints
-    WHERE merchant_id = $1 AND disabled_at IS NULL`, [merchant, payload, data.id]);
+    WHERE merchant_id = $1 AND disabled_at IS NULL`, [merchant, payload, chargeId]);
 }
 
-export async function resendDelivery(db: Pool, merchant: string, id: string) {
+export async function resendDelivery(db: Pool, merchant: string, id: string, actor: Actor) {
   return transaction(db, async (client) => {
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`webhook-replay:${merchant}`]);
     const { rows: [source] } = await client.query<{
@@ -71,6 +72,7 @@ export async function resendDelivery(db: Pool, merchant: string, id: string) {
     const { rows: [job] } = await client.query<{ id: string; replay_of: string }>(`
       INSERT INTO webhook_deliveries (id, endpoint_id, payload, charge_id, replay_of)
       VALUES ($1, $2, $3, $4, $5) RETURNING id, replay_of`, [randomUUID(), source.endpoint_id, source.payload, source.charge_id, id]);
+    await audit(client, merchant, actor, 'webhook.resent', job.id);
     return { job, created: true };
   });
 }

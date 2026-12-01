@@ -1,0 +1,86 @@
+import { randomUUID } from 'node:crypto';
+import type { Pool, PoolClient } from 'pg';
+import { digest, insertUser, login, session, token, type Role } from './auth.ts';
+import { transaction } from './db.ts';
+
+export type Actor = { kind: 'user' | 'api_key'; id: string; ip: string | null };
+
+export async function audit(client: PoolClient, merchant: string, actor: Actor, action: string, target: string) {
+  await client.query(`INSERT INTO audit_log (merchant_id, actor_kind, actor_id, ip, action, target_id)
+    VALUES ($1, $2, $3, $4, $5, $6)`, [merchant, actor.kind, actor.id, actor.ip, action, target]);
+}
+
+async function lockMerchant(client: PoolClient, merchant: string) {
+  await client.query('SELECT id FROM merchants WHERE id = $1 FOR NO KEY UPDATE', [merchant]);
+}
+
+async function isOwner(client: PoolClient, merchant: string, user: string) {
+  return (await client.query("SELECT 1 FROM merchant_members WHERE merchant_id = $1 AND user_id = $2 AND role = 'owner'", [merchant, user])).rowCount;
+}
+
+export async function createInvite(db: Pool, merchant: string, actor: Actor, email: string, role: Role, baseUrl: string) {
+  return transaction(db, async (client) => {
+    await lockMerchant(client, merchant);
+    if (!await isOwner(client, merchant, actor.id)) return;
+    const secret = token();
+    const { rows: [invite] } = await client.query<{ id: string; expires_at: Date }>(`
+      INSERT INTO merchant_invites (id, merchant_id, email, role, token_hash, expires_at)
+      VALUES ($1, $2, $3, $4, $5, now() + interval '24 hours') RETURNING id, expires_at`,
+    [randomUUID(), merchant, email, role, digest(secret)]);
+    await audit(client, merchant, actor, 'member.invited', invite.id);
+    return { ...invite, url: new URL(`/#invite=${secret}`, baseUrl).href };
+  });
+}
+
+export async function acceptInvite(db: Pool, secret: string, password: string | undefined, currentUser: string | undefined, ip: string | null) {
+  return transaction(db, async (client) => {
+    const hash = digest(secret);
+    const { rows: [candidate] } = await client.query<{ merchant_id: string }>(`
+      SELECT merchant_id FROM merchant_invites
+      WHERE token_hash = $1 AND expires_at > clock_timestamp() AND accepted_at IS NULL`, [hash]);
+    if (!candidate) return { error: 'invalid' as const };
+    await lockMerchant(client, candidate.merchant_id);
+    const { rows: [invite] } = await client.query<{ id: string; merchant_id: string; email: string; role: Role }>(`
+      SELECT id, merchant_id, email, role FROM merchant_invites
+      WHERE token_hash = $1 AND expires_at > clock_timestamp() AND accepted_at IS NULL`, [hash]);
+    if (!invite) return { error: 'invalid' as const };
+    let user: string | undefined;
+    if (currentUser && !password) {
+      user = (await client.query<{ id: string }>('SELECT id FROM users WHERE id = $1 AND email = $2', [currentUser, invite.email])).rows[0]?.id;
+    } else if (password) {
+      const exists = (await client.query('SELECT 1 FROM users WHERE email = $1', [invite.email])).rowCount;
+      user = exists || password.length < 12 ? await login(client, invite.email, password) : await insertUser(client, invite.email, password);
+    }
+    if (!user) return { error: 'credentials' as const };
+    await client.query('INSERT INTO merchant_members VALUES ($1, $2, $3) ON CONFLICT DO NOTHING',
+      [invite.merchant_id, user, invite.role]);
+    await client.query('UPDATE merchant_invites SET accepted_at = now() WHERE id = $1', [invite.id]);
+    await audit(client, invite.merchant_id, { kind: 'user', id: user, ip }, 'member.accepted', user);
+    return { merchant: invite.merchant_id, session: await session(client, user, invite.merchant_id) };
+  });
+}
+
+export async function changeMember(db: Pool, merchant: string, actor: Actor, member: string, role: Role | null) {
+  return transaction(db, async (client) => {
+    await lockMerchant(client, merchant);
+    if (!await isOwner(client, merchant, actor.id)) return 'forbidden';
+    const { rows: [current] } = await client.query<{ role: Role }>(
+      'SELECT role FROM merchant_members WHERE merchant_id = $1 AND user_id = $2', [merchant, member],
+    );
+    if (!current) return 'missing';
+    if (role === current.role) return;
+    if (current.role === 'owner' && role !== 'owner') {
+      const { rows: [owners] } = await client.query<{ count: number }>(
+        "SELECT count(*)::int FROM merchant_members WHERE merchant_id = $1 AND role = 'owner'", [merchant],
+      );
+      if (owners.count <= 1) return 'last-owner';
+    }
+    if (role) await client.query('UPDATE merchant_members SET role = $3 WHERE merchant_id = $1 AND user_id = $2', [merchant, member, role]);
+    else {
+      await client.query('DELETE FROM merchant_members WHERE merchant_id = $1 AND user_id = $2', [merchant, member]);
+      await client.query(`DELETE FROM merchant_invites WHERE merchant_id = $1
+        AND email = (SELECT email FROM users WHERE id = $2) AND accepted_at IS NULL`, [merchant, member]);
+    }
+    await audit(client, merchant, actor, role ? `member.role.${role}` : 'member.removed', member);
+  });
+}

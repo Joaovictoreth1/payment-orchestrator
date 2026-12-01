@@ -76,6 +76,31 @@ Na tela **Entregas**, **Reenviar** agenda uma nova entrega para um endpoint ativ
 
 Em **Comece aqui**, copie exemplos de criação de cobrança com curl, Node.js e Python e de verificação de HMAC sobre o corpo bruto. Os exemplos usam `sk_test_...`, nunca uma chave real.
 
+### Planos e assinaturas
+
+| Endpoint | Uso |
+|---|---|
+| `POST /api/v1/plans` | Cria um plano com `name`, `amount_cents`, `interval` (`month` ou `year`) e `trial_days` opcional (0–365). |
+| `GET /api/v1/plans` / `GET /api/v1/plans/:id` | Lista ou consulta planos. |
+| `POST /api/v1/subscriptions` | Cria uma assinatura com `plan_id` e `customer_id` do mesmo lojista. |
+| `GET /api/v1/subscriptions` / `GET /api/v1/subscriptions/:id` | Consulta assinaturas, próxima data e ID da cobrança do período atual. |
+| `POST /api/v1/subscriptions/:id/cancel` | Agenda cancelamento ao fim do período ou da avaliação; não requer corpo. Sem avaliação, o primeiro período é faturado mesmo se o cancelamento for agendado antes de o worker gerar a cobrança. |
+| `GET /api/v1/openapi.json` | Retorna a especificação OpenAPI 3.1 sem autenticação. A tela **Documentação da API** exibe o mesmo documento. |
+
+O worker gera uma cobrança Pix no sandbox no início de cada período, após a avaliação quando configurada. Use `GET /api/v1/charges/:id` para obter o checkout hospedado e simular o pagamento. Não há débito automático ou cartão armazenado. Se a cobrança do período atual for recusada, ou ficar em aberto até o próximo período, a assinatura passa de `active` para `past_due`; pagar a cobrança atual reativa a assinatura. O cancelamento programado impede novas cobranças a partir do próximo vencimento e muda o estado para `canceled`. Cada período, cobrança e avanço do calendário são registrados na mesma transação, com unicidade por assinatura e número do período. As datas mensais e anuais usam o calendário UTC ancorado no primeiro vencimento.
+
+Eventos disponíveis: `subscription.created`, `subscription.billed`, `subscription.past_due`, `subscription.active`, `subscription.cancel_scheduled` e `subscription.canceled`. O evento de faturamento inclui a cobrança gerada.
+
+## Equipes e auditoria
+
+- **Proprietário:** tem as permissões de administrador e pode convidar, alterar funções e remover membros. Sempre deve restar pelo menos um proprietário.
+- **Administrador:** gerencia cobranças, reembolsos, clientes, planos, assinaturas, chaves e webhooks e pode consultar a auditoria.
+- **Leitor:** consulta dados no painel, sem acesso à auditoria nem a operações de escrita do lojista.
+
+Em **Equipe**, gere um link para o e-mail do convidado e compartilhe-o por um canal privado. Ele aparece uma vez, expira em 24 horas e pode ser usado uma vez. O convidado pode criar sua conta ou aceitar com a conta existente desse e-mail. Quem criou a conta por convite pode usar o cadastro com o mesmo e-mail e senha para abrir seu próprio lojista, sem perder os acessos existentes. O seletor **Lojista** alterna entre os espaços da conta. As migrações preservam as credenciais e sessões existentes e atribuem a cada conta anterior a função de proprietário do respectivo lojista.
+
+Em **Auditoria**, filtre por ação e/ou UUID do ator. O registro inclui ator (usuário ou chave de API), IP da conexão, data e alvo. São registradas alterações efetivas de equipe, chaves e webhooks, novas solicitações de reembolso e novos reenvios. Não são armazenados segredos no histórico. Em ambientes com proxy, o IP é o da conexão direta, não um cabeçalho encaminhado. O fluxo de convites não envia e-mail; as assinaturas só geram cobranças sandbox e não fazem cobrança recorrente real.
+
 ## Arquitetura
 
 - **React + esbuild:** painel de mesma origem com cadastro, login, métricas, criação e consulta de cobranças e links, chaves, endpoints e histórico de entregas.
