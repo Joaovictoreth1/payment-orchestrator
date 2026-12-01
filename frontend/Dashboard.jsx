@@ -428,7 +428,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
       activeModal.kind === 'payment' && createElement(PaymentForm, { disabled: busy, onSubmit: submitPayment, customers: data?.customers, recipients: data?.recipients }),
       activeModal.kind === 'detail' && (selectedDetail?.row ? (screen === 'customers'
         ? createElement(CustomerDetails, { key: selected, row: selectedDetail.row, copy, busy,
-          issuePortal: canWrite ? () => write(`customers/${selected}/portal`, { method: 'POST' }) : null })
+          merchantId: merchant.id, managePortal: canWrite })
         : createElement(PaymentDetails, { row: selectedDetail.row, copy,
           busy, onReview: canWrite ? (row, outcome) => run(async () => {
             await write(`${screen}/${row.id}/review`, { method: 'POST', data: { outcome } }); reload(); notify('Análise registrada.');
