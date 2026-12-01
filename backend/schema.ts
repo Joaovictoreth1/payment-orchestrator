@@ -545,4 +545,7 @@ export const migrations = [
   { version: 1014, sql: `
   ALTER TABLE subscriptions ADD COLUMN cancel_requested_at timestamptz;
   ` },
+  { version: 1015, sql: `
+  ALTER TABLE invite_mail_quota ADD COLUMN emailed boolean NOT NULL DEFAULT true;
+  ` },
 ];

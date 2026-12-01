@@ -241,14 +241,15 @@ test('launch routes, account step-up, delivery and health telemetry', { skip: !c
 
   const sendInvite = (email: string) => request('/dashboard/v1/invites', 'POST', { email, role: 'viewer' }, merchant);
   const repeated = await Promise.all(Array.from({ length: 4 }, () => sendInvite('repeat@example.test')));
-  assert.deepEqual(repeated.map(({ status }) => status).sort(), [201, 201, 201, 429]);
-  for (let i = 0; i < 5; i++) assert.equal((await sendInvite(`invite-${i}@example.test`)).status, 201);
+  assert.deepEqual(repeated.map(({ status }) => status).sort(), [201, 201, 201, 201]);
+  for (let i = 0; i < 4; i++) assert.equal((await sendInvite(`invite-${i}@example.test`)).status, 201);
   assert.equal((await sendInvite('over-quota@example.test')).status, 429);
-  assert.equal((await db.query("SELECT id FROM email_outbox WHERE id LIKE 'invite:%'")).rowCount, 10);
+  assert.equal((await db.query("SELECT id FROM email_outbox WHERE id LIKE 'invite:%'")).rowCount, 9);
   const duplicateRecipient = await request('/dashboard/v1/invites', 'POST', { email: 'REPEAT@example.test', role: 'viewer' },
     { cookie: 'payment_session=' + await issueSession(db, inviter), 'x-merchant-id': inviter });
-  assert.equal(duplicateRecipient.status, 429);
-  assert(Number(duplicateRecipient.headers.get('retry-after')) > 0);
+  assert.equal(duplicateRecipient.status, 201);
+  assert.match((await duplicateRecipient.json()).url, /#invite=/);
+  assert.equal((await db.query("SELECT id FROM email_outbox WHERE id LIKE 'invite:%'")).rowCount, 9);
 });
 
 test('legacy account identifiers still work for login but not signup', { skip: !connection }, async (t) => {
