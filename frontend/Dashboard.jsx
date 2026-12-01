@@ -12,6 +12,7 @@ import { Branding, Disputes, Ledger } from './dashboard-ledger.jsx';
 import { Overview } from './dashboard-overview.jsx';
 import { PaymentDetails, PaymentForm, Payments, RefundForm } from './dashboard-payments.jsx';
 import { Quickstart } from './dashboard-quickstart.jsx';
+import { RiskRules } from './dashboard-risk.jsx';
 import { Billing, BillingForm } from './dashboard-subscriptions.jsx';
 import { AuditLog, InviteAccess, RoleSelect, roles, Team } from './dashboard-team.jsx';
 import './dashboard.css';
@@ -19,7 +20,7 @@ import './dashboard.css';
 const navigation = [
   ['OPERAÇÃO', [['overview', 'Visão geral', 'grid'], ['charges', 'Cobranças', 'wallet'], ['payment-links', 'Links', 'link'], ['customers', 'Clientes', 'people'],
     ['plans', 'Planos', 'list'], ['subscriptions', 'Assinaturas', 'wallet'], ['coupons', 'Cupons', 'list'],
-    ['ledger', 'Saldo e extrato', 'wallet'], ['disputes', 'Contestações', 'list']]],
+    ['ledger', 'Saldo e extrato', 'wallet'], ['disputes', 'Contestações', 'list'], ['risk-rules', 'Risco', 'list']]],
   ['DESENVOLVEDOR', [['quickstart', 'Comece aqui', 'start'], ['api-reference', 'Documentação da API', 'start'], ['api-keys', 'Chaves de API', 'key'],
     ['webhook-endpoints', 'Webhooks', 'webhook'], ['webhook-deliveries', 'Entregas', 'list']]],
   ['EQUIPE', [['members', 'Equipe', 'people'], ['audit-log', 'Auditoria', 'list']]],
@@ -141,7 +142,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
   const { screen, selected } = view;
   const canWrite = merchant.role !== 'viewer';
   const owner = merchant.role === 'owner';
-  const accessible = (entry) => (!['members', 'branding'].includes(entry) || owner) && (entry !== 'audit-log' || canWrite);
+  const accessible = (entry) => (!['members', 'branding'].includes(entry) || owner) && (!['audit-log', 'risk-rules'].includes(entry) || canWrite);
   const [mobile, setMobile] = useState(false);
   const [revision, setRevision] = useState(0);
   const [result, setResult] = useState(null);
@@ -164,7 +165,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
     return () => window.removeEventListener('popstate', restore);
   }, []);
   useEffect(() => {
-    if ((['members', 'branding'].includes(screen) && merchant.role !== 'owner') || (screen === 'audit-log' && merchant.role === 'viewer')) return;
+    if ((['members', 'branding'].includes(screen) && merchant.role !== 'owner') || (['audit-log', 'risk-rules'].includes(screen) && merchant.role === 'viewer')) return;
     const controller = new AbortController();
     loadScreen(screen, controller.signal).then((data) => {
       if (!controller.signal.aborted) setResult({ screen, data });
@@ -390,6 +391,9 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
           onInvite: () => show({ kind: 'invite-member', title: 'Convidar membro' }),
           onEdit: (row) => show({ kind: 'edit-member', title: 'Editar acesso', row }) })}
         {data && screen === 'audit-log' && canWrite && createElement(AuditLog, { revision })}
+        {data && screen === 'risk-rules' && canWrite && createElement(RiskRules, { data, busy, onSave: (rules) => run(async () => {
+          await write('risk-rules', { method: 'PUT', data: { rules } }); reload(); notify('Regras de risco salvas.');
+        }) })}
         {data && screen === 'api-reference' && createElement(ApiReference, { data })}
         {data && screen === 'quickstart' && createElement(Quickstart, { copy })}
         {data && screen === 'settings' && createElement(Settings, { merchant, theme, setTheme })}
@@ -403,6 +407,9 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
         ? createElement(CustomerDetails, { key: selected, row: selectedDetail.row, copy, busy,
           issuePortal: canWrite ? () => write(`customers/${selected}/portal`, { method: 'POST' }) : null })
         : createElement(PaymentDetails, { row: selectedDetail.row, copy,
+          busy, onReview: canWrite ? (row, outcome) => run(async () => {
+            await write(`${screen}/${row.id}/review`, { method: 'POST', data: { outcome } }); reload(); notify('Análise registrada.');
+          }) : null,
           onRefund: canWrite ? (row) => show({ kind: 'refund', row, title: 'Reembolsar cobrança' }) : null,
           onDispute: canWrite && screen === 'charges' ? (row) => run(async () => {
             await write(`charges/${row.id}/disputes`, { method: 'POST' }); go('disputes'); reload(); notify('Contestação sandbox aberta.');

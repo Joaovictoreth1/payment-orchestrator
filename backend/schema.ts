@@ -381,4 +381,22 @@ export const migrations = [
   ALTER TABLE audit_log DROP CONSTRAINT audit_log_actor_kind_check,
     ADD CONSTRAINT audit_log_actor_kind_check CHECK (actor_kind IN ('user','api_key','system'));
   ` },
+  { version: 1006, sql: `
+  ALTER TABLE charges DROP CONSTRAINT charges_status_check,
+    ADD CONSTRAINT charges_status_check CHECK (status IN ('processing','pending','approved','declined','unknown','partially_refunded','refunded','requires_review'));
+  CREATE TABLE merchant_risk_rules (
+    merchant_id uuid PRIMARY KEY REFERENCES merchants,
+    rules jsonb NOT NULL
+  );
+  CREATE TABLE charge_risk_signals (
+    merchant_id uuid NOT NULL REFERENCES merchants,
+    charge_id uuid NOT NULL,
+    dimension text NOT NULL CHECK (dimension IN ('email','ip','customer')),
+    signal_hash text NOT NULL,
+    created_at timestamptz NOT NULL,
+    PRIMARY KEY (merchant_id, charge_id, dimension),
+    FOREIGN KEY (merchant_id, charge_id) REFERENCES charges (merchant_id, id) ON DELETE CASCADE
+  );
+  CREATE INDEX charge_risk_velocity ON charge_risk_signals (merchant_id, dimension, signal_hash, created_at);
+  ` },
 ];
