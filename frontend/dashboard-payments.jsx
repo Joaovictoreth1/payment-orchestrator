@@ -161,7 +161,8 @@ const eventLabels = {
 
 export function PaymentDetails({ row, copy, onRefund, onDispute, onReview, busy }) {
   const paid = ['approved', 'partially_refunded', 'refunded'].includes(row.status);
-  const contestable = row.provider === 'sandbox' && paid && row.amount_cents > row.refunded_cents && !row.pending_refund_cents;
+  const contestable = !row.dispute_status && row.provider === 'sandbox' && paid && row.amount_cents > row.refunded_cents && !row.pending_refund_cents;
+  const refundBlocked = row.dispute_status === 'open' || row.dispute_status === 'lost';
   return <>
     <div className="detail-total"><strong>{currency(row.amount_cents)}</strong>{createElement(Badge, { status: row.status })}</div>
     {onReview && row.status === 'requires_review' && <div className="actions">
@@ -184,7 +185,7 @@ export function PaymentDetails({ row, copy, onRefund, onDispute, onReview, busy 
       {event.type === 'refunded' && event.data?.amount_cents != null && ` · ${currency(event.data.amount_cents)}`}
       {event.data?.attempt != null && ` · Tentativa ${event.data.attempt}${event.data.http_status ? ` (HTTP ${event.data.http_status})` : ''}`}
       <time dateTime={event.created_at}>{dateTime(event.created_at)}</time></li>)}</ol>
-    {onRefund && row.kind === 'charge' && paid
+    {onRefund && row.kind === 'charge' && paid && !refundBlocked
       && row.refunded_cents + (row.pending_refund_cents ?? 0) < row.amount_cents && <div className="actions">
       <button className="secondary" onClick={() => onRefund(row)}>Reembolsar</button></div>}
     {paid && <div className="actions"><a className="secondary" href={`/dashboard/v1/invoices/${row.id}`}>Baixar fatura PDF</a>
