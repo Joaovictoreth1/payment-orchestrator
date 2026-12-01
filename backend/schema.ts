@@ -485,4 +485,14 @@ export const migrations = [
   CREATE INDEX balance_entries_charge_refunds ON balance_entries (merchant_id, charge_id) WHERE kind = 'refund';
   CREATE TRIGGER recipient_split AFTER INSERT ON balance_entries FOR EACH ROW EXECUTE FUNCTION post_recipient_split();
   ` },
+  { version: 1008, sql: `
+  ALTER TABLE charges DROP CONSTRAINT charges_method_check,
+    DROP CONSTRAINT charges_status_check,
+    ADD COLUMN boleto_expires_at timestamptz,
+    ADD CONSTRAINT charges_method_check CHECK (method IN ('PIX','CARD','BOLETO')),
+    ADD CONSTRAINT charges_status_check CHECK (status IN ('processing','pending','approved','declined','unknown','partially_refunded','refunded','requires_review','expired')),
+    ADD CONSTRAINT charges_boleto_check CHECK ((method = 'BOLETO') = (boleto_expires_at IS NOT NULL) AND (method <> 'BOLETO' OR provider = 'sandbox'));
+  CREATE INDEX charges_boleto_expiry ON charges (boleto_expires_at, id)
+    WHERE boleto_expires_at IS NOT NULL AND status IN ('processing','pending','unknown','requires_review');
+  ` },
 ];

@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { test } from 'node:test';
 import { session, signup } from '../backend/auth.ts';
+import { expireBoletoOne } from '../backend/charges.ts';
 import { migrate, openDatabase } from '../backend/db.ts';
 import { sandbox } from '../backend/providers.ts';
 import { createSaasServer } from '../backend/saas.ts';
@@ -76,4 +77,22 @@ test('risk rules are deterministic before provider submission, and dashboard rev
     assert.deepEqual((await Promise.all(calls.map((res) => res.json()))).map((row) => row.status).sort(), ['pending', 'requires_review']);
   }
   assert.equal((await (await charge(100, undefined, undefined, otherAuth)).json()).status, 'pending');
+
+  await rules([]);
+  const boleto = (days: number) => request('charges', { amount_cents: 2500, method: 'BOLETO', boleto_due_days: days });
+  assert.equal((await boleto(31)).status, 400);
+  assert.equal((await request('charges', { amount_cents: 2500, method: 'BOLETO', provider: 'mercado_pago' })).status, 400);
+  const expired = await (await boleto(1)).json();
+  assert.equal(expired.boleto.barcode.length, 44);
+  await db.query("UPDATE charges SET boleto_expires_at = now() - interval '1 hour' WHERE id = $1", [expired.id]);
+  await expireBoletoOne(db, encryptionKey, baseUrl);
+  const host = new URL(origin).origin;
+  const pay = (url: string) => fetch(host + new URL(url).pathname, { method: 'POST', body: new URLSearchParams({ outcome: 'approved' }) });
+  assert.match(await (await pay(expired.checkout_url)).text(), /Boleto vencido/);
+  const stale = await (await boleto(1)).json();
+  await db.query("UPDATE charges SET boleto_expires_at = now() - interval '1 hour' WHERE id = $1", [stale.id]);
+  assert.match(await (await pay(stale.checkout_url)).text(), /Boleto vencido/);
+  const current = await (await boleto(2)).json();
+  assert.match(await (await pay(current.checkout_url)).text(), /Pagamento aprovado/);
+  assert.equal((await db.query("SELECT count(*)::int AS total FROM webhook_deliveries WHERE payload::jsonb ->> 'type' = 'charge.expired'")).rows[0].total, 2);
 });

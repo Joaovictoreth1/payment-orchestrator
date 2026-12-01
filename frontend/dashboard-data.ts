@@ -7,11 +7,11 @@ export const money = new Intl.NumberFormat('pt-BR', { style: 'currency', currenc
 export const currency = (cents: number) => money.format(cents / 100);
 export const statuses: Record<string, string> = {
   processing: 'Processando', pending: 'Pendente', approved: 'Aprovada', declined: 'Recusada', unknown: 'Em reconciliação',
-  partially_refunded: 'Parcialmente reembolsada', refunded: 'Reembolsada',
+  partially_refunded: 'Parcialmente reembolsada', refunded: 'Reembolsada', expired: 'Vencida',
   requires_review: 'Em análise',
 };
 export const paidStatuses = ['approved', 'partially_refunded', 'refunded'];
-export const methods: Record<string, string> = { PIX: 'Pix', CARD: 'Cartão' };
+export const methods: Record<string, string> = { PIX: 'Pix', CARD: 'Cartão', BOLETO: 'Boleto' };
 export const emptyFilters = { query: '', status: '', method: '', from: '', to: '', sort: 'newest' };
 
 const screens = ['overview', 'charges', 'payment-links', 'customers', 'plans', 'subscriptions', 'coupons', 'ledger', 'recipients', 'disputes', 'branding', 'risk-rules', 'quickstart',

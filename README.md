@@ -73,6 +73,11 @@ Cadastre subcontas em **Recebedores** ou em `POST /api/v1/recipients` (escopo `r
 
 Os valores são creditados na mesma data de liquidação da captura. Reembolsos estornam a fração acumulada de cada repasse (arredondada para baixo); uma contestação retira o restante e uma vitória o devolve. A diferença de arredondamento fica com o lojista e cada repasse tem uma contrapartida no extrato. Subcontas não recebem saques nem transferências reais.
 
+### Métodos de pagamento sandbox
+
+- **Boleto:** use `method: "BOLETO"` com `provider: "sandbox"`. Envie `boleto_due_days` entre 1 e 30 (padrão 3) para definir a data em UTC. A linha digitável e o código de barras seguem o formato e dígitos verificadores FEBRABAN, mas usam um banco fictício (`000`). O checkout permite simular pagamento até o fim da data de vencimento UTC; o worker emite `charge.expired` para boletos não pagos após esse prazo, e um POST tardio não pode aprová-los.
+- **Pix:** uma cobrança sandbox pendente devolve `pix_code` e exibe o BR Code copia e cola e QR no checkout. O código segue a estrutura EMV e usa CRC-16/CCITT-FALSE, com chave fictícia em `example.test`. Não escaneie os códigos sandbox em aplicativos bancários.
+
 Chaves existentes mantêm acesso completo. No painel, selecione `read` para consultas gerais, `charges:write` para cobranças e links, `refunds:write` para reembolsos, `customers:write` para cadastro de clientes, `billing:write` para planos, assinaturas e cupons ou `webhooks:read` para listar endpoints em `GET /api/v1/webhook-endpoints` sem expor segredos. Os escopos são independentes; operações de escrita não concedem leitura. Uma chave sem o escopo necessário recebe `403 insufficient_scope`; uma chave expirada não autentica. Configurar endpoints e reenviar entregas continua sendo exclusivo do painel.
 
 ### Cupons, retentativas e portal

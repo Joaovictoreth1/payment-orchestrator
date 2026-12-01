@@ -4,7 +4,7 @@ export type Status = 'processing' | 'pending' | 'approved' | 'declined' | 'unkno
 export type Payment = {
   id: string;
   amount_cents: number;
-  method: 'PIX' | 'CARD';
+  method: 'PIX' | 'CARD' | 'BOLETO';
   payer_email: string | null;
 };
 export type ProviderResult = {

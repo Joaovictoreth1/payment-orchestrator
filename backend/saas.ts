@@ -19,6 +19,7 @@ import { sandboxCheckoutUrl, validMercadoSignature, validSandboxCheckout, type M
 import { limiter } from './rate-limit.ts';
 import { publicRefund, refundCharge } from './refunds.ts';
 import { riskRules, saveRiskRules, validateRiskRules } from './risk.ts';
+import { boletoDetails, pixCode, pixSvg } from './sandbox-payment.ts';
 import { createRecipient, listRecipients, validateSplits } from './splits.ts';
 import { createSubscription, planFields, scheduleCancellation, subscriptionFields } from './subscriptions.ts';
 import { acceptInvite, audit, changeMember, createInvite, type Actor } from './teams.ts';
@@ -148,12 +149,18 @@ function authCookie(req: IncomingMessage) {
 function checkout(res: ServerResponse, charge: Charge, brand: Awaited<ReturnType<typeof readBranding>>) {
   const amount = (charge.amount_cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
   const message = { pending: 'Aguardando pagamento', processing: 'Preparando cobrança', approved: 'Pagamento aprovado', declined: 'Pagamento recusado', unknown: 'Status desconhecido',
-    requires_review: 'Pagamento em análise',
+    requires_review: 'Pagamento em análise', expired: 'Boleto vencido',
     partially_refunded: 'Pagamento parcialmente reembolsado', refunded: 'Pagamento reembolsado' }[charge.status];
   const buttons = charge.status === 'pending' ? `<form method="post">
-    <button name="outcome" value="approved">${charge.method === 'PIX' ? 'Simular Pix pago' : 'Simular aprovação'}</button>
+    <button name="outcome" value="approved">${{ PIX: 'Simular Pix pago', BOLETO: 'Simular boleto pago', CARD: 'Simular aprovação' }[charge.method]}</button>
     <button name="outcome" value="declined">Simular recusa</button></form>` : '';
-  send(res, 200, `<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Checkout de teste</title><link rel="stylesheet" href="/assets/dashboard.css">${brandStyles(brand)}<main class="saas-shell"><section class="panel">${brandBadge(brand)}<h1>Checkout de teste</h1><p>Nenhum dinheiro será movimentado.</p><p>${amount} · ${charge.method === 'PIX' ? 'Pix' : 'Cartão'}</p><p role="status">${message}</p>${buttons}</section></main></html>`, media.html, 'no-referrer', true);
+  const pix = charge.status === 'pending' && charge.method === 'PIX' ? pixCode(charge.id, charge.amount_cents) : null;
+  const boleto = charge.status === 'pending' && charge.boleto_expires_at ? boletoDetails(charge.id, charge.amount_cents, charge.boleto_expires_at) : null;
+  const details = pix ? `<div class="stack checkout-payment">${pixSvg(pix)}<label>Pix copia e cola<textarea readonly rows="4">${pix}</textarea></label></div>`
+    : boleto ? `<div class="stack checkout-payment"><p>Vencimento: <time datetime="${boleto.due_date}">${boleto.due_date}</time> (UTC)</p>
+      <label>Linha digitável<input readonly value="${boleto.digitable_line}"></label>
+      <label>Código de barras<input readonly value="${boleto.barcode}"></label></div>` : '';
+  send(res, 200, `<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Checkout de teste</title><link rel="stylesheet" href="/assets/dashboard.css">${brandStyles(brand)}<main class="saas-shell"><section class="panel stack">${brandBadge(brand)}<h1>Checkout de teste</h1><p>Nenhum dinheiro será movimentado.</p><p>${amount} · ${{ PIX: 'Pix', CARD: 'Cartão', BOLETO: 'Boleto' }[charge.method]}</p><p role="status">${message}</p>${details}${buttons}</section></main></html>`, media.html, 'no-referrer', true);
 }
 
 export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashboardDir, mercado, mercadoSecret, log,
@@ -694,13 +701,17 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       if (method === 'POST' && !id) {
         const key = req.headers['idempotency-key'];
         if (typeof key !== 'string' || !/^[\w.:-]{1,128}$/.test(key)) throw new ApiError(400, 'Valid Idempotency-Key required');
-        const input = await json(req, ['amount_cents', 'method', 'provider', 'payer_email', 'customer_id', 'splits']);
+        const input = await json(req, ['amount_cents', 'method', 'provider', 'payer_email', 'customer_id', 'splits', 'boleto_due_days']);
         const amount = input.amount_cents;
         const paymentMethod = input.method;
         const provider = input.provider ?? 'sandbox';
         if (typeof amount !== 'number' || !Number.isInteger(amount) || amount < 1 || amount > 100_000_000) throw new ApiError(400, 'Invalid amount_cents');
-        if (paymentMethod !== 'PIX' && paymentMethod !== 'CARD') throw new ApiError(400, 'Invalid payment method');
+        if (paymentMethod !== 'PIX' && paymentMethod !== 'CARD' && paymentMethod !== 'BOLETO') throw new ApiError(400, 'Invalid payment method');
         if (provider !== 'sandbox' && provider !== 'mercado_pago') throw new ApiError(400, 'Invalid provider');
+        if (paymentMethod === 'BOLETO' && provider !== 'sandbox') throw new ApiError(400, 'Boleto is sandbox only');
+        const dueDays = input.boleto_due_days;
+        if (dueDays !== undefined && (paymentMethod !== 'BOLETO' || typeof dueDays !== 'number'
+          || !Number.isInteger(dueDays) || dueDays < 1 || dueDays > 30)) throw new ApiError(400, 'Invalid boleto_due_days');
         const payer = provider === 'mercado_pago' && paymentMethod === 'PIX' ? email(input.payer_email) : null;
         if (payer === null && input.payer_email !== undefined) throw new ApiError(400, 'payer_email is only used for Mercado Pago Pix');
         const customer = input.customer_id === undefined ? undefined : string(input.customer_id, 'customer_id', 36).toLowerCase();
@@ -709,7 +720,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         if (input.splits !== undefined && (!splits || kind !== 'charge' || provider !== 'sandbox')) throw new ApiError(400, 'Invalid splits');
         const { charge, created, conflict, customerMissing, splitsInvalid } = await createCharge(db, providers, merchant, key, {
           kind, amount_cents: amount, method: paymentMethod, provider, payer_email: payer,
-          customer_id: customer, splits: splits?.length ? splits : undefined,
+          customer_id: customer, splits: splits?.length ? splits : undefined, boleto_due_days: dueDays,
         }, encryptionKey, baseUrl, actor, ip ?? null);
         if (conflict) throw new ApiError(409, 'Idempotency key already used with another request');
         if (customerMissing) throw new ApiError(404, 'Customer not found');

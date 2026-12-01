@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
+import jsQR from 'jsqr';
 
 test('lojista cria chave, aprova uma cobrança, reembolsa parte e simula contestação', async ({ page, request }) => {
   const capture = async (name, surface = page) => {
@@ -35,6 +36,16 @@ test('lojista cria chave, aprova uma cobrança, reembolsa parte e simula contest
   const checkout = await page.context().newPage();
   await checkout.goto(charge.checkout_url);
   await expect(checkout.getByText('Loja Sandbox')).toBeVisible();
+  const qr = checkout.getByRole('img', { name: 'QR Pix' });
+  const qrPixels = await checkout.evaluate(async (data) => {
+    const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(data), (char) => char.charCodeAt(0))], { type: 'image/png' }));
+    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(bitmap, 0, 0);
+    return { width: bitmap.width, height: bitmap.height, pixels: Array.from(ctx.getImageData(0, 0, bitmap.width, bitmap.height).data) };
+  }, (await qr.screenshot()).toString('base64'));
+  expect(jsQR(new Uint8ClampedArray(qrPixels.pixels), qrPixels.width, qrPixels.height)?.data).toBe(charge.pix_code);
+  if (process.env.RISK_SCREENSHOTS) await checkout.screenshot({ path: join(process.env.RISK_SCREENSHOTS, 'risk-pix.png') });
   await checkout.getByRole('button', { name: 'Simular Pix pago' }).click();
   await expect(checkout.getByRole('status')).toHaveText('Pagamento aprovado');
   await capture('checkout', checkout);
@@ -59,4 +70,34 @@ test('lojista cria chave, aprova uma cobrança, reembolsa parte e simula contest
   const [csv] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Baixar CSV' }).click()]);
   expect(csv.suggestedFilename()).toBe('extrato-sandbox.csv');
   await capture('statement');
+});
+
+test('revisa cobrança de boleto e simula pagamento no checkout', async ({ page }) => {
+  const save = (name) => process.env.RISK_SCREENSHOTS && page.screenshot({ path: join(process.env.RISK_SCREENSHOTS, `risk-${name}.png`) });
+  await page.goto('/app?signup=1');
+  await page.getByLabel('E-mail').fill(`risk-${randomUUID()}@example.test`);
+  await page.getByLabel('Senha').fill('sandbox-password-123');
+  await page.getByRole('button', { name: 'Criar conta', exact: true }).click();
+  await page.getByRole('button', { name: 'Risco', exact: true }).click();
+  await page.getByLabel('Valor mínimo (centavos)').fill('1000');
+  await page.getByRole('button', { name: 'Adicionar regra' }).click();
+  await expect(page.getByText('Regras de risco salvas.')).toBeVisible();
+  await save('rules');
+  await page.getByRole('button', { name: 'Cobranças', exact: true }).click();
+  await page.getByRole('button', { name: 'Nova cobrança' }).click();
+  await page.getByLabel('Valor em reais').fill('29,90');
+  await page.getByLabel('Método').selectOption('BOLETO');
+  await page.getByRole('button', { name: 'Criar no sandbox' }).click();
+  const approve = page.getByRole('button', { name: 'Aprovar análise' });
+  await expect(approve).toBeVisible();
+  await expect(page.getByRole('link', { name: /Abrir checkout/ })).toHaveCount(0);
+  await save('review');
+  await approve.click();
+  const checkoutLink = page.getByRole('link', { name: /Abrir checkout/ });
+  await expect(checkoutLink).toBeVisible();
+  await page.goto(await checkoutLink.getAttribute('href'));
+  await expect(page.getByLabel('Linha digitável')).toHaveValue(/^[\d. ]+$/);
+  await save('boleto');
+  await page.getByRole('button', { name: 'Simular boleto pago' }).click();
+  await expect(page.getByRole('status')).toHaveText('Pagamento aprovado');
 });
