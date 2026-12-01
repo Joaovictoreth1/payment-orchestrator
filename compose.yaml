@@ -23,7 +23,14 @@ services:
       WEBHOOK_ENCRYPTION_KEY: ${WEBHOOK_ENCRYPTION_KEY:?set WEBHOOK_ENCRYPTION_KEY in .env}
       MERCADO_PAGO_ACCESS_TOKEN: ${MERCADO_PAGO_ACCESS_TOKEN:-}
       MERCADO_PAGO_WEBHOOK_SECRET: ${MERCADO_PAGO_WEBHOOK_SECRET:-}
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
+      SMTP_URL: ${SMTP_URL-smtp://mailpit:1025}
+      SMTP_FROM: ${SMTP_FROM-Orquestrador <sandbox@example.test>}
     ports:
       - "127.0.0.1:${PORT:-3000}:3000"
+  mailpit:
+    image: ghcr.io/axllent/mailpit:v1.27.8
+    ports:
+      - "127.0.0.1:${MAILPIT_PORT:-8025}:8025"
 volumes:
   postgres-data:

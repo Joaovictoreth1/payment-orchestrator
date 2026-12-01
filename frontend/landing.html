@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Integre Pix e cartão em sandbox. Crie cobranças, simule fluxos de pagamento e acompanhe webhooks, equipes e assinaturas no painel.">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Orquestrador — Pagamentos sandbox">
+  <meta property="og:description" content="Teste toda a jornada do pagamento sem movimentar dinheiro real.">
+  <meta property="og:locale" content="pt_BR">
+  <title>Orquestrador — Pagamentos sandbox para equipes de produto</title>
+  <link rel="stylesheet" href="/assets/landing.css">
+  <script src="/assets/landing.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#conteudo">Pular para o conteúdo</a>
+  <header class="shell top">
+    <a class="brand" href="/"><span aria-hidden="true">◈</span> Orquestrador</a>
+    <nav aria-label="Menu principal"><a href="#recursos">Recursos</a><a href="#precos">Planos</a><a href="/app">Entrar</a></nav>
+    <button id="theme" class="theme" type="button" hidden>Tema: sistema</button>
+  </header>
+  <main id="conteudo" class="shell">
+    <section class="hero">
+      <div>
+        <p class="kicker">SANDBOX DE PAGAMENTOS · PIX E CARTÃO</p>
+        <h1>Teste pagamentos antes de movimentar dinheiro.</h1>
+        <p>Crie cobranças, acompanhe cada evento e conecte sua equipe em um ambiente de testes que não pede números de cartão.</p>
+        <div class="actions"><a class="primary" href="/app?signup=1">Criar conta sandbox</a><a class="secondary" href="#integracao">Ver primeira chamada</a></div>
+      </div>
+      <aside class="preview" aria-label="Exemplo de operação no painel">
+        <p class="kicker">AMBIENTE DE TESTES</p>
+        <strong>Pedido #1042</strong>
+        <p>Pix · R$ 59,90</p>
+        <ol><li>Cobrança criada</li><li>Pagamento simulado</li><li>Webhook enviado</li></ol>
+      </aside>
+    </section>
+    <section id="recursos">
+      <p class="kicker">RECURSOS</p><h2>Da cobrança à confirmação</h2>
+      <div class="cards">
+        <article><h3>Cobranças e links</h3><p>Gere checkouts hospedados, simule aprovações e recusas e consulte reembolsos.</p></article>
+        <article><h3>Equipe e auditoria</h3><p>Convide colegas, defina permissões e consulte o histórico de operações sensíveis.</p></article>
+        <article><h3>Assinaturas e webhooks</h3><p>Simule cobranças recorrentes e acompanhe notificações assinadas e novas tentativas.</p></article>
+      </div>
+    </section>
+    <section class="integration" id="integracao">
+      <div><p class="kicker">COMO FUNCIONA</p><h2>Seu primeiro Pix em três passos</h2>
+        <ol><li>Crie uma conta e gere uma chave de teste no painel.</li><li>Envie a cobrança à API com uma chave de idempotência.</li><li>Abra o checkout e simule o pagamento.</li></ol>
+        <a href="/api/v1/openapi.json">Consultar OpenAPI 3.1</a>
+      </div>
+      <pre tabindex="0" aria-label="Exemplo de criação de cobrança em curl"><code>curl -X POST http://127.0.0.1:3000/api/v1/charges \
+  -H 'Authorization: Bearer sk_test_...' \
+  -H 'Idempotency-Key: pedido-1042' \
+  -H 'Content-Type: application/json' \
+  -d '{"amount_cents":5990,"method":"PIX"}'</code></pre>
+    </section>
+    <section id="precos">
+      <p class="kicker">PLANOS</p><h2>Comece pelo sandbox</h2>
+      <p>Pro e Enterprise são propostas ilustrativas. Não há contratação nem preços comerciais definidos.</p>
+      <div class="cards">
+        <article class="featured"><h3>Sandbox / Free</h3><p><strong>Gratuito para testes</strong></p><p>API, checkout simulado e painel.</p><a href="/app?signup=1">Começar agora →</a></article>
+        <article><h3>Pro</h3><p><strong>Preço a definir</strong></p><p>Proposta para times que precisam de suporte e limites maiores.</p></article>
+        <article><h3>Enterprise</h3><p><strong>Preço a definir</strong></p><p>Proposta para integrações e requisitos operacionais personalizados.</p></article>
+      </div>
+    </section>
+    <section id="faq">
+      <p class="kicker">FAQ</p><h2>Perguntas frequentes</h2>
+      <details><summary>O sandbox movimenta dinheiro real?</summary><p>Não. Use dados fictícios e simule pagamentos no checkout de teste.</p></details>
+      <details><summary>Preciso receber dados do cartão?</summary><p>Não. O cliente usa o checkout hospedado; a API não aceita números de cartão.</p></details>
+      <details><summary>Consigo integrar com meu backend?</summary><p>Sim. Gere uma chave de teste, consulte a documentação OpenAPI e configure webhooks assinados.</p></details>
+    </section>
+    <section class="closing"><h2>Pronto para testar a integração?</h2><a class="primary" href="/app?signup=1">Criar conta sandbox</a></section>
+  </main>
+  <footer class="shell"><span>Orquestrador · Ambiente de testes</span><a href="#conteudo">Voltar ao topo ↑</a></footer>
+</body>
+</html>

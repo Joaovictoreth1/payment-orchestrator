@@ -23,18 +23,23 @@ export function Team({ data, onInvite, onEdit, busy }) {
 
 export function InviteAccess({ token, signedIn, onAccess, onClose }) {
   const [busy, setBusy] = useState(false);
+  const [stepUp, setStepUp] = useState(false);
   const [error, setError] = useState('');
   return <main className="saas-shell"><section className="panel stack"><h1>Aceitar convite</h1>
     <p>Use a conta do e-mail convidado. Para uma conta nova, crie uma senha de pelo menos 12 caracteres.</p>
     <form className="stack" onSubmit={async (event) => {
       event.preventDefault(); setBusy(true); setError('');
-      const password = new FormData(event.currentTarget).get('password');
+      const { password, code } = Object.fromEntries(new FormData(event.currentTarget));
       try {
-        await api('accept-invite', { method: 'POST', data: { token, ...(password ? { password } : {}) } });
+        await api('accept-invite', { method: 'POST', data: { token, ...(password ? { password } : {}), ...(code ? { code: code.trim() } : {}) } });
         onAccess(await api('me'));
-      } catch (failure) { setError(failure.message); } finally { setBusy(false); }
+      } catch (failure) {
+        if (failure.code === 'totp_required') setStepUp(true);
+        setError(failure.message);
+      } finally { setBusy(false); }
     }}>
       <label>Senha da conta<input type="password" name="password" required={!signedIn} maxLength={128} autoComplete="current-password" /></label>
+      {stepUp && <label>Código do autenticador ou de recuperação<input name="code" autoComplete="one-time-code" maxLength={24} /></label>}
       {signedIn && <p className="muted">Se a sessão atual corresponde ao e-mail convidado, deixe a senha em branco.</p>}
       {error && <p className="notice error" role="alert">{error}</p>}
       <div className="actions"><button className="primary" disabled={busy}>Aceitar convite</button>
