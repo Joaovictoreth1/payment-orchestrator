@@ -13,7 +13,7 @@ export const paidStatuses = ['approved', 'partially_refunded', 'refunded'];
 export const methods: Record<string, string> = { PIX: 'Pix', CARD: 'Cartão' };
 export const emptyFilters = { query: '', status: '', method: '', from: '', to: '', sort: 'newest' };
 
-const screens = ['overview', 'charges', 'payment-links', 'customers', 'plans', 'subscriptions', 'coupons', 'quickstart',
+const screens = ['overview', 'charges', 'payment-links', 'customers', 'plans', 'subscriptions', 'coupons', 'ledger', 'disputes', 'branding', 'quickstart',
   'api-reference', 'api-keys', 'webhook-endpoints', 'webhook-deliveries', 'members', 'audit-log', 'settings'];
 const paymentScreen = (screen: string) => screen === 'charges' || screen === 'payment-links';
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;

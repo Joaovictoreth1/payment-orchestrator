@@ -32,13 +32,39 @@ export async function createPayout(db: Pool, merchant: string, key: string, amou
       FROM payouts WHERE merchant_id = $1 AND idempotency_key = $2`, [merchant, key]);
     if (existing) return existing.amount_cents === amount ? { payout: existing, created: false } : { error: 'conflict' as const };
     if (BigInt((await balance(client, merchant)).available_cents) < BigInt(amount)) return { error: 'balance' as const };
-    const { rows: [payout] } = await client.query<Payout>(`
+    return { payout: await postPayout(client, merchant, key, amount, actor), created: true };
+  });
+}
+
+async function postPayout(client: PoolClient, merchant: string, key: string, amount: number, actor: Actor) {
+  const { rows: [payout] } = await client.query<Payout>(`
       INSERT INTO payouts (id, merchant_id, amount_cents, idempotency_key) VALUES ($1, $2, $3, $4)
       RETURNING id, amount_cents, created_at`, [randomUUID(), merchant, amount, key]);
-    await client.query(`INSERT INTO balance_entries (merchant_id, kind, source_id, amount_cents, counter_account, available_at)
+  await client.query(`INSERT INTO balance_entries (merchant_id, kind, source_id, amount_cents, counter_account, available_at)
       VALUES ($1, 'payout', $2, -$3::integer, 'sandbox_payout', statement_timestamp())`, [merchant, payout.id, amount]);
-    await audit(client, merchant, actor, 'payout.created', payout.id);
-    await queueEvent(client, merchant, 'payout.created', payout, null);
-    return { payout, created: true };
+  await audit(client, merchant, actor, 'payout.created', payout.id);
+  await queueEvent(client, merchant, 'payout.created', { ...payout, currency: 'BRL' }, null);
+  return payout;
+}
+
+export function scheduledPayoutMerchants(setting = '') {
+  const ids = [...new Set(setting.split(',').map((id) => id.trim().toLowerCase()).filter(Boolean))];
+  if (ids.some((id) => !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id))) {
+    throw new Error('SANDBOX_DAILY_PAYOUT_MERCHANTS must contain merchant UUIDs separated by commas');
+  }
+  return ids;
+}
+
+export function runScheduledPayout(db: Pool, merchant: string) {
+  return transaction(db, async (client) => {
+    await client.query('SELECT lock_sandbox_balance($1)', [merchant]);
+    const { rows: [day] } = await client.query<{ key: string }>(`SELECT
+      'daily-payout/' || (statement_timestamp() AT TIME ZONE 'UTC')::date::text AS key
+      FROM merchants WHERE id = $1`, [merchant]);
+    if (!day || (await client.query('SELECT 1 FROM payouts WHERE merchant_id = $1 AND idempotency_key = $2', [merchant, day.key])).rowCount) return;
+    const available = BigInt((await balance(client, merchant)).available_cents);
+    if (available <= 0n) return;
+    const amount = Number(available > 100_000_000n ? 100_000_000n : available);
+    return postPayout(client, merchant, day.key, amount, { kind: 'system', id: merchant, ip: null });
   });
 }

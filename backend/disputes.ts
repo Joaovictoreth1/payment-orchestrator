@@ -43,7 +43,8 @@ export async function openDispute(db: Pool, merchant: string, chargeId: string, 
     if (!charge) return { error: 'missing' as const };
     const { rows: [existing] } = await client.query<Dispute>(`SELECT ${fields} FROM disputes WHERE merchant_id = $1 AND charge_id = $2`, [merchant, chargeId]);
     if (existing) return { dispute: existing, created: false };
-    if (charge.provider !== 'sandbox' || !['approved', 'partially_refunded'].includes(charge.status) || charge.amount_cents <= charge.refunded_cents) {
+    if (charge.kind !== 'charge' || charge.provider !== 'sandbox' || !['approved', 'partially_refunded'].includes(charge.status)
+      || charge.amount_cents <= charge.refunded_cents) {
       return { error: 'ineligible' as const };
     }
     if ((await client.query("SELECT 1 FROM refunds WHERE merchant_id = $1 AND charge_id = $2 AND status = 'pending'", [merchant, chargeId])).rowCount) {

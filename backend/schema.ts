@@ -371,4 +371,14 @@ export const migrations = [
   CREATE TRIGGER issue_paid_invoice AFTER INSERT OR UPDATE OF status ON charges
     FOR EACH ROW EXECUTE FUNCTION issue_paid_invoice();
   ` },
+  { version: 1004, sql: `
+  CREATE TABLE merchant_branding (
+    merchant_id uuid PRIMARY KEY REFERENCES merchants,
+    display_name text NOT NULL, logo_url text, color text NOT NULL CHECK (color ~ '^#[0-9a-f]{6}$')
+  );
+  ` },
+  { version: 1005, sql: `
+  ALTER TABLE audit_log DROP CONSTRAINT audit_log_actor_kind_check,
+    ADD CONSTRAINT audit_log_actor_kind_check CHECK (actor_kind IN ('user','api_key','system'));
+  ` },
 ];

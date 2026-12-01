@@ -123,9 +123,13 @@ const eventLabels = {
   created: 'Operação criada', provider_submitted: 'Enviada ao provedor', approved: 'Pagamento aprovado',
   declined: 'Pagamento recusado', paid: 'Pix pago', refunded: 'Reembolso aprovado',
   webhook_delivered: 'Webhook entregue', webhook_failed: 'Falha na entrega do webhook',
+  'dispute.opened': 'Contestação aberta', 'dispute.evidence_submitted': 'Evidência enviada',
+  'dispute.won': 'Contestação ganha', 'dispute.lost': 'Contestação perdida',
 };
 
-export function PaymentDetails({ row, copy, onRefund }) {
+export function PaymentDetails({ row, copy, onRefund, onDispute }) {
+  const paid = ['approved', 'partially_refunded', 'refunded'].includes(row.status);
+  const contestable = row.provider === 'sandbox' && paid && row.amount_cents > row.refunded_cents && !row.pending_refund_cents;
   return <>
     <div className="detail-total"><strong>{currency(row.amount_cents)}</strong>{createElement(Badge, { status: row.status })}</div>
     <dl className="detail-list">
@@ -143,9 +147,11 @@ export function PaymentDetails({ row, copy, onRefund }) {
       {event.type === 'refunded' && event.data?.amount_cents != null && ` · ${currency(event.data.amount_cents)}`}
       {event.data?.attempt != null && ` · Tentativa ${event.data.attempt}${event.data.http_status ? ` (HTTP ${event.data.http_status})` : ''}`}
       <time dateTime={event.created_at}>{dateTime(event.created_at)}</time></li>)}</ol>
-    {onRefund && row.kind === 'charge' && ['approved', 'partially_refunded'].includes(row.status)
+    {onRefund && row.kind === 'charge' && paid
       && row.refunded_cents + (row.pending_refund_cents ?? 0) < row.amount_cents && <div className="actions">
       <button className="secondary" onClick={() => onRefund(row)}>Reembolsar</button></div>}
+    {paid && <div className="actions"><a className="secondary" href={`/dashboard/v1/invoices/${row.id}`}>Baixar fatura PDF</a>
+      {onDispute && contestable && <button className="secondary" onClick={() => onDispute(row)}>Simular contestação</button>}</div>}
     {row.checkout_url && <div className="actions"><a className="primary" href={row.checkout_url} target="_blank" rel="noreferrer">Abrir checkout ↗</a>
       <button className="secondary" onClick={() => copy(row.checkout_url)}>Copiar checkout</button></div>}
   </>;
