@@ -8,6 +8,7 @@ import { applyResult, createCharge, publicCharge, type Charge, type Providers } 
 import { couponCode, couponFields, saveCoupon } from './coupons.ts';
 import { transaction } from './db.ts';
 import { isMailbox } from './email.ts';
+import { balance, createPayout, statement } from './ledger.ts';
 import { authorizedMetric, createMetrics } from './metrics.ts';
 import { matchPublicRoute, openApi, scopeFor } from './openapi.ts';
 import { createPortalLink, portalPage, verifyPortal } from './portal.ts';
@@ -366,6 +367,24 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
 
     const [collection, id, ...rest] = resource.split('/');
     if (id !== undefined && !uuid.test(id)) throw new ApiError(404, 'Not found');
+    if (resource === 'balance' && method === 'GET') return send(res, 200, await balance(db, merchant));
+    if (resource === 'balance-entries' && method === 'GET') {
+      const paging = page(searchParams);
+      const { rows } = await statement(db, merchant, paging.limit + 1, paging.offset);
+      return send(res, 200, paginated(rows, paging));
+    }
+    if (resource === 'payouts' && method === 'POST') {
+      const key = req.headers['idempotency-key'];
+      if (typeof key !== 'string' || !/^[\w.:-]{1,128}$/.test(key)) throw new ApiError(400, 'Valid Idempotency-Key required');
+      const { amount_cents: amount } = await json(req, ['amount_cents']);
+      if (typeof amount !== 'number' || !Number.isInteger(amount) || amount < 1 || amount > 100_000_000) {
+        throw new ApiError(400, 'Invalid amount_cents');
+      }
+      const result = await createPayout(db, merchant, key, amount, actor);
+      if (result.error === 'conflict') throw new ApiError(409, 'Idempotency key already used with another request');
+      if (result.error === 'balance') throw new ApiError(409, 'Insufficient available balance');
+      return send(res, result.created ? 201 : 200, { ...result.payout, currency: 'BRL' });
+    }
     if (collection === 'charges' && id && rest.length === 1 && rest[0] === 'refunds' && method === 'POST') {
       const key = req.headers['idempotency-key'];
       if (typeof key !== 'string' || !/^[\w.:-]{1,128}$/.test(key)) throw new ApiError(400, 'Valid Idempotency-Key required');

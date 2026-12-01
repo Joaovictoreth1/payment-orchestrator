@@ -24,6 +24,11 @@ const customer = shape({ name: { type: 'string', maxLength: 120 }, email: { type
 const plan = shape({ name: { type: 'string', maxLength: 120 }, amount_cents: amount, interval: { enum: ['month', 'year'] },
   trial_days: { type: 'integer', minimum: 0, maximum: 365, default: 0 } }, ['name', 'amount_cents', 'interval']);
 const schemas = {
+  Balance: shape({ available_cents: text, pending_cents: text, currency: { const: 'BRL' } }, ['available_cents', 'pending_cents', 'currency']),
+  BalanceEntry: shape({ id: text, kind: { enum: ['capture', 'fee', 'refund', 'dispute', 'dispute_reversal', 'payout'] },
+    source_id: id, charge_id: nullable(id), amount_cents: { type: 'integer' }, counter_account: text,
+    counter_cents: { type: 'integer' }, available_at: timestamp, created_at: timestamp }),
+  Payout: shape({ id, amount_cents: amount, currency: { const: 'BRL' }, created_at: timestamp }),
   Charge: shape({ id, ...paymentFields, amount_cents: { ...amount, minimum: 0 }, customer_id: nullable(id), currency: { const: 'BRL' },
     kind: { enum: ['charge', 'payment_link'] }, status: { enum: statuses },
     checkout_url: { ...nullable(text), description: 'Omitido como null para chaves com escopos sem charges:write.' },
@@ -52,6 +57,10 @@ const coupon = shape({ code: { ...text, pattern: '^[A-Za-z0-9_-]{1,40}$' }, kind
   expires_at: nullable(timestamp) }, ['code', 'kind', 'value']);
 export const publicRoutes: Route[] = [
   { method: 'GET', resource: 'openapi.json', summary: 'Consultar a especificação', output: { type: 'object' }, anonymous: true },
+  { method: 'GET', resource: 'balance', summary: 'Consultar saldo sandbox', output: ref('Balance') },
+  { method: 'GET', resource: 'balance-entries', summary: 'Consultar extrato sandbox', output: paged(ref('BalanceEntry')), paging: true },
+  { method: 'POST', resource: 'payouts', summary: 'Simular saque do saldo disponível', input: shape({ amount_cents: amount }, ['amount_cents']),
+    output: ref('Payout'), codes: [200, 201], idempotency: true },
   ...(['charges', 'payment-links'] as const).flatMap((resource): Route[] => [
     { method: 'GET', resource, summary: 'Listar operações', output: paged(ref('Charge')), paging: true },
     { method: 'GET', resource: `${resource}/{id}`, summary: 'Consultar operação', output: ref('Charge') },
@@ -92,6 +101,7 @@ export function scopeFor(route: Route): ApiScope {
   if (route.resource === 'webhook-endpoints') return 'webhooks:read';
   if (route.method === 'GET') return 'read';
   if (route.resource.endsWith('/refunds')) return 'refunds:write';
+  if (route.resource === 'payouts') return 'payouts:write';
   const resource = route.resource.split('/')[0];
   if (resource === 'charges' || resource === 'payment-links') return 'charges:write';
   if (resource === 'customers') return 'customers:write';
