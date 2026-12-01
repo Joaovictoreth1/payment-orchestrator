@@ -1,0 +1,62 @@
+import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { expect, test } from '@playwright/test';
+
+test('English dashboard search, customer portal revocation and report schedule', async ({ page, request }) => {
+  const capture = async (name) => {
+    if (process.env.ROUND11_SCREENSHOTS) await page.screenshot({ path: join(process.env.ROUND11_SCREENSHOTS, `round11-${name}.png`) });
+  };
+  const email = `round11-${randomUUID()}@example.test`;
+  await page.goto('/app?signup=1&lang=en');
+  await page.getByLabel('Email', { exact: true }).fill(email);
+  await page.getByLabel('Password', { exact: true }).fill('sandbox-password-123');
+  await page.getByRole('button', { name: 'Create account', exact: true }).click();
+  await page.getByRole('button', { name: 'Customers', exact: true }).click();
+  await page.getByRole('button', { name: 'New customer' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Name').fill('Round Eleven');
+  await dialog.getByLabel('Email').fill(email);
+  await dialog.getByRole('button', { name: 'Add customer' }).click();
+  await expect(dialog.getByRole('heading', { name: 'Round Eleven' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText('Round Eleven', { exact: true })).toBeVisible();
+
+  await page.keyboard.press('Control+k');
+  await expect(dialog).toHaveAccessibleName('Search dashboard');
+  const search = dialog.getByRole('searchbox');
+  await expect(search).toBeFocused();
+  await search.fill(email);
+  const hit = dialog.getByRole('button', { name: /Round Eleven/ });
+  await expect(hit).toBeVisible();
+  await capture('search');
+  await search.press('Enter');
+  await expect(dialog.getByRole('heading', { name: 'Round Eleven' })).toBeVisible();
+  const create = dialog.getByRole('button', { name: 'Create portal link' });
+  const open = dialog.getByRole('link', { name: 'Open portal' });
+  await create.click();
+  await expect(open).toHaveCount(1);
+  const url = await open.getAttribute('href');
+  await create.click();
+  await expect(open).toHaveCount(2);
+  const links = await open.evaluateAll((anchors) => anchors.map((anchor) => anchor.href));
+  const second = links.find((link) => link !== url);
+  expect(second).toBeTruthy();
+  await capture('portal-links');
+  await dialog.getByRole('button', { name: 'Revoke link' }).nth(links.indexOf(url)).click();
+  await expect(open).toHaveCount(1);
+  expect((await request.get(url)).status()).toBe(404);
+  expect((await request.get(second)).status()).toBe(200);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Balance and statement' }).click();
+  const cadence = page.getByLabel('Frequency');
+  await cadence.selectOption('weekly');
+  await page.getByRole('button', { name: 'Save schedule' }).click();
+  await expect(page.getByText('Schedule saved.')).toBeVisible();
+  await expect(page.getByText(/Next report:/)).toBeVisible();
+  await capture('reports-en');
+  await page.reload();
+  await expect(cadence).toHaveValue('weekly');
+});

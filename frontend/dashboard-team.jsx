@@ -1,22 +1,23 @@
+import { message } from './dashboard-language.ts';
 import { useEffect, useState } from 'react';
 import { api } from './dashboard-api.jsx';
 import { dateTime } from './dashboard-payments.jsx';
 
-export const roles = { owner: 'Proprietário', admin: 'Administrador', viewer: 'Leitor' };
+export const roles = { owner: message('Owner'), admin: message('Admin'), viewer: message('Viewer') };
 
 export function RoleSelect({ initial = 'viewer' }) {
-  return <label>Função<select name="role" defaultValue={initial}>
+  return <label>{message('Role')}<select name="role" defaultValue={initial}>
     {Object.entries(roles).map(([key, title]) => <option key={key} value={key}>{title}</option>)}
   </select></label>;
 }
 
 export function Team({ data, onInvite, onEdit, busy }) {
   return <section className="panel records">
-    <div className="section-header"><div><h2>Membros do lojista</h2><p className="muted">Gerencie quem pode acessar este espaço e suas permissões.</p></div>
-      <button className="primary" disabled={busy} onClick={onInvite}>+ Convidar membro</button></div>
+    <div className="section-header"><div><h2>{message('Merchant members')}</h2><p className="muted">{message('Manage who has access to this workspace and their permissions.')}</p></div>
+      <button className="primary" disabled={busy} onClick={onInvite}>{message('+ Invite member')}</button></div>
     <ul className="integration-list">{data.items.map((row) => <li key={row.id}>
       <div><strong>{row.email}</strong><small>{roles[row.role]}</small></div>
-      <button className="secondary" disabled={busy} onClick={() => onEdit(row)}>Editar acesso</button>
+      <button className="secondary" disabled={busy} onClick={() => onEdit(row)}>{message('Edit access')}</button>
     </li>)}</ul>
   </section>;
 }
@@ -25,8 +26,8 @@ export function InviteAccess({ token, signedIn, onAccess, onClose }) {
   const [busy, setBusy] = useState(false);
   const [stepUp, setStepUp] = useState(false);
   const [error, setError] = useState('');
-  return <main className="saas-shell"><section className="panel stack"><h1>Aceitar convite</h1>
-    <p>Use a conta do e-mail convidado. Para uma conta nova, crie uma senha de pelo menos 12 caracteres.</p>
+  return <main className="saas-shell"><section className="panel stack"><h1>{message('Accept invitation')}</h1>
+    <p>{message('Use the invited email account. For a new account, create a password with at least 12 characters.')}</p>
     <form className="stack" onSubmit={async (event) => {
       event.preventDefault(); setBusy(true); setError('');
       const { password, code } = Object.fromEntries(new FormData(event.currentTarget));
@@ -38,22 +39,22 @@ export function InviteAccess({ token, signedIn, onAccess, onClose }) {
         setError(failure.message);
       } finally { setBusy(false); }
     }}>
-      <label>Senha da conta<input type="password" name="password" required={!signedIn} maxLength={128} autoComplete="current-password" /></label>
-      {stepUp && <label>Código do autenticador ou de recuperação<input name="code" autoComplete="one-time-code" maxLength={24} /></label>}
-      {signedIn && <p className="muted">Se a sessão atual corresponde ao e-mail convidado, deixe a senha em branco.</p>}
+      <label>{message('Account password')}<input type="password" name="password" required={!signedIn} maxLength={128} autoComplete="current-password" /></label>
+      {stepUp && <label>{message('Authenticator or recovery code')}<input name="code" autoComplete="one-time-code" maxLength={24} /></label>}
+      {signedIn && <p className="muted">{message('If the current session matches the invited email, leave the password blank.')}</p>}
       {error && <p className="notice error" role="alert">{error}</p>}
-      <div className="actions"><button className="primary" disabled={busy}>Aceitar convite</button>
-        <button type="button" className="secondary" disabled={busy} onClick={onClose}>Voltar</button></div>
+      <div className="actions"><button className="primary" disabled={busy}>{message('Accept invitation')}</button>
+        <button type="button" className="secondary" disabled={busy} onClick={onClose}>{message('Back')}</button></div>
     </form>
   </section></main>;
 }
 
 const actions = {
-  'customer.portal_created': 'Link do portal criado',
-  'key.created': 'Chave criada', 'key.revoked': 'Chave revogada', 'webhook.created': 'Webhook cadastrado',
-  'webhook.disabled': 'Webhook desativado', 'webhook.resent': 'Webhook reenviado', 'refund.requested': 'Reembolso solicitado',
-  'member.invited': 'Convite criado', 'member.accepted': 'Convite aceito', 'member.removed': 'Membro removido',
-  'member.role.owner': 'Alteração para proprietário', 'member.role.admin': 'Alteração para administrador', 'member.role.viewer': 'Alteração para leitor',
+  'customer.portal_created': message('Portal link created'),
+  'key.created': message('Key created'), 'key.revoked': message('Key revoked'), 'webhook.created': message('Webhook registered'),
+  'webhook.disabled': message('Webhook disabled'), 'webhook.resent': message('Webhook resent'), 'refund.requested': message('Refund requested'),
+  'member.invited': message('Invitation created'), 'member.accepted': message('Invitation accepted'), 'member.removed': message('Member removed'),
+  'member.role.owner': message('Changed to owner'), 'member.role.admin': message('Changed to admin'), 'member.role.viewer': message('Changed to viewer'),
 };
 
 export function AuditLog({ revision }) {
@@ -72,28 +73,28 @@ export function AuditLog({ revision }) {
   }, [filters, revision]);
   function change(next) { setResult(null); setFilters(next); }
   return <section className="panel records stack">
-    <div><h2>Atividade sensível</h2><p className="muted">Registro somente de acréscimo. Mostra quem executou cada ação e o IP da conexão.</p></div>
+    <div><h2>{message('Sensitive activity')}</h2><p className="muted">{message('Append-only log of who performed each action and the connection IP.')}</p></div>
     <form className="actions" onSubmit={(event) => {
       event.preventDefault();
       const form = Object.fromEntries(new FormData(event.currentTarget));
       change({ ...form, actor_id: form.actor_id.trim(), offset: 0 });
     }}>
-      <label>Ação<select name="action"><option value="">Todas</option>
+      <label>{message('Action')}<select name="action"><option value="">{message('All actions')}</option>
         {Object.entries(actions).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
       </select></label>
-      <label>ID do ator<input name="actor_id" maxLength={36} placeholder="UUID do usuário ou chave" /></label>
-      <button className="secondary">Filtrar</button>
+      <label>{message('Actor ID')}<input name="actor_id" maxLength={36} placeholder={message('User or key UUID')} /></label>
+      <button className="secondary">{message('Filter')}</button>
     </form>
     {result?.error && <p role="alert" className="notice error">{result.error}</p>}
-    {!result && <p role="status">Carregando auditoria…</p>}
+    {!result && <p role="status">{message('Loading audit log…')}</p>}
     {result?.items && (result.items.length ? <ul className="integration-list">{result.items.map((row) => <li key={row.id}>
       <div><strong>{actions[row.action] ?? row.action}</strong>
-        <small>{{ user: 'Usuário', api_key: 'Chave', system: 'Sistema' }[row.actor_kind]}: {row.actor_id} · IP {row.ip ?? 'indisponível'}</small>
-        <small>Alvo: {row.target_id}</small></div><time dateTime={row.created_at}>{dateTime(row.created_at)}</time>
-    </li>)}</ul> : <p className="empty">Nenhuma atividade para estes filtros.</p>)}
+        <small>{{ user: message('User'), api_key: message('Key'), system: message('System') }[row.actor_kind]}: {row.actor_id} · IP {row.ip ?? message('unavailable')}</small>
+        <small>{message('Target:')} {row.target_id}</small></div><time dateTime={row.created_at}>{dateTime(row.created_at)}</time>
+    </li>)}</ul> : <p className="empty">{message('No activity for these filters.')}</p>)}
     <div className="actions">
-      <button className="secondary" disabled={!filters.offset} onClick={() => change({ ...filters, offset: Math.max(0, filters.offset - 25) })}>Anterior</button>
-      <button className="secondary" disabled={result?.next_offset == null} onClick={() => change({ ...filters, offset: result.next_offset })}>Próxima</button>
+      <button className="secondary" disabled={!filters.offset} onClick={() => change({ ...filters, offset: Math.max(0, filters.offset - 25) })}>{message('Previous')}</button>
+      <button className="secondary" disabled={result?.next_offset == null} onClick={() => change({ ...filters, offset: result.next_offset })}>{message('Next')}</button>
     </div>
   </section>;
 }
