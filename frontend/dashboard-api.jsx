@@ -1,6 +1,6 @@
 import { collectPages } from './dashboard-data.ts';
 
-export async function api(path, { method = 'GET', data, key, signal, merchantId } = {}) {
+export async function api(path, { method = 'GET', data, key, signal, merchantId, withStatus } = {}) {
   const response = await fetch(`/dashboard/v1/${path}`, {
     method, signal,
     headers: { ...(data ? { 'Content-Type': 'application/json' } : {}), ...(key ? { 'Idempotency-Key': key } : {}),
@@ -11,7 +11,7 @@ export async function api(path, { method = 'GET', data, key, signal, merchantId 
   const result = await response.json();
   if (!response.ok) throw Object.assign(new Error(result.error ?? 'Não foi possível concluir a operação.'),
     { status: response.status, code: result.code });
-  return result;
+  return withStatus ? { body: result, status: response.status } : result;
 }
 
 async function collect(path, signal) {

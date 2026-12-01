@@ -22,7 +22,7 @@ export async function balance(db: Pool | PoolClient, merchant: string) {
 
 export function statement(db: Pool, merchant: string, limit: number, offset: number) {
   return db.query(`SELECT id, kind, source_id, charge_id, amount_cents, counter_account, counter_cents, available_at, created_at
-    FROM balance_entries WHERE merchant_id = $1 ORDER BY id DESC LIMIT $2 OFFSET $3`, [merchant, limit, offset]);
+    FROM balance_entries WHERE merchant_id = $1 ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3`, [merchant, limit, offset]);
 }
 
 export async function createPayout(db: Pool, merchant: string, key: string, amount: number, actor: Actor) {

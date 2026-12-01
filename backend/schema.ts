@@ -282,8 +282,14 @@ export const migrations = [
     UNIQUE (merchant_id, idempotency_key)
   );
   INSERT INTO balance_entries (merchant_id, kind, source_id, charge_id, amount_cents, counter_account, available_at, created_at)
-    SELECT merchant_id, 'capture', id, id, amount_cents, 'sandbox_clearing', updated_at, updated_at
-    FROM charges WHERE provider = 'sandbox' AND status IN ('approved','partially_refunded','refunded');
+    SELECT c.merchant_id, 'capture', c.id, c.id, c.amount_cents, 'sandbox_clearing',
+      COALESCE(approval.at, c.updated_at), COALESCE(approval.at, c.updated_at)
+    FROM charges c
+    LEFT JOIN LATERAL (
+      SELECT min(e.created_at) AS at FROM charge_events e
+      WHERE e.merchant_id = c.merchant_id AND e.charge_id = c.id AND e.type IN ('approved','paid')
+    ) approval ON true
+    WHERE c.provider = 'sandbox' AND c.status IN ('approved','partially_refunded','refunded');
   INSERT INTO balance_entries (merchant_id, kind, source_id, charge_id, amount_cents, counter_account, available_at, created_at)
     SELECT r.merchant_id, 'refund', r.id, r.charge_id, -r.amount_cents, 'sandbox_clearing', r.created_at, r.created_at
     FROM refunds r JOIN charges c ON c.merchant_id = r.merchant_id AND c.id = r.charge_id
@@ -353,8 +359,14 @@ export const migrations = [
     FOREIGN KEY (merchant_id, charge_id) REFERENCES charges (merchant_id, id)
   );
   INSERT INTO invoices
-    SELECT merchant_id, id, row_number() OVER (PARTITION BY merchant_id ORDER BY created_at, id), amount_cents, updated_at
-    FROM charges WHERE status IN ('approved','partially_refunded','refunded');
+    SELECT c.merchant_id, c.id, row_number() OVER (PARTITION BY c.merchant_id ORDER BY c.created_at, c.id),
+      c.amount_cents, COALESCE(approval.at, c.updated_at)
+    FROM charges c
+    LEFT JOIN LATERAL (
+      SELECT min(e.created_at) AS at FROM charge_events e
+      WHERE e.merchant_id = c.merchant_id AND e.charge_id = c.id AND e.type IN ('approved','paid')
+    ) approval ON true
+    WHERE c.status IN ('approved','partially_refunded','refunded');
   INSERT INTO invoice_sequences SELECT merchant_id, max(number) FROM invoices GROUP BY merchant_id;
   CREATE FUNCTION issue_paid_invoice() RETURNS trigger LANGUAGE plpgsql AS $invoice$
   DECLARE next_number bigint;
@@ -499,5 +511,9 @@ export const migrations = [
   ALTER TABLE subscriptions ADD COLUMN canceled_at timestamptz;
   UPDATE subscriptions SET canceled_at = '-infinity' WHERE status = 'canceled';
   CREATE INDEX balance_entries_revenue ON balance_entries (merchant_id, created_at) WHERE kind IN ('capture','refund');
+  ` },
+  { version: 1010, sql: `
+  DROP INDEX balance_entries_merchant;
+  CREATE INDEX balance_entries_merchant ON balance_entries (merchant_id, created_at DESC, id DESC);
   ` },
 ];
