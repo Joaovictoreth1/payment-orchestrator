@@ -78,6 +78,12 @@ Os valores são creditados na mesma data de liquidação da captura. Reembolsos 
 - **Boleto:** use `method: "BOLETO"` com `provider: "sandbox"`. Envie `boleto_due_days` entre 1 e 30 (padrão 3) para definir a data em UTC. A linha digitável e o código de barras seguem o formato e dígitos verificadores FEBRABAN, mas usam um banco fictício (`000`). O checkout permite simular pagamento até o fim da data de vencimento UTC; o worker emite `charge.expired` para boletos não pagos após esse prazo, e um POST tardio não pode aprová-los.
 - **Pix:** uma cobrança sandbox pendente devolve `pix_code` e exibe o BR Code copia e cola e QR no checkout. O código segue a estrutura EMV e usa CRC-16/CCITT-FALSE, com chave fictícia em `example.test`. Não escaneie os códigos sandbox em aplicativos bancários.
 
+### Receita e idioma
+
+A tela **Receita** e `GET /api/v1/revenue` (escopo `read`) mostram assinaturas ativas, receita recorrente mensal projetada e cancelamentos dos últimos 30 dias. A projeção considera o próximo desconto vigente e divide planos anuais por 12. A taxa de cancelamento usa a quantidade de assinaturas ainda não canceladas no início da janela; cancelamentos anteriores à migração, sem data conhecida, não entram no histórico. O gráfico usa lançamentos sandbox: capturas menos reembolsos pela data UTC do lançamento, sem descontar tarifas, repasses ou contestações.
+
+O seletor Português/English guarda a escolha para o painel, checkout e portal. Sem escolha salva, o servidor usa `Accept-Language` e volta ao português quando não há idioma compatível. O painel traduz navegação, acesso, visão geral e relatórios de receita; telas operacionais e mensagens de validação existentes ainda podem aparecer em português.
+
 Chaves existentes mantêm acesso completo. No painel, selecione `read` para consultas gerais, `charges:write` para cobranças e links, `refunds:write` para reembolsos, `customers:write` para cadastro de clientes, `billing:write` para planos, assinaturas e cupons ou `webhooks:read` para listar endpoints em `GET /api/v1/webhook-endpoints` sem expor segredos. Os escopos são independentes; operações de escrita não concedem leitura. Uma chave sem o escopo necessário recebe `403 insufficient_scope`; uma chave expirada não autentica. Configurar endpoints e reenviar entregas continua sendo exclusivo do painel.
 
 ### Cupons, retentativas e portal

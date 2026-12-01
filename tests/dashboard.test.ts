@@ -44,12 +44,12 @@ test('dashboard combines filters, sorts matches and exports only the filtered se
 test('weekly dashboard charts count only approved payments in the same displayed period', () => {
   const { days, split } = approvedTrend(demoRows, new Date('2026-11-30T15:00:00'));
   assert.deepEqual(days.map(({ cents }) => cents), [0, 1000, 0, 0, 0, 0, 3200]);
-  assert.deepEqual(split, { PIX: 1000, CARD: 3200 });
+  assert.deepEqual(split, { PIX: 1000, CARD: 3200, BOLETO: 0 });
 });
 
 test('refund statuses preserve historical gross volume and appear in filters', () => {
   const rows = demoRows.map((row, index) => ({ ...row, status: index === 0 ? 'refunded' : index === 2 ? 'partially_refunded' : row.status }));
-  assert.deepEqual(approvedTrend(rows, new Date('2026-11-30T15:00:00')).split, { PIX: 1000, CARD: 3200 });
+  assert.deepEqual(approvedTrend(rows, new Date('2026-11-30T15:00:00')).split, { PIX: 1000, CARD: 3200, BOLETO: 0 });
   assert.deepEqual(filterPayments(rows, { ...emptyFilters, status: 'refunded' }).map(({ id }) => id), ['sample-1']);
 });
 

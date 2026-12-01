@@ -14,7 +14,7 @@ export const paidStatuses = ['approved', 'partially_refunded', 'refunded'];
 export const methods: Record<string, string> = { PIX: 'Pix', CARD: 'Cartão', BOLETO: 'Boleto' };
 export const emptyFilters = { query: '', status: '', method: '', from: '', to: '', sort: 'newest' };
 
-const screens = ['overview', 'charges', 'payment-links', 'customers', 'plans', 'subscriptions', 'coupons', 'ledger', 'recipients', 'disputes', 'branding', 'risk-rules', 'quickstart',
+const screens = ['overview', 'revenue', 'charges', 'payment-links', 'customers', 'plans', 'subscriptions', 'coupons', 'ledger', 'recipients', 'disputes', 'branding', 'risk-rules', 'quickstart',
   'api-reference', 'api-keys', 'webhook-endpoints', 'webhook-deliveries', 'members', 'audit-log', 'settings'];
 const paymentScreen = (screen: string) => screen === 'charges' || screen === 'payment-links';
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -137,19 +137,19 @@ export function paymentCsv(rows: PaymentRow[]) {
   ].join('\r\n');
 }
 
-export function approvedTrend(rows: PaymentRow[], now = new Date()) {
+export function approvedTrend(rows: PaymentRow[], now = new Date(), language = 'pt-BR') {
   const days = Array.from({ length: 7 }, (_, index) => {
     const at = new Date(now);
     at.setDate(at.getDate() - 6 + index);
-    return { day: localDay(at), label: at.toLocaleDateString('pt-BR', { weekday: 'short' }), cents: 0 };
+    return { day: localDay(at), label: at.toLocaleDateString(language, { weekday: 'short' }), cents: 0 };
   });
   const byDay = new Map(days.map((day) => [day.day, day]));
-  const split = { PIX: 0, CARD: 0 };
+  const split = { PIX: 0, CARD: 0, BOLETO: 0 };
   for (const row of rows) {
     const day = byDay.get(localDay(new Date(row.created_at)));
     if (!paidStatuses.includes(row.status) || !day) continue;
     day.cents += row.amount_cents;
-    if (row.method === 'PIX' || row.method === 'CARD') split[row.method] += row.amount_cents;
+    if (row.method === 'PIX' || row.method === 'CARD' || row.method === 'BOLETO') split[row.method] += row.amount_cents;
   }
   return { days, split };
 }

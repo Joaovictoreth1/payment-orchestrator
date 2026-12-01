@@ -75,7 +75,7 @@ export async function billSubscriptionOne(db: Pool, baseUrl: string, key: Buffer
     if (job.cancel_at_period_end && (job.period_number > 0 || job.trial_days > 0)) {
       if (job.current_charge_id) await closePendingCharge(client, job.merchant_id, job.current_charge_id);
       const { rows: [canceled] } = await client.query<Subscription>(`
-        UPDATE subscriptions SET status = 'canceled', next_bill_at = NULL, dunning_at = NULL
+        UPDATE subscriptions SET status = 'canceled', canceled_at = now(), next_bill_at = NULL, dunning_at = NULL
         WHERE merchant_id = $1 AND id = $2 RETURNING ${subscriptionFields}`, [job.merchant_id, job.id]);
       await queueEvent(client, job.merchant_id, 'subscription.canceled', canceled, null);
       return true;
@@ -115,7 +115,7 @@ export async function retrySubscriptionOne(db: Pool, baseUrl: string, key: Buffe
     if (attempt > 3) {
       await closePendingCharge(client, job.merchant_id, job.current_charge_id);
       const { rows: [canceled] } = await client.query<Subscription>(`
-        UPDATE subscriptions SET status = 'canceled', dunning_at = NULL, next_bill_at = NULL
+        UPDATE subscriptions SET status = 'canceled', canceled_at = now(), dunning_at = NULL, next_bill_at = NULL
         WHERE merchant_id = $1 AND id = $2 RETURNING ${subscriptionFields}`, ids);
       await queueEvent(client, job.merchant_id, 'subscription.unpaid', canceled, null);
       await queueEvent(client, job.merchant_id, 'subscription.canceled', canceled, null);

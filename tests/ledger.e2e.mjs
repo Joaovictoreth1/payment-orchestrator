@@ -3,6 +3,8 @@ import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
 import jsQR from 'jsqr';
 
+test.use({ locale: 'pt-BR' });
+
 test('lojista cria chave, aprova uma cobrança, reembolsa parte e simula contestação', async ({ page, request }) => {
   const capture = async (name, surface = page) => {
     if (process.env.LEDGER_SCREENSHOTS) await surface.screenshot({ path: join(process.env.LEDGER_SCREENSHOTS, `ledger-${name}.png`) });
@@ -38,8 +40,8 @@ test('lojista cria chave, aprova uma cobrança, reembolsa parte e simula contest
   await expect(checkout.getByText('Loja Sandbox')).toBeVisible();
   const qr = checkout.getByRole('img', { name: 'QR Pix' });
   const qrPixels = await checkout.evaluate(async (data) => {
-    const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(data), (char) => char.charCodeAt(0))], { type: 'image/png' }));
-    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+    const bitmap = await globalThis.createImageBitmap(new Blob([Uint8Array.from(atob(data), (char) => char.charCodeAt(0))], { type: 'image/png' }));
+    const canvas = new globalThis.OffscreenCanvas(bitmap.width, bitmap.height);
     const ctx = canvas.getContext('2d');
     ctx.drawImage(bitmap, 0, 0);
     return { width: bitmap.width, height: bitmap.height, pixels: Array.from(ctx.getImageData(0, 0, bitmap.width, bitmap.height).data) };
@@ -95,9 +97,19 @@ test('revisa cobrança de boleto e simula pagamento no checkout', async ({ page 
   await approve.click();
   const checkoutLink = page.getByRole('link', { name: /Abrir checkout/ });
   await expect(checkoutLink).toBeVisible();
-  await page.goto(await checkoutLink.getAttribute('href'));
+  const boletoUrl = await checkoutLink.getAttribute('href');
+  await page.goto(boletoUrl);
   await expect(page.getByLabel('Linha digitável')).toHaveValue(/^[\d. ]+$/);
   await save('boleto');
   await page.getByRole('button', { name: 'Simular boleto pago' }).click();
+  await expect(page.getByRole('status')).toHaveText('Pagamento aprovado');
+  await page.goto('/app?screen=revenue');
+  await expect(page.getByRole('heading', { name: 'Receita recorrente mensal' })).toBeVisible();
+  await page.getByLabel('Idioma').selectOption('en');
+  await expect(page.getByRole('heading', { name: 'Monthly recurring revenue' })).toBeVisible();
+  await save('revenue-en');
+  await page.goto(boletoUrl);
+  await expect(page.getByRole('status')).toHaveText('Payment approved');
+  await page.getByRole('link', { name: 'Português' }).click();
   await expect(page.getByRole('status')).toHaveText('Pagamento aprovado');
 });

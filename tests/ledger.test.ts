@@ -55,6 +55,9 @@ test('sandbox balance settles net entries and serializes payouts against availab
   const portalResponse = await fetch(origin + new URL(portal.url).pathname);
   assert.match(await portalResponse.text(), /Loja &lt;Sandbox&gt;/);
   assert.match(portalResponse.headers.get('content-security-policy')!, /img-src 'self' https:/);
+  const englishPortal = await fetch(origin + new URL(portal.url).pathname, { headers: { 'Accept-Language': 'en-US,pt-BR;q=0.5' } });
+  assert.equal(englishPortal.headers.get('content-language'), 'en');
+  assert.match(await englishPortal.text(), /<h1>Customer portal<\/h1>/);
   assert.match(await (await fetch(origin + '/assets/checkout-brand/ffff00.css')).text(), /background:#ffff00;color:#000/);
   const capture = async () => {
     const response = await request(dashboard + 'charges', { amount_cents: 1000, method: 'PIX', customer_id: customer.id });
@@ -183,4 +186,27 @@ test('sandbox balance settles net entries and serializes payouts against availab
     SELECT sum(amount_cents) FROM recipient_entries WHERE charge_id = $1), 0))::text AS net
     FROM balance_entries WHERE charge_id = $1 AND kind LIKE 'split%'`, [splitPayment.id]);
   assert.equal(transfers.rows[0].net, '0');
+
+  const month = await (await request(dashboard + 'plans', { name: 'Monthly', interval: 'month', amount_cents: 1500 })).json();
+  const annual = await (await request(dashboard + 'plans', { name: 'Annual', interval: 'year', amount_cents: 12000 })).json();
+  const subscribe = async (plan_id: string) => (await request(dashboard + 'subscriptions', { customer_id: customer.id, plan_id })).json();
+  await subscribe(month.id);
+  const yearly = await subscribe(annual.id);
+  const canceled = await subscribe(annual.id);
+  await db.query("UPDATE subscriptions SET discount_kind = 'percent', discount_value = 25 WHERE id = $1", [yearly.id]);
+  await db.query("UPDATE subscriptions SET created_at = now() - interval '40 days', canceled_at = now(), status = 'canceled' WHERE id = $1", [canceled.id]);
+  await db.query("UPDATE subscriptions SET created_at = now() - interval '40 days' WHERE id = $1", [yearly.id]);
+  const boleto = await (await request(dashboard + 'charges', { amount_cents: 500, method: 'BOLETO' })).json();
+  await fetch(origin + new URL(boleto.checkout_url).pathname, { method: 'POST', body: new URLSearchParams({ outcome: 'approved' }) });
+  assert.equal((await request(dashboard + `charges/${boleto.id}/refunds`, { amount_cents: 125 })).status, 201);
+  const report = await (await request('/api/v1/revenue', undefined, undefined, { authorization: 'Bearer ' + readKey.key })).json();
+  assert.equal(report.mrr_cents, '2250');
+  assert.equal(report.active_subscriptions, 2);
+  assert.equal(report.churn_rate, 0.5);
+  assert.equal(report.days.length, 30);
+  assert.equal(report.days.at(-1).boleto_cents, '375');
+  const otherReport = await (await request(dashboard + 'revenue', undefined, undefined, otherAuth)).json();
+  assert.equal(otherReport.mrr_cents, '0');
+  assert.equal(otherReport.churn_rate, null);
+  assert.equal(otherReport.days.at(-1).boleto_cents, '0');
 });
