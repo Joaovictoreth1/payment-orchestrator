@@ -16,16 +16,19 @@ test('lojista cria chave, aprova uma cobrança, reembolsa parte e simula contest
   await page.getByRole('button', { name: 'Chaves de API' }).click();
   await page.getByRole('button', { name: 'Nova chave' }).click();
   await page.getByLabel('Nome da chave').fill('Integração E2E');
-  await page.getByLabel('Cobranças e links').check();
   await page.getByRole('button', { name: 'Criar chave' }).click();
   const secret = page.getByRole('dialog').locator('code.secret');
   await expect(secret).toBeVisible();
   const chargeResponse = await request.post('/api/v1/charges', {
     headers: { Authorization: `Bearer ${await secret.textContent()}`, 'Idempotency-Key': randomUUID() },
-    data: { amount_cents: 9900, method: 'PIX', provider: 'sandbox' },
+    data: { amount_cents: 9900, method: 'PIX' },
   });
-  expect(chargeResponse.status()).toBe(201);
+  expect(chargeResponse.status(), chargeResponse.ok() ? undefined : (await chargeResponse.json()).code).toBe(201);
   const charge = await chargeResponse.json();
+  const lookup = await request.get(`/api/v1/charges/${charge.id}`, {
+    headers: { Authorization: `Bearer ${await secret.textContent()}` },
+  });
+  expect(lookup.status()).toBe(200);
 
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Marca do checkout' }).click();
