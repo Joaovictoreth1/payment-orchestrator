@@ -6,6 +6,7 @@ import { discountedAmount } from './coupons.ts';
 import { transaction } from './db.ts';
 import { queueMail } from './email.ts';
 import { sandboxCheckoutUrl } from './providers.ts';
+import { heldCancellationDue } from './subscription-calendar.ts';
 import { queueEvent } from './webhooks.ts';
 
 type Subscription = {
@@ -80,7 +81,8 @@ export async function billSubscriptionOne(db: Pool, baseUrl: string, key: Buffer
       LEFT JOIN charges c ON c.merchant_id = s.merchant_id AND c.id = s.current_charge_id
       CROSS JOIN LATERAL (
         SELECT s.cancel_at_period_end AND (s.period_number > 0 OR p.trial_days > 0)
-          AND (s.cancel_requested_at IS NULL OR s.next_bill_at >= s.cancel_requested_at) AS due
+          AND (s.cancel_requested_at IS NULL OR s.next_bill_at >= s.cancel_requested_at
+            OR (c.status = 'requires_review' AND (${heldCancellationDue}))) AS due
       ) cancellation
       WHERE s.next_bill_at <= now()
         AND (cancellation.due OR (s.dunning_at IS NULL AND c.status IS DISTINCT FROM 'requires_review'))
