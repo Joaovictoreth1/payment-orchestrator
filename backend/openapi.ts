@@ -8,16 +8,22 @@ const shape = (properties: object, required: string[] = []) => ({ type: 'object'
 const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
 const nullable = (schema: object) => ({ anyOf: [schema, { type: 'null' }] });
 const paged = (schema: object) => shape({ items: { type: 'array', items: schema }, next_offset: nullable({ type: 'integer' }) }, ['items', 'next_offset']);
-const statuses = ['processing', 'pending', 'approved', 'declined', 'unknown', 'partially_refunded', 'refunded', 'requires_review'];
-const paymentFields = { amount_cents: amount, method: { enum: ['PIX', 'CARD'] }, provider: { enum: ['sandbox', 'mercado_pago'] } };
+const statuses = ['processing', 'pending', 'approved', 'declined', 'unknown', 'partially_refunded', 'refunded', 'requires_review', 'expired'];
+const paymentFields = { amount_cents: amount, method: { enum: ['PIX', 'CARD', 'BOLETO'] }, provider: { enum: ['sandbox', 'mercado_pago'] } };
 const payment = {
   ...shape({
     ...paymentFields, customer_id: id, provider: { enum: [...paymentFields.provider.enum, null], default: 'sandbox' },
+    boleto_due_days: { type: 'integer', minimum: 1, maximum: 30, default: 3, description: 'Apenas para BOLETO no sandbox.' },
     payer_email: { type: 'string', format: 'email', maxLength: 254, description: 'Obrigatório para Pix no Mercado Pago; não envie nos demais casos.' },
   }, ['amount_cents', 'method']),
   if: { required: ['provider', 'method'], properties: { provider: { const: 'mercado_pago' }, method: { const: 'PIX' } } },
   then: { required: ['payer_email'] },
   else: { not: { required: ['payer_email'] } },
+  allOf: [{
+    if: { required: ['method'], properties: { method: { const: 'BOLETO' } } },
+    then: { properties: { provider: { enum: ['sandbox', null] } } },
+    else: { not: { required: ['boleto_due_days'] } },
+  }],
 };
 const split = shape({ recipient_id: id, kind: { enum: ['fixed', 'percent'] }, value: amount }, ['recipient_id', 'kind', 'value']);
 const chargeInput = { ...payment, properties: { ...payment.properties, splits: { type: 'array', items: split, maxItems: 20,
@@ -35,10 +41,12 @@ const schemas = {
   Recipient: shape({ id, name: text, created_at: timestamp, available_cents: text, pending_cents: text }),
   Dispute: shape({ id, charge_id: id, amount_cents: amount, status: { enum: ['open', 'won', 'lost'] }, evidence: nullable(text),
     evidence_at: nullable(timestamp), evidence_due_at: timestamp, created_at: timestamp, resolved_at: nullable(timestamp) }),
+  Boleto: shape({ due_date: { type: 'string', format: 'date' }, expires_at: timestamp, barcode: text, digitable_line: text }),
   Charge: shape({ id, ...paymentFields, amount_cents: { ...amount, minimum: 0 }, customer_id: nullable(id), currency: { const: 'BRL' },
     kind: { enum: ['charge', 'payment_link'] }, status: { enum: statuses },
     checkout_url: { ...nullable(text), description: 'Omitido como null para chaves com escopos sem charges:write.' },
-    refunded_cents: { type: 'integer' }, created_at: timestamp, updated_at: timestamp }),
+    refunded_cents: { type: 'integer' }, created_at: timestamp, updated_at: timestamp, pix_code: text, boleto: ref('Boleto') },
+  ['id', 'amount_cents', 'method', 'provider', 'customer_id', 'currency', 'kind', 'status', 'checkout_url', 'refunded_cents', 'created_at', 'updated_at']),
   Refund: shape({ id, charge_id: id, amount_cents: amount, currency: { const: 'BRL' },
     status: { enum: ['approved', 'pending', 'failed'] }, created_at: timestamp }),
   Customer: shape({ id, ...customer.properties, created_at: timestamp }),

@@ -8,34 +8,46 @@ import { invoiceLink } from './invoices.ts';
 import type { Payment, Provider, ProviderResult, Status } from './providers.ts';
 import { sandboxCheckoutUrl } from './providers.ts';
 import { evaluateRisk, recordRiskSignals, riskOperator } from './risk.ts';
+import { boletoDetails, pixCode } from './sandbox-payment.ts';
 import { allocateSplits, saveSplits, type validateSplits } from './splits.ts';
 import { audit, type Actor } from './teams.ts';
 import { queueEvent } from './webhooks.ts';
 
 export type Charge = Payment & {
   merchant_id: string; kind: 'charge' | 'payment_link'; provider: 'sandbox' | 'mercado_pago';
-  status: Status | 'partially_refunded' | 'refunded' | 'requires_review'; checkout_url: string | null; provider_id: string | null;
+  status: Status | 'partially_refunded' | 'refunded' | 'requires_review' | 'expired'; checkout_url: string | null; provider_id: string | null;
   customer_id: string | null; refunded_cents: number;
+  boleto_expires_at: Date | null;
   created_at: Date; updated_at: Date;
 };
 export type ChargeInput = Pick<Charge, 'kind' | 'provider' | 'method' | 'amount_cents' | 'payer_email'> & {
-  customer_id?: string; splits?: ReturnType<typeof validateSplits>;
+  customer_id?: string; splits?: ReturnType<typeof validateSplits>; boleto_due_days?: number;
 };
 export type Providers = { sandbox: Provider; mercado_pago?: Provider };
 
 export function publicCharge(row: Charge) {
   const { id, amount_cents, method, kind, provider, status, checkout_url, created_at, updated_at, customer_id, refunded_cents } = row;
-  return { id, amount_cents, currency: 'BRL', method, kind, provider, status, checkout_url, created_at, updated_at, customer_id, refunded_cents };
+  return { id, amount_cents, currency: 'BRL', method, kind, provider, status, checkout_url, created_at, updated_at, customer_id, refunded_cents,
+    ...(provider === 'sandbox' && method === 'PIX' && status === 'pending' ? { pix_code: pixCode(id, amount_cents) } : {}),
+    ...(row.boleto_expires_at ? { boleto: boletoDetails(id, amount_cents, row.boleto_expires_at) } : {}),
+  };
 }
 
-export async function applyResult(db: Pool, charge: Charge, result: ProviderResult, encryptionKey: Buffer, baseUrl: string) {
+export async function applyResult(db: Pool, charge: Charge, result: ProviderResult | { status: 'expired' }, encryptionKey: Buffer, baseUrl: string) {
   return await transaction(db, async (client) => {
     await client.query('SELECT id FROM subscriptions WHERE merchant_id = $1 AND current_charge_id = $2 FOR UPDATE', [charge.merchant_id, charge.id]);
-    const locked = await client.query<Charge>(
-      'SELECT * FROM charges WHERE id = $1 AND merchant_id = $2 FOR UPDATE', [charge.id, charge.merchant_id],
-    );
+    const locked = await client.query<Charge>('SELECT * FROM charges WHERE id = $1 AND merchant_id = $2 FOR UPDATE', [charge.id, charge.merchant_id]);
     const old = locked.rows[0];
-    if (!old || ['approved', 'declined', 'partially_refunded', 'refunded', 'requires_review'].includes(old.status)
+    if (!old || ['approved', 'declined', 'partially_refunded', 'refunded', 'expired'].includes(old.status)) return old;
+    if (old.boleto_expires_at && (await client.query<{ expired: boolean }>(
+      'SELECT $1::timestamptz <= clock_timestamp() AS expired', [old.boleto_expires_at])).rows[0].expired) {
+      const { rows: [expired] } = await client.query<Charge>(`UPDATE charges SET status = 'expired', checkout_url = NULL, updated_at = now()
+        WHERE id = $1 AND merchant_id = $2 RETURNING *`, [old.id, old.merchant_id]);
+      await recordEvent(client, old.merchant_id, old.id, 'charge.expired');
+      await queueEvent(client, old.merchant_id, 'charge.expired', publicCharge(expired));
+      return expired;
+    }
+    if (result.status === 'expired' || old.status === 'requires_review'
       || (result.status === 'unknown' && old.status !== 'processing')) return old;
     const { rows } = await client.query<Charge>(`
       UPDATE charges SET status = $3, provider_id = COALESCE($4, provider_id),
@@ -122,9 +134,12 @@ export async function createCharge(db: Pool, providers: Providers, merchant: str
     });
     const status = risk.decision === 'block' ? 'declined' : risk.decision === 'review' ? 'requires_review' : 'processing';
     const { rows } = await client.query<Charge>(`
-      INSERT INTO charges (id, merchant_id, amount_cents, method, provider, kind, status, payer_email, customer_id, split_fee_bps)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *`,
-    [randomUUID(), merchant, input.amount_cents, input.method, input.provider, input.kind, status, input.payer_email, input.customer_id ?? null, split?.fee ?? null]);
+      INSERT INTO charges (id, merchant_id, amount_cents, method, provider, kind, status, payer_email, customer_id, split_fee_bps, boleto_expires_at)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+        CASE WHEN $4 = 'BOLETO' THEN (((clock_timestamp() AT TIME ZONE 'UTC')::date + $11::integer + 1)::timestamp AT TIME ZONE 'UTC') END)
+      RETURNING *`,
+    [randomUUID(), merchant, input.amount_cents, input.method, input.provider, input.kind, status, input.payer_email, input.customer_id ?? null,
+      split?.fee ?? null, input.boleto_due_days ?? 3]);
     if (split) await saveSplits(client, merchant, rows[0].id, split.allocations);
     await recordRiskSignals(client, merchant, rows[0].id, risk);
     await client.query('INSERT INTO idempotency_keys VALUES ($1, $2, $3, $4)', [merchant, key, hash, rows[0].id]);
@@ -191,4 +206,12 @@ export async function reconcileOne(db: Pool, providers: Providers, encryptionKey
     // A failed status read cannot tell us whether money moved.
   }
   if (result || charge.status === 'processing') await applyResult(db, charge, result ?? { status: 'unknown' }, encryptionKey, baseUrl);
+}
+
+export async function expireBoletoOne(db: Pool, encryptionKey: Buffer, baseUrl: string) {
+  const { rows: [charge] } = await db.query<Charge>(`SELECT * FROM charges
+    WHERE boleto_expires_at IS NOT NULL AND boleto_expires_at <= statement_timestamp()
+      AND status IN ('processing','pending','unknown','requires_review')
+    ORDER BY boleto_expires_at, id LIMIT 1`);
+  if (charge) await applyResult(db, charge, { status: 'expired' }, encryptionKey, baseUrl);
 }
