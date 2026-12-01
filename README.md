@@ -13,7 +13,7 @@ docker compose up -d --build --wait
 curl --fail http://127.0.0.1:3000/health
 ```
 
-Abra <http://127.0.0.1:3000/>, crie uma conta com senha de pelo menos 12 caracteres, gere uma chave `sk_test_` e copie-a na criação. Para reiniciar o ambiente preservando dados e segredos, configure os valores gerados em um arquivo local `.env` (veja `.env.example`); não troque a chave de criptografia do volume existente. `docker compose down` para os serviços sem apagar os dados; `docker compose down -v` apaga o volume.
+Abra <http://127.0.0.1:3000/> para ver a página pública e <http://127.0.0.1:3000/app> para acessar o painel. Crie uma conta com senha de pelo menos 12 caracteres, gere uma chave `sk_test_` e copie-a na criação. Links antigos do painel com `?screen=…` e convites com `#invite=…` continuam funcionando. Os endereços de checkout não mudaram. Para reiniciar o ambiente preservando dados e segredos, configure os valores gerados em um arquivo local `.env` (veja `.env.example`); não troque a chave de criptografia do volume existente. `docker compose down` para os serviços sem apagar os dados; `docker compose down -v` apaga o volume.
 
 Sem Docker, use Node.js 24 e PostgreSQL 17: configure `DATABASE_URL` e `WEBHOOK_ENCRYPTION_KEY` no ambiente ou em `.env`, depois rode `npm ci && npm run build && npm start`. A aplicação aplica as migrações ao iniciar.
 
@@ -23,11 +23,26 @@ Use `GET /live` para monitorar o processo sem consultar o banco. `GET /health` c
 |---|---|
 | `DATABASE_URL` | URL PostgreSQL para Node nativo; Compose monta a sua internamente. |
 | `POSTGRES_PASSWORD` | Senha do banco local no Compose. Use hexadecimal para que seja válida na URL. |
-| `WEBHOOK_ENCRYPTION_KEY` | Chave de 32 bytes em hexadecimal para criptografar os segredos dos webhooks. |
+| `WEBHOOK_ENCRYPTION_KEY` | Chave de 32 bytes em hexadecimal para criptografar segredos de webhook, TOTP e mensagens na fila. |
 | `HOST`, `PORT` | Bind nativo (`127.0.0.1:3000` por padrão); Compose só publica na interface loopback do host. |
 | `PUBLIC_BASE_URL` | Origem para checkout, cookies e verificação de origem do painel. Ajuste ao alterar a porta no Compose. Aceita HTTP somente no loopback. |
 | `MERCADO_PAGO_ACCESS_TOKEN`, `MERCADO_PAGO_WEBHOOK_SECRET` | Opcionais, devem ser configurados juntos. O adaptador exige token de teste prefixado com `TEST-` e origem pública HTTPS. |
 | `TEST_DATABASE_URL` | PostgreSQL descartável para testes de integração. Não aponte para um banco com dados reais. |
+| `SMTP_URL`, `SMTP_FROM` | Transporte e remetente. Use `smtps://` ou `smtp://` com STARTTLS fora do Mailpit local. |
+| `MAILPIT_PORT` | Porta da caixa de entrada local (padrão: 8025); publicada apenas no loopback. |
+| `METRICS_TOKEN` | Token Bearer para `/metrics`; gere com `openssl rand -hex 32`. Sem token, a rota fica indisponível. |
+
+## Autenticação em dois fatores
+
+Em **Configurações → Autenticação em dois fatores**, digite a senha atual, importe a URI ou informe a chave no autenticador e confirme com um código de seis dígitos. Guarde os dez códigos de recuperação exibidos uma única vez. Cada código de recuperação tem uso único e é armazenado como hash; a chave TOTP fica criptografada no banco. O login exige senha e código; desativar exige senha e um código novo do autenticador (não um código de recuperação). A ativação encerra as demais sessões da conta. Não há fluxo automático de recuperação caso você perca o autenticador e todos os códigos.
+
+## E-mail e observabilidade
+
+- O Compose usa Mailpit por padrão; consulte as mensagens de teste em <http://127.0.0.1:8025/>. Em Node nativo, sem configuração SMTP, os e-mails ficam na fila; para obter o mesmo comportamento no Compose, defina **ambas** as variáveis SMTP como vazias. Os convites continuam compartilháveis pelo link gerado no painel.
+- A aprovação de um pagamento gera comprovante de teste se houver e-mail do pagador ou do cliente vinculado. Convites e comprovantes são gravados na mesma transação da operação. Em uma janela de 24 horas, cada conta pode criar até 10 convites e cada endereço pode receber até 3, somando todos os lojistas. O worker tenta até oito vezes com espera exponencial e não envia convites expirados. Se o SMTP aceitar a mensagem mas o processo parar antes de gravar a confirmação, a retentativa poderá duplicá-la.
+- `GET /metrics` exige `Authorization: Bearer <token>`. Expõe contagem por status HTTP, histograma de duração e segundos desde o último ciclo bem-sucedido do worker. Os contadores de transições de cobrança e tentativas de webhooks são persistentes e começam na instalação da migração. Ao coletar múltiplas réplicas, não some as cópias desses contadores globais; as métricas HTTP e de worker são por processo.
+- As respostas trazem `X-Request-Id`, usado nos logs JSON. Os logs de requisição não incluem IP, URL, corpo, cabeçalhos do cliente nem credenciais. Em uma origem pública HTTPS, o servidor inclui HSTS; o proxy deve terminar TLS nessa configuração.
+- Limites por minuto e por processo: 15 requisições de autenticação/2FA por IP, 240 requisições públicas e de API por IP (antes da autenticação da chave) e 120 chamadas por chave válida da API. Uma resposta `429` inclui `Retry-After` e informações de limite. Se um limitador atingir 20 mil chaves na mesma janela, novas chaves passam a usar contadores compartilhados e podem dividir a cota. O servidor usa o IP da conexão direta, não confia em cabeçalhos de proxy e não compartilha os limites entre réplicas.
 
 ## API v1
 
@@ -99,7 +114,7 @@ Eventos disponíveis: `subscription.created`, `subscription.billed`, `subscripti
 
 Em **Equipe**, gere um link para o e-mail do convidado e compartilhe-o por um canal privado. Ele aparece uma vez, expira em 24 horas e pode ser usado uma vez. O convidado pode criar sua conta ou aceitar com a conta existente desse e-mail. Quem criou a conta por convite pode usar o cadastro com o mesmo e-mail e senha para abrir seu próprio lojista, sem perder os acessos existentes. O seletor **Lojista** alterna entre os espaços da conta. As migrações preservam as credenciais e sessões existentes e atribuem a cada conta anterior a função de proprietário do respectivo lojista.
 
-Em **Auditoria**, filtre por ação e/ou UUID do ator. O registro inclui ator (usuário ou chave de API), IP da conexão, data e alvo. São registradas alterações efetivas de equipe, chaves e webhooks, novas solicitações de reembolso e novos reenvios. Não são armazenados segredos no histórico. Em ambientes com proxy, o IP é o da conexão direta, não um cabeçalho encaminhado. O fluxo de convites não envia e-mail; as assinaturas só geram cobranças sandbox e não fazem cobrança recorrente real.
+Em **Auditoria**, filtre por ação e/ou UUID do ator. O registro inclui ator (usuário ou chave de API), IP da conexão, data e alvo. São registradas alterações efetivas de equipe, chaves e webhooks, novas solicitações de reembolso e novos reenvios. Não são armazenados segredos no histórico. Em ambientes com proxy, o IP é o da conexão direta, não um cabeçalho encaminhado. As assinaturas só geram cobranças sandbox e não fazem cobrança recorrente real.
 
 ## Arquitetura
 

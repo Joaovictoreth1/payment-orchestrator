@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { digest, insertUser, login, session, token, type Role } from './auth.ts';
 import { transaction } from './db.ts';
+import { queueMail } from './email.ts';
 
 export type Actor = { kind: 'user' | 'api_key'; id: string; ip: string | null };
 
@@ -18,21 +19,41 @@ async function isOwner(client: PoolClient, merchant: string, user: string) {
   return (await client.query("SELECT 1 FROM merchant_members WHERE merchant_id = $1 AND user_id = $2 AND role = 'owner'", [merchant, user])).rowCount;
 }
 
-export async function createInvite(db: Pool, merchant: string, actor: Actor, email: string, role: Role, baseUrl: string) {
+export async function createInvite(db: Pool, merchant: string, actor: Actor, email: string, role: Role, baseUrl: string, key: Buffer) {
   return transaction(db, async (client) => {
     await lockMerchant(client, merchant);
     if (!await isOwner(client, merchant, actor.id)) return;
+    const recipient = digest(email);
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', ['invite-actor:' + actor.id]);
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', ['invite-recipient:' + recipient]);
+    const { rows: [{ retry_after: retryAfter }] } = await client.query<{ retry_after: number | null }>(`
+      SELECT ceil(extract(epoch FROM max(oldest) + interval '24 hours' - statement_timestamp()))::int AS retry_after
+      FROM (
+        SELECT min(queued_at) AS oldest FROM invite_mail_quota
+        WHERE actor_id = $1 AND queued_at > statement_timestamp() - interval '24 hours' HAVING count(*) >= 10
+        UNION ALL
+        SELECT min(queued_at) FROM invite_mail_quota
+        WHERE recipient_hash = $2 AND queued_at > statement_timestamp() - interval '24 hours' HAVING count(*) >= 3
+      ) limits`, [actor.id, recipient]);
+    if (retryAfter !== null) return { retryAfter };
+    await client.query("DELETE FROM invite_mail_quota WHERE queued_at <= statement_timestamp() - interval '24 hours'");
     const secret = token();
     const { rows: [invite] } = await client.query<{ id: string; expires_at: Date }>(`
       INSERT INTO merchant_invites (id, merchant_id, email, role, token_hash, expires_at)
       VALUES ($1, $2, $3, $4, $5, now() + interval '24 hours') RETURNING id, expires_at`,
     [randomUUID(), merchant, email, role, digest(secret)]);
     await audit(client, merchant, actor, 'member.invited', invite.id);
-    return { ...invite, url: new URL(`/#invite=${secret}`, baseUrl).href };
+    const url = new URL(`/app#invite=${secret}`, baseUrl).href;
+    await queueMail(client, key, merchant, 'invite:' + invite.id, {
+      to: email, subject: 'Convite da equipe · Orquestrador', text: `Aceite seu convite sandbox em até 24 horas:\n${url}`,
+    }, invite.expires_at);
+    await client.query('INSERT INTO invite_mail_quota (actor_id, recipient_hash) VALUES ($1, $2)', [actor.id, recipient]);
+    return { ...invite, url };
   });
 }
 
-export async function acceptInvite(db: Pool, secret: string, password: string | undefined, currentUser: string | undefined, ip: string | null) {
+export async function acceptInvite(db: Pool, secret: string, password: string | undefined, currentUser: string | undefined,
+  ip: string | null, authorize: (client: PoolClient, user: string) => Promise<boolean>) {
   return transaction(db, async (client) => {
     const hash = digest(secret);
     const { rows: [candidate] } = await client.query<{ merchant_id: string }>(`
@@ -52,9 +73,11 @@ export async function acceptInvite(db: Pool, secret: string, password: string | 
       user = exists || password.length < 12 ? await login(client, invite.email, password) : await insertUser(client, invite.email, password);
     }
     if (!user) return { error: 'credentials' as const };
+    if (!await authorize(client, user)) return { error: 'totp' as const };
     await client.query('INSERT INTO merchant_members VALUES ($1, $2, $3) ON CONFLICT DO NOTHING',
       [invite.merchant_id, user, invite.role]);
     await client.query('UPDATE merchant_invites SET accepted_at = now() WHERE id = $1', [invite.id]);
+    await client.query("DELETE FROM email_outbox WHERE id = $1 AND sent_at IS NULL", ['invite:' + invite.id]);
     await audit(client, invite.merchant_id, { kind: 'user', id: user, ip }, 'member.accepted', user);
     return { merchant: invite.merchant_id, session: await session(client, user, invite.merchant_id) };
   });
@@ -78,8 +101,10 @@ export async function changeMember(db: Pool, merchant: string, actor: Actor, mem
     if (role) await client.query('UPDATE merchant_members SET role = $3 WHERE merchant_id = $1 AND user_id = $2', [merchant, member, role]);
     else {
       await client.query('DELETE FROM merchant_members WHERE merchant_id = $1 AND user_id = $2', [merchant, member]);
-      await client.query(`DELETE FROM merchant_invites WHERE merchant_id = $1
-        AND email = (SELECT email FROM users WHERE id = $2) AND accepted_at IS NULL`, [merchant, member]);
+      await client.query(`WITH revoked AS (
+        DELETE FROM merchant_invites WHERE merchant_id = $1
+        AND email = (SELECT email FROM users WHERE id = $2) AND accepted_at IS NULL RETURNING id
+      ) DELETE FROM email_outbox WHERE sent_at IS NULL AND id IN (SELECT 'invite:' || id FROM revoked)`, [merchant, member]);
     }
     await audit(client, merchant, actor, role ? `member.role.${role}` : 'member.removed', member);
   });
