@@ -60,9 +60,21 @@ test('readiness returns 503 before the container deadline when the pool is busy'
 });
 
 test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhooks', { skip: !connection }, async (t) => {
-  const db = openDatabase(connection!);
-  const replicaDb = openDatabase(connection!);
-  t.after(() => Promise.all([db.end(), replicaDb.end()]));
+  const schema = `saas_test_${randomUUID().replaceAll('-', '')}`;
+  const admin = openDatabase(connection!);
+  const url = new URL(connection!);
+  url.searchParams.set('options', [url.searchParams.get('options'), `-c search_path=${schema}`].filter(Boolean).join(' '));
+  const db = openDatabase(url.href);
+  const replicaDb = openDatabase(url.href);
+  t.after(async () => {
+    try {
+      await Promise.all([db.end(), replicaDb.end()]);
+      await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    } finally {
+      await admin.end();
+    }
+  });
+  await admin.query(`CREATE SCHEMA ${schema}`);
   await migrate(db);
   await migrate(db);
   const encryptionKey = randomBytes(32);
@@ -100,6 +112,7 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
   };
   let instance = await launch();
   try {
+    const merchants = new Map<string, string>();
     function request(path: string, options: { body?: object; cookie?: string; key?: string; idempotency?: string; method?: string } = {}, base = instance.base) {
       const { body, cookie, key, idempotency, method } = options;
       return fetch(base + path, {
@@ -107,6 +120,7 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
         headers: {
           ...(body ? { 'Content-Type': 'application/json' } : {}),
           ...(cookie ? { Cookie: cookie } : {}),
+          ...(cookie && merchants.has(cookie) ? { 'X-Merchant-Id': merchants.get(cookie)! } : {}),
           ...(key ? { Authorization: `Bearer ${key}` } : {}),
           ...(idempotency ? { 'Idempotency-Key': idempotency } : {}),
         },
@@ -121,7 +135,10 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
       const response = await request('/dashboard/v1/signup', { body: credentials });
       assert.equal(response.status, 201);
       assert.match(response.headers.get('set-cookie')!, /HttpOnly; SameSite=Strict/);
-      return { credentials, cookie: response.headers.get('set-cookie')!.split(';')[0], id: (await response.json()).id };
+      const cookie = response.headers.get('set-cookie')!.split(';')[0];
+      const { id } = await response.json();
+      merchants.set(cookie, id);
+      return { credentials, cookie, id };
     }
     async function makeKey(cookie: string) {
       const response = await request('/dashboard/v1/api-keys', { cookie, body: { name: 'Integration' } });
@@ -132,7 +149,7 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
     const b = await signup();
     assert.equal((await request('/dashboard/v1/login', { body: { ...a.credentials, password: 'wrong' } })).status, 401);
     assert.equal((await request('/dashboard/v1/login', { body: a.credentials })).status, 200);
-    const { rows: [merchant] } = await db.query('SELECT password_hash FROM merchants WHERE id=$1', [a.id]);
+    const { rows: [merchant] } = await db.query('SELECT password_hash FROM users WHERE id=$1', [a.id]);
     assert.match(merchant.password_hash, /^[a-f0-9]{32}:[a-f0-9]{128}$/);
     const aKey = await makeKey(a.cookie);
     const bKey = await makeKey(b.cookie);
@@ -215,8 +232,12 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
     assert.notEqual(next.items[0].id, page.items[0].id);
     assert.equal(next.next_offset, null);
 
-    await db.query('UPDATE webhook_deliveries SET next_attempt_at = now() + interval \'1 hour\'');
-    const { rows: [job] } = await db.query('SELECT id FROM webhook_deliveries WHERE endpoint_id = $1 LIMIT 1', [endpoint.id]);
+    await db.query("UPDATE webhook_deliveries SET next_attempt_at = now() + interval '1 hour' WHERE endpoint_id = $1", [endpoint.id]);
+    const { rows: jobs } = await db.query<{ id: string }>(`
+      SELECT id FROM webhook_deliveries WHERE endpoint_id = $1 AND charge_id = $2 AND payload::jsonb ->> 'type' = 'charge.created'`,
+    [endpoint.id, first.id]);
+    assert.equal(jobs.length, 1);
+    const [job] = jobs;
     await db.query('UPDATE webhook_deliveries SET next_attempt_at = now() WHERE id = $1', [job.id]);
     assert.equal(await deliverOne(db, encryptionKey, async (url, payload, signature) => {
       assert.equal(url, endpoint.url);
@@ -271,11 +292,20 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
       request(`/api/v1/charges/${id}/refunds`, { key, idempotency, body: amount === undefined ? {} : { amount_cents: amount } });
     assert.equal((await refund(first.id, 'refund-a', 800, bKey.key)).status, 404);
     assert.equal((await refund(link.id, 'refund-a', 800)).status, 404);
+    const dashboardRefund = (idempotency?: string) => request(`/dashboard/v1/charges/${first.id}/refunds`, {
+      cookie: a.cookie, idempotency, body: { amount_cents: 800 },
+    });
+    assert.equal((await dashboardRefund()).status, 400);
     const partials = await Promise.all([refund(first.id, 'refund-a', 800), refund(first.id, 'refund-b', 800)]);
     assert.deepEqual(partials.map(({ status }) => status).sort(), [201, 409]);
     const successfulKey = partials[0].status === 201 ? 'refund-a' : 'refund-b';
     const partial = await partials.find(({ status }) => status === 201)!.json();
     assert.deepEqual(await (await refund(first.id, successfulKey, 800)).json(), partial);
+    const replays = await Promise.all([dashboardRefund(successfulKey), dashboardRefund(successfulKey)]);
+    for (const replay of replays) {
+      assert.equal(replay.status, 200);
+      assert.deepEqual(await replay.json(), partial);
+    }
     assert.equal((await refund(first.id, successfulKey, 801)).status, 409);
     assert.equal((await (await request(`/api/v1/charges/${first.id}`, { key: aKey.key })).json()).status, 'partially_refunded');
     assert.equal((await (await refund(first.id, 'remainder')).json()).amount_cents, 450);
