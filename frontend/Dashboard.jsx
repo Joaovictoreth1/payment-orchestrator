@@ -14,6 +14,7 @@ import { Revenue } from './dashboard-revenue.jsx';
 import { PaymentDetails, PaymentForm, Payments, RefundForm } from './dashboard-payments.jsx';
 import { Quickstart } from './dashboard-quickstart.jsx';
 import { RiskRules } from './dashboard-risk.jsx';
+import { SearchPalette, searchLabels } from './dashboard-search.jsx';
 import { Billing, BillingForm } from './dashboard-subscriptions.jsx';
 import { AuditLog, InviteAccess, RoleSelect, roles, Team } from './dashboard-team.jsx';
 import './dashboard.css';
@@ -123,7 +124,7 @@ function Dialog({ title, children, onClose, drawer, busy }) {
       if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
     };
   }, []);
-  useEffect(() => { heading.current?.focus(); }, [title]);
+  useEffect(() => { (ref.current?.querySelector('[data-initial-focus]') ?? heading.current)?.focus(); }, [title]);
   return <dialog ref={ref} className={drawer ? 'drawer' : ''} aria-labelledby="dialog-heading" onCancel={(event) => {
     event.preventDefault();
     if (!busy) onClose();
@@ -165,6 +166,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
   const [revision, setRevision] = useState(0);
   const [result, setResult] = useState(null);
   const [modal, setModal] = useState(null);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [detail, setDetail] = useState(null);
   const [error, setError] = useState('');
   const [toasts, setToasts] = useState([]);
@@ -173,6 +175,16 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
   const heading = useRef(null);
   const menu = useRef(null);
   const write = (path, options) => api(path, { ...options, merchantId: merchant.id });
+
+  useEffect(() => {
+    function shortcut(event) {
+      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'k') return;
+      event.preventDefault();
+      if (!document.querySelector('dialog[open]')) setSearchOpen(true);
+    }
+    window.addEventListener('keydown', shortcut);
+    return () => window.removeEventListener('keydown', shortcut);
+  }, []);
 
   useEffect(() => {
     function restore() {
@@ -356,6 +368,9 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
       <header className="topbar">
         <button ref={menu} className="secondary menu-button" aria-expanded={mobile} aria-controls="navigation" onClick={toggleMenu}>☰ Menu</button>
         <span className="breadcrumb">Workspace <span>/</span> {screenLabels[screen]}</span>
+        <button className="secondary" aria-keyshortcuts="Control+k Meta+k" onClick={() => setSearchOpen(true)}>
+          {searchLabels[language].title} <kbd>Ctrl+K</kbd>
+        </button>
         <div className="profile"><span className="badge"><span aria-hidden="true">●</span> Sandbox</span>
           <LanguageSelect language={language} />
           <span className="avatar" aria-hidden="true">{merchant.email.slice(0, 2).toUpperCase()}</span>
@@ -426,6 +441,20 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
         <footer>ORQUESTRADOR <span>·</span> Ambiente de testes</footer>
       </main>
     </div>
+    {searchOpen && createElement(Dialog, { title: searchLabels[language].title, onClose: () => setSearchOpen(false) },
+      createElement(SearchPalette, { language, merchantId: merchant.id,
+        destinations: navigation.flatMap(([, entries]) => entries.filter(([value]) => accessible(value))
+          .map(([value]) => ({ screen: value, label: screenLabels[value] }))),
+        onSelect: ({ screen: target, id }) => {
+          setSearchOpen(false);
+          if (!id) go(target);
+          else {
+            if (screen !== target) setResult(null);
+            setDetail(null); setModal(null); setError('');
+            navigate(() => ({ screen: target, filters: emptyFilters, page: 0, selected: id }), true);
+          }
+        },
+      }))}
     {activeModal && createElement(Dialog, { title: activeModal.title, drawer: ['detail', 'payment', 'payload'].includes(activeModal.kind), onClose: closeModal, busy },
       error && <p role="alert" className="notice error">{error}</p>,
       activeModal.kind === 'payment' && createElement(PaymentForm, { disabled: busy, onSubmit: submitPayment, customers: data?.customers, recipients: data?.recipients }),
