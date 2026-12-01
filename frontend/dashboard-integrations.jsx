@@ -1,7 +1,8 @@
+import { message } from './dashboard-language.ts';
 import { createElement, useState } from 'react';
 import { dateTime, Pager } from './dashboard-payments.jsx';
 
-const deliveryStatus = (row) => row.delivered_at ? 'Entregue' : row.disabled_at ? 'Desativada' : row.attempts >= 6 ? 'Esgotada' : 'Aguardando';
+const deliveryStatus = (row) => row.delivered_at ? message('Delivered') : row.disabled_at ? message('Disabled endpoint') : row.attempts >= 6 ? message('Exhausted') : message('Waiting');
 
 export function Deliveries({ data, open, resend, busy }) {
   const [filter, setFilter] = useState('');
@@ -9,42 +10,42 @@ export function Deliveries({ data, open, resend, busy }) {
   const rows = data.items.filter((row) => !filter || filter === deliveryStatus(row));
   const page = Math.min(index, Math.max(0, Math.ceil(rows.length / 10) - 1));
   return <section className="panel records">
-    <div className="section-header"><div><h2>Registro de entregas</h2><p className="muted">Acompanhe as retentativas automáticas e inspecione o evento enviado.</p></div>
+    <div className="section-header"><div><h2>{message('Delivery log')}</h2><p className="muted">{message('Track automatic retries and inspect the event sent.')}</p></div>
       <label>Status<select value={filter} onChange={(event) => { setFilter(event.target.value); setIndex(0); }}>
-        <option value="">Todos</option>{['Entregue', 'Aguardando', 'Esgotada', 'Desativada'].map((value) => <option key={value}>{value}</option>)}</select></label></div>
-    {data.truncated && <p className="muted">Mostrando as mil entregas mais recentes.</p>}
+        <option value="">{message('All')}</option>{[message('Delivered'), message('Waiting'), message('Exhausted'), message('Disabled endpoint')].map((value) => <option key={value}>{value}</option>)}</select></label></div>
+    {data.truncated && <p className="muted">{message('Showing the 1,000 most recent deliveries.')}</p>}
     {rows.length ? <ul className="integration-list">{rows.slice(page * 10, page * 10 + 10).map((row) => <li key={row.id}>
-      <div><strong>{row.event.type}</strong><small>{dateTime(row.created_at)} · {row.attempts} tentativa(s){row.replay_of ? ' · Reenvio manual' : ''}</small></div>
-      <span className="pill">{deliveryStatus(row)}</span><div className="actions"><button className="secondary" onClick={() => open(row)}>Ver payload</button>
-        {resend && !row.disabled_at && <button className="secondary" disabled={busy} onClick={() => resend(row)}>Reenviar</button>}</div>
-    </li>)}</ul> : <p className="empty">{data.items.length ? 'Nenhuma entrega com este status.' : 'As entregas serão exibidas quando ocorrer um evento.'}</p>}
+      <div><strong>{row.event.type}</strong><small>{dateTime(row.created_at)} · {row.attempts} {message('attempt(s)')}{row.replay_of ? ' ' + message('· Manual resend') : ''}</small></div>
+      <span className="pill">{deliveryStatus(row)}</span><div className="actions"><button className="secondary" onClick={() => open(row)}>{message('View payload')}</button>
+        {resend && !row.disabled_at && <button className="secondary" disabled={busy} onClick={() => resend(row)}>{message('Resend')}</button>}</div>
+    </li>)}</ul> : <p className="empty">{data.items.length ? message('No deliveries with this status.') : message('Deliveries will appear when an event occurs.')}</p>}
     {createElement(Pager, { page, total: rows.length, onPage: setIndex })}
   </section>;
 }
 
 export function Payload({ row, copy }) {
   const json = JSON.stringify(row.event, null, 2);
-  return <><p>{deliveryStatus(row)} · {row.attempts} tentativa(s){row.last_status ? ` · HTTP ${row.last_status}` : ''}</p>
+  return <><p>{deliveryStatus(row)} · {row.attempts} {message('attempt(s)')}{row.last_status ? ` · HTTP ${row.last_status}` : ''}</p>
     {row.last_error && <p className="notice error">{row.last_error}</p>}
-    {!row.delivered_at && deliveryStatus(row) === 'Aguardando' && <p>Próxima tentativa: {dateTime(row.next_attempt_at)}</p>}
-    <pre>{json}</pre><button className="secondary" onClick={() => copy(json)}>Copiar JSON</button></>;
+    {!row.delivered_at && deliveryStatus(row) === message('Waiting') && <p>{message('Next attempt:') + " "}{dateTime(row.next_attempt_at)}</p>}
+    <pre>{json}</pre><button className="secondary" onClick={() => copy(json)}>{message('Copy JSON')}</button></>;
 }
 
 export function Integrations({ screen, data, onCreate, onRemove, onDeliveries }) {
   const keys = screen === 'api-keys';
   return <section className="panel records">
-    <div className="section-header"><div><h2>{keys ? 'Chaves de teste' : 'Destinos cadastrados'}</h2>
-      <p className="muted">{keys ? 'Use chaves revogáveis para autenticar sua integração com a API.' : 'Receba eventos assinados em endpoints HTTPS públicos.'}</p></div>
-      <div className="actions">{!keys && <button className="secondary" onClick={onDeliveries}>Ver entregas</button>}
-        {onCreate && <button className="primary" onClick={onCreate}>{keys ? '+ Nova chave' : '+ Novo endpoint'}</button>}</div></div>
+    <div className="section-header"><div><h2>{keys ? message('Test keys') : message('Registered destinations')}</h2>
+      <p className="muted">{keys ? message('Use revocable keys to authenticate your API integration.') : message('Receive signed events at public HTTPS endpoints.')}</p></div>
+      <div className="actions">{!keys && <button className="secondary" onClick={onDeliveries}>{message('View deliveries')}</button>}
+        {onCreate && <button className="primary" onClick={onCreate}>{keys ? message('+ New key') : message('+ New endpoint')}</button>}</div></div>
     {data.items.length ? <ul className="integration-list">{data.items.map((row) => {
       const expired = keys && row.expires_at && Date.parse(row.expires_at) <= Date.now();
       const inactive = row.revoked_at || row.disabled_at || expired;
       return <li key={row.id}><div><strong>{keys ? row.name : row.url}</strong>
         <small>{keys && <><code>{row.prefix}…</code> · </>}{dateTime(row.created_at)}</small>
-        {keys && <small>{row.scopes?.join(', ') ?? 'Acesso completo'} · {row.expires_at ? `Expira: ${dateTime(row.expires_at)}` : 'Sem expiração'}</small>}</div>
-        <span className="pill">{expired && !row.revoked_at ? 'Expirada' : inactive ? 'Inativo' : 'Ativo'}</span>
-        {onRemove && !inactive && <button className="secondary" onClick={() => onRemove(row)}>{keys ? 'Revogar' : 'Desativar'}</button>}</li>;
-    })}</ul> : <p className="empty">{keys ? 'Nenhuma chave criada.' : 'Nenhum endpoint cadastrado.'}</p>}
+        {keys && <small>{row.scopes?.join(', ') ?? message('Full access')} · {row.expires_at ? `${message('Expires:')} ${dateTime(row.expires_at)}` : message('No expiration')}</small>}</div>
+        <span className="pill">{expired && !row.revoked_at ? message('Expired key') : inactive ? message('Inactive') : message('Active key')}</span>
+        {onRemove && !inactive && <button className="secondary" onClick={() => onRemove(row)}>{keys ? message('Revoke') : message('Disable')}</button>}</li>;
+    })}</ul> : <p className="empty">{keys ? message('No keys yet.') : message('No endpoints yet.')}</p>}
   </section>;
 }

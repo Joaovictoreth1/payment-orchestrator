@@ -90,7 +90,8 @@ test('launch routes, account step-up, delivery and health telemetry', { skip: !c
   const noFactor = await login();
   assert.equal(noFactor.status, 401);
   assert.equal(noFactor.headers.get('set-cookie'), null);
-  assert.equal((await noFactor.json()).code, 'totp_required');
+  assert.equal(noFactor.headers.get('content-language'), 'pt-BR');
+  assert.deepEqual(await noFactor.json(), { code: 'totp_required', error: 'Código inválido ou necessário. Use um código novo.' });
   assert.equal((await login(code)).status, 401);
   assert.equal((await login(backups[0])).status, 200);
   assert.equal((await login(backups[0])).status, 401);
@@ -102,7 +103,7 @@ test('launch routes, account step-up, delivery and health telemetry', { skip: !c
     ['customers', { email: malformedRecipient, name: 'Sandbox' }],
     ['charges', { payer_email: malformedRecipient, provider: 'mercado_pago', amount_cents: 1500, method: 'PIX' }],
   ] as const) {
-    const response = await request('/dashboard/v1/' + resource, 'POST', body, { ...merchant, 'idempotency-key': 'invalid-recipient' });
+    const response = await request('/dashboard/v1/' + resource, 'POST', body, { ...merchant, 'idempotency-key': 'invalid-recipient', 'accept-language': 'en' });
     assert.equal(response.status, 400);
     assert.equal((await response.json()).error, 'Invalid email');
   }

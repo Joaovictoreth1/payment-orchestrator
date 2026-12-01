@@ -22,6 +22,7 @@ import { publicRefund, refundCharge } from './refunds.ts';
 import { riskRules, saveRiskRules, validateRiskRules } from './risk.ts';
 import { revenueAnalytics } from './revenue.ts';
 import { languageLinks, selectLanguage, type Language } from './language.ts';
+import { apiMessage } from './api-language.ts';
 import { boletoDetails, pixCode, pixSvg } from './sandbox-payment.ts';
 import { createRecipient, listRecipients, validateSplits } from './splits.ts';
 import { createSubscription, planFields, scheduleCancellation, scheduleCancellationInTransaction, subscriptionFields } from './subscriptions.ts';
@@ -308,7 +309,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     if (dashboard && method !== 'GET' && req.headers.origin && req.headers.origin !== baseUrl) {
       throw new ApiError(403, 'Invalid origin');
     }
-    const factorError = () => new ApiError(401, 'Código inválido ou necessário. Use um código novo.', 'totp_required');
+    const factorError = () => new ApiError(401, 'A new authentication code is required or the code is invalid.', 'totp_required');
     if (authWrite) {
       if (activeAuth >= 4) {
         res.setHeader('Retry-After', 1);
@@ -907,12 +908,20 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     });
     void handle(req, res).catch((error: unknown) => {
       req.resume();
+      const dashboard = req.url?.startsWith('/dashboard/v1/');
+      const localized = dashboard || req.url?.startsWith('/portal/') || req.url?.startsWith('/checkout/');
+      const language = localized
+        ? selectLanguage(null, req.headers.cookie, req.headers['accept-language'])
+        : req.headers['accept-language'] ? selectLanguage(null, undefined, req.headers['accept-language']) : 'en';
+      res.setHeader('Content-Language', res.getHeader('Content-Language') ?? language);
+      res.setHeader('Vary', localized ? 'Accept-Language, Cookie' : 'Accept-Language');
+      const responseLanguage = res.getHeader('Content-Language') === 'en' ? 'en' : 'pt-BR';
       if (error instanceof ApiError) {
         if (error.status === 429 && !res.hasHeader('Retry-After')) res.setHeader('Retry-After', 60);
-        return send(res, error.status, { error: error.message, code: error.code });
+        return send(res, error.status, { error: apiMessage(error.message, responseLanguage), code: error.code });
       }
       log?.({ event: 'request_error', request_id: requestId });
-      return send(res, 500, { error: 'Internal error' });
+      return send(res, 500, { error: apiMessage('Internal error', responseLanguage) });
     });
   });
 }
