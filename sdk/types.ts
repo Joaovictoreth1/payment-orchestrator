@@ -17,6 +17,11 @@ export interface Schemas {
   Coupon: { id: string; code: string; kind: "percent" | "fixed"; value: number; periods: number | null; max_redemptions: number | null; redeemed: number; expires_at: string | null; archived_at: string | null; created_at: string };
   Subscription: { id: string; plan_id: string; customer_id: string; current_charge_id: string | null; created_at: string; coupon_code: string | null; dunning_at: string | null; next_bill_at: string | null; status: "active" | "past_due" | "canceled"; cancel_at_period_end: boolean };
   Error: { error: string; code?: string };
+  PortalLink: { id: string; url: string; expires_at: string };
+  ReportSettings: { cadence: "weekly" | "monthly" | null; next_at: string | null };
+  CustomerSearchHit: { id: string; screen: "customers"; name: string; email: string };
+  PaymentSearchHit: { id: string; screen: "charges" | "payment-links"; amount_cents: number; status: "processing" | "pending" | "approved" | "declined" | "unknown" | "partially_refunded" | "refunded" | "requires_review" | "expired" };
+  DashboardSearch: { items: Array<Schemas["CustomerSearchHit"] | Schemas["PaymentSearchHit"]> };
 }
 
 export interface Operations {
