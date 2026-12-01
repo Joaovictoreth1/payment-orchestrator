@@ -637,9 +637,10 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     if (collection === 'charges' || collection === 'payment-links') {
       const kind = collection === 'charges' ? 'charge' : 'payment_link';
       if (method === 'GET' && id) {
-        const { rows } = await db.query<Charge & { idempotency_key: string | null }>(`
-          SELECT c.*, i.key AS idempotency_key FROM charges c
+        const { rows } = await db.query<Charge & { idempotency_key: string | null; dispute_status?: string | null }>(`
+          SELECT c.*, i.key AS idempotency_key${dashboard ? ', d.status AS dispute_status' : ''} FROM charges c
           LEFT JOIN idempotency_keys i ON i.merchant_id = c.merchant_id AND i.charge_id = c.id
+          ${dashboard ? 'LEFT JOIN disputes d ON d.merchant_id = c.merchant_id AND d.charge_id = c.id' : ''}
           WHERE c.merchant_id = $1 AND c.kind = $2 AND c.id = $3`, [merchant, kind, id]);
         if (!rows[0]) throw new ApiError(404, 'Not found');
         const events = dashboard ? (await db.query(`
@@ -650,7 +651,9 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         const pending = dashboard && kind === 'charge' ? (await db.query<{ cents: number }>(`
           SELECT COALESCE(sum(amount_cents), 0)::int AS cents FROM refunds
           WHERE merchant_id = $1 AND charge_id = $2 AND status = 'pending'`, [merchant, id])).rows[0].cents : 0;
-        return send(res, 200, { ...chargeResponse(rows[0]), ...(dashboard ? { idempotency_key: rows[0].idempotency_key, events, pending_refund_cents: pending } : {}) });
+        return send(res, 200, { ...chargeResponse(rows[0]), ...(dashboard ? {
+          idempotency_key: rows[0].idempotency_key, events, pending_refund_cents: pending, dispute_status: rows[0].dispute_status,
+        } : {}) });
       }
       if (method === 'GET') {
         const paging = page(searchParams);
