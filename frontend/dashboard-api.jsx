@@ -19,6 +19,11 @@ async function collect(path, signal) {
 }
 
 export async function loadScreen(screen, signal) {
+  if (screen === 'ledger') {
+    const [entries, balance] = await Promise.all([collect('balance-entries', signal), api('balance', { signal })]);
+    return { ...entries, balance };
+  }
+  if (screen === 'branding') return api('branding', { signal });
   if (screen === 'overview') {
     const [metrics, charges, links, customers] = await Promise.all([api('metrics', { signal }), collect('charges', signal), collect('payment-links', signal), collect('customers', signal)]);
     return { metrics, items: [...charges.items, ...links.items], truncated: charges.truncated || links.truncated, customers: customers.items };

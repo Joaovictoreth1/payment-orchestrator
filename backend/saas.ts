@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Pool, PoolClient } from 'pg';
 import { apiScopes, authenticateKey, authenticateSession, createApiKey, digest, login, session, signup, type ApiScope, type Role } from './auth.ts';
+import { brandBadge, brandStyles, readBranding, readableBrandText, saveBranding, validateBranding } from './branding.ts';
 import { applyResult, createCharge, publicCharge, type Charge, type Providers } from './charges.ts';
 import { couponCode, couponFields, saveCoupon } from './coupons.ts';
 import { transaction } from './db.ts';
@@ -55,11 +56,12 @@ const staticFiles = new Map([
   ['/assets/dashboard.css', ['dashboard.css', 'text/css; charset=utf-8']],
 ]);
 
-function send(res: ServerResponse, status: number, value: unknown, type = media.json, referrerPolicy = 'no-referrer') {
+function send(res: ServerResponse, status: number, value: unknown, type = media.json, referrerPolicy = 'no-referrer', branded = false) {
   res.writeHead(status, {
     'Content-Type': type, 'Cache-Control': 'no-store', 'Referrer-Policy': referrerPolicy,
     'X-Content-Type-Options': 'nosniff',
-    'Content-Security-Policy': "default-src 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'",
+    'Content-Security-Policy': "default-src 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
+      + (branded ? "; img-src 'self' https:" : ''),
   });
   res.end(status === 204 ? undefined : type === media.json ? JSON.stringify(value) : value as string | Buffer);
 }
@@ -141,14 +143,14 @@ function authCookie(req: IncomingMessage) {
   return req.headers.cookie?.split(';').map((part) => part.trim()).find((part) => part.startsWith('payment_session='))?.slice(16);
 }
 
-function checkout(res: ServerResponse, charge: Charge) {
+function checkout(res: ServerResponse, charge: Charge, brand: Awaited<ReturnType<typeof readBranding>>) {
   const amount = (charge.amount_cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
   const message = { pending: 'Aguardando pagamento', processing: 'Preparando cobrança', approved: 'Pagamento aprovado', declined: 'Pagamento recusado', unknown: 'Status desconhecido',
     partially_refunded: 'Pagamento parcialmente reembolsado', refunded: 'Pagamento reembolsado' }[charge.status];
   const buttons = charge.status === 'pending' ? `<form method="post">
     <button name="outcome" value="approved">${charge.method === 'PIX' ? 'Simular Pix pago' : 'Simular aprovação'}</button>
     <button name="outcome" value="declined">Simular recusa</button></form>` : '';
-  send(res, 200, `<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Checkout de teste</title><link rel="stylesheet" href="/assets/dashboard.css"><main class="saas-shell"><section class="panel"><h1>Checkout de teste</h1><p>Nenhum dinheiro será movimentado.</p><p>${amount} · ${charge.method === 'PIX' ? 'Pix' : 'Cartão'}</p><p role="status">${message}</p>${buttons}</section></main></html>`, media.html);
+  send(res, 200, `<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Checkout de teste</title><link rel="stylesheet" href="/assets/dashboard.css">${brandStyles(brand)}<main class="saas-shell"><section class="panel">${brandBadge(brand)}<h1>Checkout de teste</h1><p>Nenhum dinheiro será movimentado.</p><p>${amount} · ${charge.method === 'PIX' ? 'Pix' : 'Cartão'}</p><p role="status">${message}</p>${buttons}</section></main></html>`, media.html, 'no-referrer', true);
 }
 
 export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashboardDir, mercado, mercadoSecret, log,
@@ -187,7 +189,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       }
       const html = await portalPage(db, context.merchant, context.customer);
       if (!html) throw new ApiError(404, 'Portal link invalid or expired');
-      return send(res, 200, html, media.html, 'strict-origin');
+      return send(res, 200, html, media.html, 'strict-origin', true);
     }
     if (method === 'GET' && path === '/metrics') {
       if (!metricsToken) throw new ApiError(404, 'Not found');
@@ -204,6 +206,11 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     }
     const asset = method === 'GET' && dashboardDir ? staticFiles.get(path) : undefined;
     if (asset && dashboardDir) return send(res, 200, await readFile(join(dashboardDir, asset[0])), asset[1]);
+    const [, brandHex] = /^\/assets\/checkout-brand\/([a-f0-9]{6})\.css$/.exec(path) ?? [];
+    if (method === 'GET' && brandHex) {
+      const color = '#' + brandHex;
+      return send(res, 200, `.checkout-brand{background:${color};color:${readableBrandText(color)}}`, 'text/css; charset=utf-8');
+    }
 
     if (method === 'POST' && path === '/webhooks/mercado-pago') {
       if (!mercado || !mercadoSecret) throw new ApiError(404, 'Not found');
@@ -234,11 +241,12 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       const { rows } = await db.query<Charge>("SELECT * FROM charges WHERE id = $1 AND provider = 'sandbox'", [checkoutId]);
       const charge = rows[0];
       if (!charge) throw new ApiError(404, 'Not found');
-      if (method === 'GET') return checkout(res, charge);
+      const brand = await readBranding(db, charge.merchant_id);
+      if (method === 'GET') return checkout(res, charge, brand);
       const result = new URLSearchParams(await read(req, 'application/x-www-form-urlencoded')).get('outcome');
       if (result !== 'approved' && result !== 'declined') throw new ApiError(400, 'Invalid outcome');
       if (charge.status !== 'processing') await applyResult(db, charge, { status: result }, encryptionKey, baseUrl);
-      return checkout(res, (await db.query<Charge>('SELECT * FROM charges WHERE id = $1', [checkoutId])).rows[0]);
+      return checkout(res, (await db.query<Charge>('SELECT * FROM charges WHERE id = $1', [checkoutId])).rows[0], brand);
     }
 
     const dashboard = path.startsWith('/dashboard/v1/');
@@ -386,6 +394,17 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       return sendInvoice(res, invoice);
     }
     if (resource === 'balance' && method === 'GET') return send(res, 200, await balance(db, merchant));
+    if (auth && resource === 'branding') {
+      if (auth.role !== 'owner') throw new ApiError(403, 'Owner role required');
+      if (method === 'GET') return send(res, 200, await readBranding(db, merchant));
+      if (method === 'PUT') {
+        const brand = validateBranding(await json(req, ['display_name', 'logo_url', 'color']));
+        if (!brand) throw new ApiError(400, 'Invalid checkout branding');
+        const saved = await saveBranding(db, merchant, actor, brand);
+        if (!saved) throw new ApiError(403, 'Owner role required');
+        return send(res, 200, saved);
+      }
+    }
     if (resource === 'balance-entries' && method === 'GET') {
       const paging = page(searchParams);
       const { rows } = await statement(db, merchant, paging.limit + 1, paging.offset);

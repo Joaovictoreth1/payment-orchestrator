@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { session, signup } from '../backend/auth.ts';
 import { migrate, openDatabase } from '../backend/db.ts';
 import { sendMailOne } from '../backend/email.ts';
-import { configureSandboxLedger } from '../backend/ledger.ts';
+import { configureSandboxLedger, runScheduledPayout, scheduledPayoutMerchants } from '../backend/ledger.ts';
 import { sandbox } from '../backend/providers.ts';
 import { createSaasServer } from '../backend/saas.ts';
 
@@ -42,13 +42,30 @@ test('sandbox balance settles net entries and serializes payouts against availab
   const dashboard = '/dashboard/v1/';
   const summary = async () => (await request(dashboard + 'balance')).json();
   const customer = await (await request(dashboard + 'customers', { name: 'Cliente', email: 'buyer@example.test' })).json();
+  const branding = (data: object | undefined, headers: Record<string, string> = auth) => fetch(origin + dashboard + 'branding', {
+    method: data ? 'PUT' : 'GET', headers: { ...headers, ...(data ? { 'content-type': 'application/json' } : {}) }, body: data && JSON.stringify(data),
+  });
+  const brand = { display_name: 'Loja <Sandbox>', logo_url: 'https://logo.example.test/logo.png?a=1&b=2', color: '#FFFF00' };
+  assert.equal((await branding({ ...brand, logo_url: 'http://logo.example.test/logo.png' })).status, 400);
+  assert.equal((await branding({ ...brand, logo_url: 'https://user:password@logo.example.test/logo.png' })).status, 400);
+  assert.equal((await branding({ ...brand, color: '#ffff00;' })).status, 400);
+  assert.equal((await branding(brand)).status, 200);
+  assert.equal((await (await branding(undefined, otherAuth)).json()).display_name, 'Orquestrador');
+  const portal = await (await request(dashboard + `customers/${customer.id}/portal`, {})).json();
+  const portalResponse = await fetch(origin + new URL(portal.url).pathname);
+  assert.match(await portalResponse.text(), /Loja &lt;Sandbox&gt;/);
+  assert.match(portalResponse.headers.get('content-security-policy')!, /img-src 'self' https:/);
+  assert.match(await (await fetch(origin + '/assets/checkout-brand/ffff00.css')).text(), /background:#ffff00;color:#000/);
   const capture = async () => {
     const response = await request(dashboard + 'charges', { amount_cents: 1000, method: 'PIX', customer_id: customer.id });
     assert.equal(response.status, 201);
     const charge = await response.json();
     for (let attempt = 0; attempt < 2; attempt++) {
       const checkout = await fetch(origin + new URL(charge.checkout_url).pathname, { method: 'POST', body: new URLSearchParams({ outcome: 'approved' }) });
-      assert.match(await checkout.text(), /Pagamento aprovado/);
+      const page = await checkout.text();
+      assert.match(page, /Pagamento aprovado/);
+      assert.match(page, /Loja &lt;Sandbox&gt;/);
+      assert.match(page, /logo\.png\?a=1&amp;b=2/);
     }
     return charge.id as string;
   };
@@ -119,4 +136,14 @@ test('sandbox balance settles net entries and serializes payouts against availab
   assert.equal((await summary()).available_cents, '-825');
   const timeline = await db.query<{ type: string }>("SELECT type FROM charge_events WHERE charge_id = $1 AND type LIKE 'dispute.%' ORDER BY id", [charge]);
   assert.deepEqual(timeline.rows.map(({ type }) => type), ['dispute.opened', 'dispute.evidence_submitted', 'dispute.won']);
+  await capture();
+  assert.equal((await summary()).available_cents, '150');
+  assert.deepEqual(scheduledPayoutMerchants(` ${merchant},${merchant} `), [merchant]);
+  assert.throws(() => scheduledPayoutMerchants('invalid'), /merchant UUIDs/);
+  const scheduled = await Promise.all([runScheduledPayout(db, merchant), runScheduledPayout(db, merchant)]);
+  assert.deepEqual(scheduled.flatMap((payout) => payout ? [payout.amount_cents] : []), [150]);
+  assert.equal((await summary()).available_cents, '0');
+  await capture();
+  assert.equal(await runScheduledPayout(db, merchant), undefined);
+  assert.equal((await summary()).available_cents, '975');
 });

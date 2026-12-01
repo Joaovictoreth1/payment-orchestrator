@@ -88,7 +88,7 @@ export function AuditLog({ revision }) {
     {!result && <p role="status">Carregando auditoria…</p>}
     {result?.items && (result.items.length ? <ul className="integration-list">{result.items.map((row) => <li key={row.id}>
       <div><strong>{actions[row.action] ?? row.action}</strong>
-        <small>{row.actor_kind === 'user' ? 'Usuário' : 'Chave'}: {row.actor_id} · IP {row.ip ?? 'indisponível'}</small>
+        <small>{{ user: 'Usuário', api_key: 'Chave', system: 'Sistema' }[row.actor_kind]}: {row.actor_id} · IP {row.ip ?? 'indisponível'}</small>
         <small>Alvo: {row.target_id}</small></div><time dateTime={row.created_at}>{dateTime(row.created_at)}</time>
     </li>)}</ul> : <p className="empty">Nenhuma atividade para estes filtros.</p>)}
     <div className="actions">
