@@ -86,7 +86,7 @@ test('revisa cobrança de boleto e simula pagamento no checkout', async ({ page 
   await page.getByRole('button', { name: 'Cobranças', exact: true }).click();
   await page.getByRole('button', { name: 'Nova cobrança' }).click();
   await page.getByLabel('Valor em reais').fill('29,90');
-  await page.getByLabel('Método').selectOption('BOLETO');
+  await page.getByRole('dialog').getByLabel('Método').selectOption('BOLETO');
   await page.getByRole('button', { name: 'Criar no sandbox' }).click();
   const approve = page.getByRole('button', { name: 'Aprovar análise' });
   await expect(approve).toBeVisible();
