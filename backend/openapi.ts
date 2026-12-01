@@ -8,33 +8,52 @@ const shape = (properties: object, required: string[] = []) => ({ type: 'object'
 const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
 const nullable = (schema: object) => ({ anyOf: [schema, { type: 'null' }] });
 const paged = (schema: object) => shape({ items: { type: 'array', items: schema }, next_offset: nullable({ type: 'integer' }) }, ['items', 'next_offset']);
-const statuses = ['processing', 'pending', 'approved', 'declined', 'unknown', 'partially_refunded', 'refunded'];
-const paymentFields = { amount_cents: amount, method: { enum: ['PIX', 'CARD'] }, provider: { enum: ['sandbox', 'mercado_pago'] } };
+const statuses = ['processing', 'pending', 'approved', 'declined', 'unknown', 'partially_refunded', 'refunded', 'requires_review', 'expired'];
+const paymentFields = { amount_cents: amount, method: { enum: ['PIX', 'CARD', 'BOLETO'] }, provider: { enum: ['sandbox', 'mercado_pago'] } };
 const payment = {
   ...shape({
     ...paymentFields, customer_id: id, provider: { enum: [...paymentFields.provider.enum, null], default: 'sandbox' },
+    boleto_due_days: { type: 'integer', minimum: 1, maximum: 30, default: 3, description: 'Apenas para BOLETO no sandbox.' },
     payer_email: { type: 'string', format: 'email', maxLength: 254, description: 'Obrigatório para Pix no Mercado Pago; não envie nos demais casos.' },
   }, ['amount_cents', 'method']),
   if: { required: ['provider', 'method'], properties: { provider: { const: 'mercado_pago' }, method: { const: 'PIX' } } },
   then: { required: ['payer_email'] },
   else: { not: { required: ['payer_email'] } },
+  allOf: [{
+    if: { required: ['method'], properties: { method: { const: 'BOLETO' } } },
+    then: { properties: { provider: { enum: ['sandbox', null] } } },
+    else: { not: { required: ['boleto_due_days'] } },
+  }],
 };
+const split = shape({ recipient_id: id, kind: { enum: ['fixed', 'percent'] }, value: amount }, ['recipient_id', 'kind', 'value']);
+const chargeInput = { ...payment, properties: { ...payment.properties, splits: { type: 'array', items: split, maxItems: 20,
+  description: 'Apenas no sandbox: valor fixo em centavos ou percentual em pontos-base do valor líquido.' } } };
 const customer = shape({ name: { type: 'string', maxLength: 120 }, email: { type: 'string', format: 'email' },
   document: nullable({ type: 'string', maxLength: 40 }) }, ['name', 'email']);
 const plan = shape({ name: { type: 'string', maxLength: 120 }, amount_cents: amount, interval: { enum: ['month', 'year'] },
   trial_days: { type: 'integer', minimum: 0, maximum: 365, default: 0 } }, ['name', 'amount_cents', 'interval']);
 const schemas = {
   Balance: shape({ available_cents: text, pending_cents: text, currency: { const: 'BRL' } }, ['available_cents', 'pending_cents', 'currency']),
-  BalanceEntry: shape({ id: text, kind: { enum: ['capture', 'fee', 'refund', 'dispute', 'dispute_reversal', 'payout'] },
+  BalanceEntry: shape({ id: text, kind: { enum: ['capture', 'fee', 'refund', 'dispute', 'dispute_reversal', 'payout', 'split', 'split_refund', 'split_dispute', 'split_dispute_reversal'] },
     source_id: id, charge_id: nullable(id), amount_cents: { type: 'integer' }, counter_account: text,
     counter_cents: { type: 'integer' }, available_at: timestamp, created_at: timestamp }),
   Payout: shape({ id, amount_cents: amount, currency: { const: 'BRL' }, created_at: timestamp }),
+  Recipient: shape({ id, name: text, created_at: timestamp, available_cents: text, pending_cents: text }),
   Dispute: shape({ id, charge_id: id, amount_cents: amount, status: { enum: ['open', 'won', 'lost'] }, evidence: nullable(text),
     evidence_at: nullable(timestamp), evidence_due_at: timestamp, created_at: timestamp, resolved_at: nullable(timestamp) }),
+  Boleto: shape({ due_date: { type: 'string', format: 'date' }, expires_at: timestamp, barcode: text, digitable_line: text },
+    ['due_date', 'expires_at', 'barcode', 'digitable_line']),
+  RevenueDay: shape({ day: { type: 'string', format: 'date' }, pix_cents: text, card_cents: text, boleto_cents: text },
+    ['day', 'pix_cents', 'card_cents', 'boleto_cents']),
+  Revenue: shape({ mrr_cents: text, active_subscriptions: { type: 'integer' }, starting_subscriptions: { type: 'integer' },
+    churned_subscriptions: { type: 'integer' }, churn_rate: nullable({ type: 'number', minimum: 0, maximum: 1 }),
+    days: { type: 'array', items: ref('RevenueDay') } },
+  ['mrr_cents', 'active_subscriptions', 'starting_subscriptions', 'churned_subscriptions', 'churn_rate', 'days']),
   Charge: shape({ id, ...paymentFields, amount_cents: { ...amount, minimum: 0 }, customer_id: nullable(id), currency: { const: 'BRL' },
     kind: { enum: ['charge', 'payment_link'] }, status: { enum: statuses },
     checkout_url: { ...nullable(text), description: 'Omitido como null para chaves com escopos sem charges:write.' },
-    refunded_cents: { type: 'integer' }, created_at: timestamp, updated_at: timestamp }),
+    refunded_cents: { type: 'integer' }, created_at: timestamp, updated_at: timestamp, pix_code: text, boleto: ref('Boleto') },
+  ['id', 'amount_cents', 'method', 'provider', 'customer_id', 'currency', 'kind', 'status', 'checkout_url', 'refunded_cents', 'created_at', 'updated_at']),
   Refund: shape({ id, charge_id: id, amount_cents: amount, currency: { const: 'BRL' },
     status: { enum: ['approved', 'pending', 'failed'] }, created_at: timestamp }),
   Customer: shape({ id, ...customer.properties, created_at: timestamp }),
@@ -60,7 +79,11 @@ const coupon = shape({ code: { ...text, pattern: '^[A-Za-z0-9_-]{1,40}$' }, kind
 export const publicRoutes: Route[] = [
   { method: 'GET', resource: 'openapi.json', summary: 'Consultar a especificação', output: { type: 'object' }, anonymous: true },
   { method: 'GET', resource: 'balance', summary: 'Consultar saldo sandbox', output: ref('Balance') },
+  { method: 'GET', resource: 'revenue', summary: 'Consultar receita sandbox e métricas de assinaturas', output: ref('Revenue') },
   { method: 'GET', resource: 'balance-entries', summary: 'Consultar extrato sandbox', output: paged(ref('BalanceEntry')), paging: true },
+  { method: 'GET', resource: 'recipients', summary: 'Listar contas de repasse sandbox e saldos', output: paged(ref('Recipient')), paging: true },
+  { method: 'POST', resource: 'recipients', summary: 'Criar conta de repasse sandbox', input: shape({ name: text }, ['name']),
+    output: ref('Recipient'), codes: [201] },
   { method: 'POST', resource: 'payouts', summary: 'Simular saque do saldo disponível', input: shape({ amount_cents: amount }, ['amount_cents']),
     output: ref('Payout'), codes: [200, 201], idempotency: true },
   { method: 'GET', resource: 'disputes', summary: 'Listar contestações sandbox', output: paged(ref('Dispute')), paging: true },
@@ -74,7 +97,7 @@ export const publicRoutes: Route[] = [
   ...(['charges', 'payment-links'] as const).flatMap((resource): Route[] => [
     { method: 'GET', resource, summary: 'Listar operações', output: paged(ref('Charge')), paging: true },
     { method: 'GET', resource: `${resource}/{id}`, summary: 'Consultar operação', output: ref('Charge') },
-    { method: 'POST', resource, summary: 'Criar operação', input: payment, output: ref('Charge'), codes: [200, 201], idempotency: true },
+    { method: 'POST', resource, summary: 'Criar operação', input: resource === 'charges' ? chargeInput : payment, output: ref('Charge'), codes: [200, 201], idempotency: true },
   ]),
   { method: 'POST', resource: 'charges/{id}/refunds', summary: 'Solicitar reembolso', input: shape({ amount_cents: amount }),
     output: ref('Refund'), codes: [200, 201, 202], idempotency: true },
@@ -112,6 +135,7 @@ export function scopeFor(route: Route): ApiScope {
   if (route.method === 'GET') return 'read';
   if (route.resource.endsWith('/refunds')) return 'refunds:write';
   if (route.resource === 'payouts') return 'payouts:write';
+  if (route.resource === 'recipients') return 'recipients:write';
   const resource = route.resource.split('/')[0];
   if (resource === 'disputes' || route.resource.endsWith('/disputes')) return 'disputes:write';
   if (resource === 'charges' || resource === 'payment-links') return 'charges:write';

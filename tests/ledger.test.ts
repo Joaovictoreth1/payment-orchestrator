@@ -55,6 +55,9 @@ test('sandbox balance settles net entries and serializes payouts against availab
   const portalResponse = await fetch(origin + new URL(portal.url).pathname);
   assert.match(await portalResponse.text(), /Loja &lt;Sandbox&gt;/);
   assert.match(portalResponse.headers.get('content-security-policy')!, /img-src 'self' https:/);
+  const englishPortal = await fetch(origin + new URL(portal.url).pathname, { headers: { 'Accept-Language': 'en-US,pt-BR;q=0.5' } });
+  assert.equal(englishPortal.headers.get('content-language'), 'en');
+  assert.match(await englishPortal.text(), /<h1>Customer portal<\/h1>/);
   assert.match(await (await fetch(origin + '/assets/checkout-brand/ffff00.css')).text(), /background:#ffff00;color:#000/);
   const capture = async () => {
     const response = await request(dashboard + 'charges', { amount_cents: 1000, method: 'PIX', customer_id: customer.id });
@@ -146,4 +149,66 @@ test('sandbox balance settles net entries and serializes payouts against availab
   await capture();
   assert.equal(await runScheduledPayout(db, merchant), undefined);
   assert.equal((await summary()).available_cents, '975');
+
+  const recipient = async (name: string, h = auth) => (await request(dashboard + 'recipients', { name }, randomUUID(), h)).json();
+  const splitA = await recipient('Primeiro');
+  const splitB = await recipient('Segundo');
+  const foreign = await recipient('Outro', otherAuth);
+  const splitCharge = (splits: object[]) => request(dashboard + 'charges', { amount_cents: 1000, method: 'PIX', splits });
+  const fixed = (recipient_id: string, value: number) => ({ recipient_id, value, kind: 'fixed' });
+  assert.equal((await splitCharge([fixed(foreign.id, 100)])).status, 400);
+  assert.equal((await splitCharge([fixed(splitA.id, 976)])).status, 400);
+  const splits = [fixed(splitA.id, 300), { recipient_id: splitB.id, kind: 'percent', value: 2500 }];
+  const splitPayment = await (await splitCharge(splits)).json();
+  await configureSandboxLedger(db, '0', '0');
+  const paid = await fetch(origin + new URL(splitPayment.checkout_url).pathname, { method: 'POST', body: new URLSearchParams({ outcome: 'approved' }) });
+  assert.equal(paid.status, 200);
+  const available = async () => {
+    const { items } = await (await request(dashboard + 'recipients')).json();
+    const balances = new Map(items.map((row: { id: string; available_cents: string }) => [row.id, row.available_cents]));
+    return [balances.get(splitA.id), balances.get(splitB.id)];
+  };
+  assert.deepEqual(await available(), ['300', '243']);
+  assert.equal((await summary()).available_cents, '1407');
+  const refundSplit = (amount_cents: number) => request(dashboard + `charges/${splitPayment.id}/refunds`, { amount_cents });
+  assert.equal((await refundSplit(333)).status, 201);
+  assert.equal((await refundSplit(167)).status, 201);
+  assert.deepEqual(await available(), ['150', '122']);
+  const splitDispute = await (await open(splitPayment.id)).json();
+  assert.deepEqual(await available(), ['0', '0']);
+  assert.equal((await request(disputes + splitDispute.id + '/resolve', { outcome: 'won' })).status, 200);
+  assert.deepEqual(await available(), ['150', '122']);
+  assert.deepEqual((await Promise.all([refundSplit(200), refundSplit(300)])).map((res) => res.status), [201, 201]);
+  assert.deepEqual(await available(), ['0', '0']);
+  assert.equal((await summary()).available_cents, '950');
+  await assert.rejects(db.query('DELETE FROM recipient_entries'), /append-only/);
+  const transfers = await db.query<{ net: string }>(`SELECT (COALESCE(sum(amount_cents), 0) + COALESCE((
+    SELECT sum(amount_cents) FROM recipient_entries WHERE charge_id = $1), 0))::text AS net
+    FROM balance_entries WHERE charge_id = $1 AND kind LIKE 'split%'`, [splitPayment.id]);
+  assert.equal(transfers.rows[0].net, '0');
+
+  const month = await (await request(dashboard + 'plans', { name: 'Monthly', interval: 'month', amount_cents: 1500 })).json();
+  const annual = await (await request(dashboard + 'plans', { name: 'Annual', interval: 'year', amount_cents: 12000 })).json();
+  const subscribe = async (plan_id: string) => (await request(dashboard + 'subscriptions', { customer_id: customer.id, plan_id })).json();
+  await subscribe(month.id);
+  const yearly = await subscribe(annual.id);
+  const pastDue = await subscribe(month.id);
+  const canceled = await subscribe(annual.id);
+  await db.query("UPDATE subscriptions SET discount_kind = 'percent', discount_value = 25 WHERE id = $1", [yearly.id]);
+  await db.query("UPDATE subscriptions SET created_at = now() - interval '40 days', canceled_at = now(), status = 'canceled' WHERE id = $1", [canceled.id]);
+  await db.query("UPDATE subscriptions SET created_at = now() - interval '40 days' WHERE id = $1", [yearly.id]);
+  await db.query("UPDATE subscriptions SET status = 'past_due' WHERE id = $1", [pastDue.id]);
+  const boleto = await (await request(dashboard + 'charges', { amount_cents: 500, method: 'BOLETO' })).json();
+  await fetch(origin + new URL(boleto.checkout_url).pathname, { method: 'POST', body: new URLSearchParams({ outcome: 'approved' }) });
+  assert.equal((await request(dashboard + `charges/${boleto.id}/refunds`, { amount_cents: 125 })).status, 201);
+  const report = await (await request('/api/v1/revenue', undefined, undefined, { authorization: 'Bearer ' + readKey.key })).json();
+  assert.equal(report.mrr_cents, '3750');
+  assert.equal(report.active_subscriptions, 2);
+  assert.equal(report.churn_rate, 0.5);
+  assert.equal(report.days.length, 30);
+  assert.equal(report.days.at(-1).boleto_cents, '375');
+  const otherReport = await (await request(dashboard + 'revenue', undefined, undefined, otherAuth)).json();
+  assert.equal(otherReport.mrr_cents, '0');
+  assert.equal(otherReport.churn_rate, null);
+  assert.equal(otherReport.days.at(-1).boleto_cents, '0');
 });
