@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import { test } from 'node:test';
 import { session, signup } from '../backend/auth.ts';
 import { migrate, openDatabase } from '../backend/db.ts';
+import { sendMailOne } from '../backend/email.ts';
 import { configureSandboxLedger } from '../backend/ledger.ts';
 import { sandbox } from '../backend/providers.ts';
 import { createSaasServer } from '../backend/saas.ts';
@@ -40,8 +41,9 @@ test('sandbox balance settles net entries and serializes payouts against availab
   });
   const dashboard = '/dashboard/v1/';
   const summary = async () => (await request(dashboard + 'balance')).json();
+  const customer = await (await request(dashboard + 'customers', { name: 'Cliente', email: 'buyer@example.test' })).json();
   const capture = async () => {
-    const response = await request(dashboard + 'charges', { amount_cents: 1000, method: 'PIX' });
+    const response = await request(dashboard + 'charges', { amount_cents: 1000, method: 'PIX', customer_id: customer.id });
     assert.equal(response.status, 201);
     const charge = await response.json();
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -59,7 +61,7 @@ test('sandbox balance settles net entries and serializes payouts against availab
   assert.equal((await refund()).status, 200);
   assert.deepEqual(await summary(), { currency: 'BRL', pending_cents: '875', available_cents: '0' });
   await configureSandboxLedger(db, '250', '0');
-  await capture();
+  const settledCharge = await capture();
   const payout = (key: string, amount = 800) => request(dashboard + 'payouts', { amount_cents: amount }, key);
   const attempts = await Promise.all(['first', 'second'].map(async (key) => ({ key, response: await payout(key) })));
   assert.deepEqual(attempts.map(({ response }) => response.status).sort(), [201, 409]);
@@ -77,4 +79,44 @@ test('sandbox balance settles net entries and serializes payouts against availab
   const denied = await request('/api/v1/payouts', { amount_cents: 1 }, 'no-payout', { authorization: 'Bearer ' + readKey.key });
   assert.equal(denied.status, 403);
   assert.equal((await denied.json()).code, 'insufficient_scope');
+
+  const invoice = await request(dashboard + 'invoices/' + charge);
+  assert.equal(invoice.headers.get('content-type'), 'application/pdf');
+  assert.match(invoice.headers.get('content-disposition')!, /fatura-sandbox-1\.pdf/);
+  const pdf = await invoice.text();
+  assert.match(pdf, /^%PDF-1\.4/);
+  assert.equal(pdf.slice(Number(/startxref\n(\d+)/.exec(pdf)![1]), -6).startsWith('xref'), true);
+  assert.match((await request(dashboard + 'invoices/' + settledCharge)).headers.get('content-disposition')!, /fatura-sandbox-2\.pdf/);
+  assert.equal((await request(dashboard + 'invoices/' + charge, undefined, undefined, otherAuth)).status, 404);
+  const emailed: string[] = [];
+  for (let attempt = 0; attempt < 2; attempt++) {
+    assert.equal(await sendMailOne(db, encryptionKey, async (mail) => { emailed.push(mail.text); }), 'sent');
+  }
+  const link = /Fatura PDF: (\S+)/.exec(emailed.find((mail) => mail.includes(charge))!)![1];
+  const invoicePath = new URL(link).pathname;
+  assert.equal(await (await fetch(origin + invoicePath)).text(), pdf);
+  assert.equal((await fetch(origin + invoicePath + 'x')).status, 404);
+
+  const disputes = dashboard + 'disputes/';
+  const open = (id: string) => request(dashboard + `charges/${id}/disputes`, {});
+  const raced = await Promise.all([open(charge), open(charge)]);
+  assert.deepEqual(raced.map((response) => response.status).sort(), [200, 201]);
+  const dispute = await raced[0].json();
+  assert.equal(dispute.amount_cents, 900);
+  assert.equal(dispute.status, 'open');
+  assert.equal((await summary()).pending_cents, '-25');
+  assert.equal((await request(dashboard + `charges/${charge}/refunds`, { amount_cents: 1 })).status, 409);
+  assert.equal((await request(disputes + dispute.id + '/evidence', { evidence: 'Recibo entregue' })).status, 200);
+  assert.equal((await request(disputes + dispute.id + '/resolve', { outcome: 'won' }, 'wrong-merchant', otherAuth)).status, 404);
+  assert.equal((await request(disputes + dispute.id + '/resolve', { outcome: 'won' })).status, 200);
+  assert.equal((await summary()).pending_cents, '875');
+  assert.equal((await request(disputes + dispute.id + '/resolve', { outcome: 'lost' })).status, 409);
+
+  const lost = await (await open(settledCharge)).json();
+  await db.query("UPDATE disputes SET evidence_due_at = now() - interval '1 second' WHERE id = $1", [lost.id]);
+  assert.equal((await request(disputes + lost.id + '/evidence', { evidence: 'Fora do prazo' })).status, 409);
+  assert.equal((await request(disputes + lost.id + '/resolve', { outcome: 'lost' })).status, 200);
+  assert.equal((await summary()).available_cents, '-825');
+  const timeline = await db.query<{ type: string }>("SELECT type FROM charge_events WHERE charge_id = $1 AND type LIKE 'dispute.%' ORDER BY id", [charge]);
+  assert.deepEqual(timeline.rows.map(({ type }) => type), ['dispute.opened', 'dispute.evidence_submitted', 'dispute.won']);
 });

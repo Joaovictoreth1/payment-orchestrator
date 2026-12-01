@@ -4,6 +4,7 @@ import { digest } from './auth.ts';
 import { recordEvent } from './charge-events.ts';
 import { transaction } from './db.ts';
 import { queueMail } from './email.ts';
+import { invoiceLink } from './invoices.ts';
 import type { Payment, Provider, ProviderResult, Status } from './providers.ts';
 import { sandboxCheckoutUrl } from './providers.ts';
 import { queueEvent } from './webhooks.ts';
@@ -22,7 +23,7 @@ export function publicCharge(row: Charge) {
   return { id, amount_cents, currency: 'BRL', method, kind, provider, status, checkout_url, created_at, updated_at, customer_id, refunded_cents };
 }
 
-export async function applyResult(db: Pool, charge: Charge, result: ProviderResult, encryptionKey: Buffer) {
+export async function applyResult(db: Pool, charge: Charge, result: ProviderResult, encryptionKey: Buffer, baseUrl: string) {
   return await transaction(db, async (client) => {
     await client.query('SELECT id FROM subscriptions WHERE merchant_id = $1 AND current_charge_id = $2 FOR UPDATE', [charge.merchant_id, charge.id]);
     const locked = await client.query<Charge>(
@@ -45,7 +46,7 @@ export async function applyResult(db: Pool, charge: Charge, result: ProviderResu
         const amount = (old.amount_cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
         if (to) await queueMail(client, encryptionKey, old.merchant_id, 'receipt:' + old.id, {
           to, subject: 'Comprovante de teste · Orquestrador',
-          text: `Pagamento sandbox aprovado: ${amount}.\nCobrança: ${old.id}\nEste comprovante não representa dinheiro real.`,
+          text: `Pagamento sandbox aprovado: ${amount}.\nCobrança: ${old.id}\nFatura PDF: ${invoiceLink(baseUrl, encryptionKey, old.id)}\nEste comprovante não representa dinheiro real.`,
         });
       }
       if (result.status === 'declined' || result.status === 'approved') {
@@ -84,11 +85,18 @@ export async function createSandboxBillingCharge(client: PoolClient, baseUrl: st
   await recordEvent(client, merchant, id, 'created');
   if (amount > 0) await recordEvent(client, merchant, id, 'provider_submitted', { provider: 'sandbox' });
   await recordEvent(client, merchant, id, amount === 0 ? 'paid' : 'pending');
+  if (amount === 0) {
+    const { rows: [person] } = await client.query<{ email: string }>('SELECT email FROM customers WHERE merchant_id = $1 AND id = $2', [merchant, customer]);
+    if (person?.email) await queueMail(client, key, merchant, 'receipt:' + id, {
+      to: person.email, subject: 'Comprovante de teste · Orquestrador',
+      text: `Período sandbox de valor zero.\nFatura PDF: ${invoiceLink(baseUrl, key, id)}\nEste comprovante não representa dinheiro real.`,
+    });
+  }
   await queueEvent(client, merchant, 'charge.created', publicCharge(charge));
   return charge;
 }
 
-export async function createCharge(db: Pool, providers: Providers, merchant: string, key: string, input: ChargeInput, encryptionKey: Buffer) {
+export async function createCharge(db: Pool, providers: Providers, merchant: string, key: string, input: ChargeInput, encryptionKey: Buffer, baseUrl: string) {
   const hash = digest(JSON.stringify(input));
   const { charge, created, conflict, customerMissing } = await transaction(db, async (client) => {
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`${merchant}:${key}`]);
@@ -119,10 +127,10 @@ export async function createCharge(db: Pool, providers: Providers, merchant: str
   } catch {
     result = { status: 'unknown' };
   }
-  return { charge: await applyResult(db, charge, result, encryptionKey), created };
+  return { charge: await applyResult(db, charge, result, encryptionKey, baseUrl), created };
 }
 
-export async function reconcileOne(db: Pool, providers: Providers, encryptionKey: Buffer) {
+export async function reconcileOne(db: Pool, providers: Providers, encryptionKey: Buffer, baseUrl: string) {
   const { rows } = await db.query<Charge>(`
     UPDATE charges SET updated_at = now() WHERE id = (
       SELECT id FROM charges WHERE (status = 'processing' AND updated_at < now() - interval '30 seconds')
@@ -139,5 +147,5 @@ export async function reconcileOne(db: Pool, providers: Providers, encryptionKey
   } catch {
     // A failed status read cannot tell us whether money moved.
   }
-  if (result || charge.status === 'processing') await applyResult(db, charge, result ?? { status: 'unknown' }, encryptionKey);
+  if (result || charge.status === 'processing') await applyResult(db, charge, result ?? { status: 'unknown' }, encryptionKey, baseUrl);
 }

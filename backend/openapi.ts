@@ -29,6 +29,8 @@ const schemas = {
     source_id: id, charge_id: nullable(id), amount_cents: { type: 'integer' }, counter_account: text,
     counter_cents: { type: 'integer' }, available_at: timestamp, created_at: timestamp }),
   Payout: shape({ id, amount_cents: amount, currency: { const: 'BRL' }, created_at: timestamp }),
+  Dispute: shape({ id, charge_id: id, amount_cents: amount, status: { enum: ['open', 'won', 'lost'] }, evidence: nullable(text),
+    evidence_at: nullable(timestamp), evidence_due_at: timestamp, created_at: timestamp, resolved_at: nullable(timestamp) }),
   Charge: shape({ id, ...paymentFields, amount_cents: { ...amount, minimum: 0 }, customer_id: nullable(id), currency: { const: 'BRL' },
     kind: { enum: ['charge', 'payment_link'] }, status: { enum: statuses },
     checkout_url: { ...nullable(text), description: 'Omitido como null para chaves com escopos sem charges:write.' },
@@ -50,7 +52,7 @@ const schemas = {
 
 type Route = {
   method: 'GET' | 'POST' | 'PUT' | 'DELETE'; resource: string; summary: string; output: object; codes?: number[];
-  input?: object; paging?: boolean; idempotency?: boolean; anonymous?: boolean;
+  input?: object; paging?: boolean; idempotency?: boolean; anonymous?: boolean; media?: string;
 };
 const coupon = shape({ code: { ...text, pattern: '^[A-Za-z0-9_-]{1,40}$' }, kind: { enum: ['fixed', 'percent'] }, value: amount,
   periods: nullable({ type: 'integer', minimum: 1, maximum: 1200 }), max_redemptions: nullable({ type: 'integer', minimum: 1, maximum: 1_000_000_000 }),
@@ -61,6 +63,14 @@ export const publicRoutes: Route[] = [
   { method: 'GET', resource: 'balance-entries', summary: 'Consultar extrato sandbox', output: paged(ref('BalanceEntry')), paging: true },
   { method: 'POST', resource: 'payouts', summary: 'Simular saque do saldo disponível', input: shape({ amount_cents: amount }, ['amount_cents']),
     output: ref('Payout'), codes: [200, 201], idempotency: true },
+  { method: 'GET', resource: 'disputes', summary: 'Listar contestações sandbox', output: paged(ref('Dispute')), paging: true },
+  { method: 'GET', resource: 'invoices/{id}', summary: 'Baixar fatura PDF pelo ID da cobrança',
+    output: { type: 'string', format: 'binary' }, media: 'application/pdf' },
+  { method: 'POST', resource: 'charges/{id}/disputes', summary: 'Simular uma contestação', output: ref('Dispute'), codes: [200, 201] },
+  { method: 'POST', resource: 'disputes/{id}/evidence', summary: 'Enviar evidência textual',
+    input: shape({ evidence: { ...text, minLength: 1, maxLength: 2000 } }, ['evidence']), output: ref('Dispute') },
+  { method: 'POST', resource: 'disputes/{id}/resolve', summary: 'Simular resolução',
+    input: shape({ outcome: { enum: ['won', 'lost'] } }, ['outcome']), output: ref('Dispute') },
   ...(['charges', 'payment-links'] as const).flatMap((resource): Route[] => [
     { method: 'GET', resource, summary: 'Listar operações', output: paged(ref('Charge')), paging: true },
     { method: 'GET', resource: `${resource}/{id}`, summary: 'Consultar operação', output: ref('Charge') },
@@ -103,6 +113,7 @@ export function scopeFor(route: Route): ApiScope {
   if (route.resource.endsWith('/refunds')) return 'refunds:write';
   if (route.resource === 'payouts') return 'payouts:write';
   const resource = route.resource.split('/')[0];
+  if (resource === 'disputes' || route.resource.endsWith('/disputes')) return 'disputes:write';
   if (resource === 'charges' || resource === 'payment-links') return 'charges:write';
   if (resource === 'customers') return 'customers:write';
   return 'billing:write';
@@ -126,7 +137,7 @@ export function openApi() {
       ...(route.input ? { requestBody: { required: true, content: jsonContent(route.input) } } : {}),
       responses: {
         ...Object.fromEntries((route.codes ?? [200]).map((code) => [code, { description: 'Resposta da operação',
-          ...(code === 204 ? {} : { content: jsonContent(route.output) }) }])),
+          ...(code === 204 ? {} : { content: { [route.media ?? 'application/json']: { schema: route.output } } }) }])),
         ...(route.anonymous ? {} : { 403: { description: 'Escopo insuficiente (insufficient_scope)', content: jsonContent(ref('Error')) } }),
         default: { description: 'Erro da API', content: jsonContent(ref('Error')) },
       },
