@@ -189,6 +189,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
   const cookie = (value: string, maxAge: number) => `payment_session=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure}`;
   const limit = (scope: string, quota: number) => rateLimitStore === 'postgres' ? databaseLimiter(db, scope, quota) : limiter(quota);
   const authLimit = limit('auth', 15);
+  const factorLimit = limit('totp-account', 10);
   const publicLimit = limit('public', 240);
   const apiLimit = limit('api', 120);
   const portalLimit = limit('portal', 30);
@@ -338,6 +339,9 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     }
     const factorError = () => new ApiError(401, 'A new authentication code is required or the code is invalid.', 'totp_required');
     if (authWrite) {
+      const checkFactorLimit = async (user: string) => {
+        if (!await factorLimit(user, res)) throw limited();
+      };
       if (activeAuth >= 4) {
         res.setHeader('Retry-After', 1);
         throw limited();
@@ -359,6 +363,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
             if (!enrollment) throw new ApiError(409, '2FA already enabled');
             return send(res, 200, enrollment);
           }
+          await checkFactorLimit(account.user_id);
           if (action === 'disable') {
             if (!await transaction(db, (client) => verifyTotp(client, account.user_id, code, encryptionKey, true))) throw factorError();
             return send(res, 204, null);
@@ -381,6 +386,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
                 [digest(authCookie(req)!)]);
               if (!active.rowCount) return false;
             }
+            if (code !== undefined) await checkFactorLimit(user);
             return verifyTotp(client, user, code, encryptionKey);
           });
           if (result.error === 'totp') throw factorError();
@@ -395,6 +401,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         const password = string(input.password, 'password', 128, creating ? 12 : 1);
         const code = input.code === undefined ? undefined : string(input.code, 'code', 24);
         const issue = async (client: PoolClient, user: string) => {
+          if (code !== undefined) await checkFactorLimit(user);
           if (!await verifyTotp(client, user, code, encryptionKey)) throw factorError();
           return { id: user, credential: await session(client, user) };
         };
