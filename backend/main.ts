@@ -61,7 +61,7 @@ let stopping = false;
 let working: Promise<unknown> | undefined;
 const worker = setInterval(() => {
   if (working) return;
-  working = Promise.allSettled([deliverOne(db, encryptionKey), reconcileOne(db, providers, encryptionKey), reconcileRefundOne(db, providers),
+  working = Promise.allSettled([deliverOne(db, encryptionKey), reconcileOne(db, providers, encryptionKey, baseUrl), reconcileRefundOne(db, providers),
     billSubscriptionOne(db, baseUrl, encryptionKey), sendMailOne(db, encryptionKey, mail), retrySubscriptionOne(db, baseUrl, encryptionKey)])
     .then((results) => {
       if (results.some(({ status }) => status === 'rejected')) log({ event: 'worker_error' });

@@ -327,4 +327,48 @@ export const migrations = [
   CREATE TRIGGER sandbox_refund AFTER INSERT OR UPDATE OF status ON refunds
     FOR EACH ROW EXECUTE FUNCTION post_sandbox_refund();
   ` },
+  { version: 1002, sql: `
+  ALTER TABLE api_keys DROP CONSTRAINT api_keys_scopes,
+    ADD CONSTRAINT api_keys_scopes CHECK (scopes IS NULL OR (cardinality(scopes) > 0
+      AND scopes <@ ARRAY['read','charges:write','refunds:write','customers:write','billing:write','webhooks:read','payouts:write','disputes:write']::text[]));
+  CREATE TABLE disputes (
+    id uuid PRIMARY KEY, merchant_id uuid NOT NULL, charge_id uuid NOT NULL,
+    amount_cents integer NOT NULL CHECK (amount_cents > 0),
+    status text NOT NULL DEFAULT 'open' CHECK (status IN ('open','won','lost')),
+    evidence text, evidence_at timestamptz, evidence_due_at timestamptz NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp(), resolved_at timestamptz,
+    FOREIGN KEY (merchant_id, charge_id) REFERENCES charges (merchant_id, id),
+    UNIQUE (merchant_id, charge_id)
+  );
+  CREATE INDEX disputes_merchant_created ON disputes (merchant_id, created_at DESC, id DESC);
+  ` },
+  { version: 1003, sql: `
+  CREATE TABLE invoice_sequences (
+    merchant_id uuid PRIMARY KEY REFERENCES merchants, last_number bigint NOT NULL CHECK (last_number > 0)
+  );
+  CREATE TABLE invoices (
+    merchant_id uuid NOT NULL, charge_id uuid NOT NULL, number bigint NOT NULL CHECK (number > 0),
+    amount_cents integer NOT NULL CHECK (amount_cents >= 0), issued_at timestamptz NOT NULL,
+    PRIMARY KEY (merchant_id, charge_id), UNIQUE (merchant_id, number), UNIQUE (charge_id),
+    FOREIGN KEY (merchant_id, charge_id) REFERENCES charges (merchant_id, id)
+  );
+  INSERT INTO invoices
+    SELECT merchant_id, id, row_number() OVER (PARTITION BY merchant_id ORDER BY created_at, id), amount_cents, updated_at
+    FROM charges WHERE status IN ('approved','partially_refunded','refunded');
+  INSERT INTO invoice_sequences SELECT merchant_id, max(number) FROM invoices GROUP BY merchant_id;
+  CREATE FUNCTION issue_paid_invoice() RETURNS trigger LANGUAGE plpgsql AS $invoice$
+  DECLARE next_number bigint;
+  BEGIN
+    IF NEW.status <> 'approved' THEN RETURN NEW; END IF;
+    IF TG_OP = 'UPDATE' AND OLD.status = 'approved' THEN RETURN NEW; END IF;
+    INSERT INTO invoice_sequences (merchant_id, last_number) VALUES (NEW.merchant_id, 1)
+      ON CONFLICT (merchant_id) DO UPDATE SET last_number = invoice_sequences.last_number + 1
+      RETURNING last_number INTO next_number;
+    INSERT INTO invoices VALUES (NEW.merchant_id, NEW.id, next_number, NEW.amount_cents, clock_timestamp());
+    RETURN NEW;
+  END;
+  $invoice$;
+  CREATE TRIGGER issue_paid_invoice AFTER INSERT OR UPDATE OF status ON charges
+    FOR EACH ROW EXECUTE FUNCTION issue_paid_invoice();
+  ` },
 ];
