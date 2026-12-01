@@ -33,6 +33,28 @@ export function publicCharge(row: Charge) {
   };
 }
 
+export async function updateSubscriptionPayment(client: PoolClient, charge: Charge, key: Buffer) {
+  const status = charge.status === 'declined' ? 'past_due' : 'active';
+  const { rows: [subscription] } = await client.query<{ id: string }>(`
+    UPDATE subscriptions SET status = $3,
+      dunning_started_at = CASE WHEN $3 = 'past_due' THEN COALESCE(dunning_started_at, now()) END,
+      dunning_at = CASE WHEN $3 = 'past_due' THEN COALESCE(dunning_at, now() + interval '1 day') END,
+      dunning_attempt = CASE WHEN $3 = 'active' THEN 0 ELSE dunning_attempt END
+    WHERE merchant_id = $1 AND current_charge_id = $2 AND status <> 'canceled'
+    AND (status <> $3 OR ($3 = 'past_due' AND dunning_at IS NULL)) RETURNING id`,
+  [charge.merchant_id, charge.id, status]);
+  if (!subscription) return;
+  await queueEvent(client, charge.merchant_id, `subscription.${status}`, { id: subscription.id, status }, null);
+  if (status === 'past_due' && charge.customer_id) {
+    const to = charge.payer_email ?? (await client.query<{ email: string }>(
+      'SELECT email FROM customers WHERE merchant_id = $1 AND id = $2', [charge.merchant_id, charge.customer_id])).rows[0]?.email;
+    if (to) await queueMail(client, key, charge.merchant_id, 'dunning:failed:' + charge.id, {
+      to, subject: 'Falha no pagamento de teste · Orquestrador',
+      text: 'O pagamento sandbox da sua assinatura foi recusado. Novas tentativas serão agendadas.',
+    });
+  }
+}
+
 export async function applyResult(db: Pool, charge: Charge, result: ProviderResult | { status: 'expired' }, encryptionKey: Buffer, baseUrl: string) {
   return await transaction(db, async (client) => {
     await client.query('SELECT id FROM subscriptions WHERE merchant_id = $1 AND current_charge_id = $2 FOR UPDATE', [charge.merchant_id, charge.id]);
@@ -67,26 +89,7 @@ export async function applyResult(db: Pool, charge: Charge, result: ProviderResu
         });
       }
       if (result.status === 'declined' || result.status === 'approved') {
-        const status = result.status === 'declined' ? 'past_due' : 'active';
-        const { rows: [subscription] } = await client.query<{ id: string; status: string; dunning_attempt: number }>(`
-          UPDATE subscriptions SET status = $3,
-            dunning_started_at = CASE WHEN $3 = 'past_due' THEN COALESCE(dunning_started_at, now()) END,
-            dunning_at = CASE WHEN $3 = 'past_due' THEN COALESCE(dunning_at, now() + interval '1 day') END,
-            dunning_attempt = CASE WHEN $3 = 'active' THEN 0 ELSE dunning_attempt END
-          WHERE merchant_id = $1 AND current_charge_id = $2 AND status <> 'canceled'
-          AND (status <> $3 OR ($3 = 'past_due' AND dunning_at IS NULL)) RETURNING id, status, dunning_attempt`,
-        [charge.merchant_id, charge.id, status]);
-        if (subscription) {
-          await queueEvent(client, charge.merchant_id, `subscription.${status}`, { id: subscription.id, status }, null);
-          if (status === 'past_due' && old.customer_id) {
-            const to = old.payer_email ?? (await client.query<{ email: string }>(
-              'SELECT email FROM customers WHERE merchant_id = $1 AND id = $2', [old.merchant_id, old.customer_id])).rows[0]?.email;
-            if (to) await queueMail(client, encryptionKey, old.merchant_id, 'dunning:failed:' + old.id, {
-              to, subject: 'Falha no pagamento de teste · Orquestrador',
-              text: 'O pagamento sandbox da sua assinatura foi recusado. Novas tentativas serão agendadas.',
-            });
-          }
-        }
+        await updateSubscriptionPayment(client, rows[0], encryptionKey);
       }
     }
     return rows[0];
@@ -95,22 +98,33 @@ export async function applyResult(db: Pool, charge: Charge, result: ProviderResu
 
 export async function createSandboxBillingCharge(client: PoolClient, baseUrl: string, merchant: string, customer: string, amount: number, key: Buffer) {
   const id = randomUUID();
+  const { rows: [person] } = await client.query<{ email: string }>('SELECT email FROM customers WHERE merchant_id = $1 AND id = $2', [merchant, customer]);
+  const risk = await evaluateRisk(client, merchant, key, { amount, email: person?.email ?? null, ip: null, customer });
+  const status = risk.decision === 'block' ? 'declined' : risk.decision === 'review' ? 'requires_review' : amount === 0 ? 'approved' : 'pending';
   const { rows: [charge] } = await client.query<Charge>(`
     INSERT INTO charges (id, merchant_id, amount_cents, method, provider, kind, status, checkout_url, customer_id)
     VALUES ($1, $2, $3, 'PIX', 'sandbox', 'charge', $4, $5, $6) RETURNING *`,
-  [id, merchant, amount, amount === 0 ? 'approved' : 'pending', amount === 0 ? null : sandboxCheckoutUrl(baseUrl, id, key), customer]);
+  [id, merchant, amount, status, status === 'pending' ? sandboxCheckoutUrl(baseUrl, id, key) : null, customer]);
+  await recordRiskSignals(client, merchant, id, risk);
   await recordEvent(client, merchant, id, 'created');
-  if (amount > 0) await recordEvent(client, merchant, id, 'provider_submitted', { provider: 'sandbox' });
-  await recordEvent(client, merchant, id, amount === 0 ? 'paid' : 'pending');
-  if (amount === 0) {
-    const { rows: [person] } = await client.query<{ email: string }>('SELECT email FROM customers WHERE merchant_id = $1 AND id = $2', [merchant, customer]);
-    if (person?.email) await queueMail(client, key, merchant, 'receipt:' + id, {
-      to: person.email, subject: 'Comprovante de teste · Orquestrador',
-      text: `Período sandbox de valor zero.\nFatura PDF: ${invoiceLink(baseUrl, key, id)}\nEste comprovante não representa dinheiro real.`,
+  await recordBillingResult(client, charge, baseUrl, key, person?.email);
+  await queueEvent(client, merchant, 'charge.created', publicCharge(charge));
+  if (risk.decision) await publishRisk(client, charge, { kind: 'system', id: merchant, ip: null },
+    risk.decision === 'block' ? 'risk_blocked' : 'requires_review');
+  return charge;
+}
+
+async function recordBillingResult(client: PoolClient, charge: Charge, baseUrl: string, key: Buffer, email?: string) {
+  if (charge.status === 'pending') {
+    await recordEvent(client, charge.merchant_id, charge.id, 'provider_submitted', { provider: 'sandbox' });
+    await recordEvent(client, charge.merchant_id, charge.id, 'pending');
+  } else if (charge.status === 'approved') {
+    await recordEvent(client, charge.merchant_id, charge.id, 'paid');
+    if (email) await queueMail(client, key, charge.merchant_id, 'receipt:' + charge.id, {
+      to: email, subject: 'Comprovante de teste · Orquestrador',
+      text: `Período sandbox de valor zero.\nFatura PDF: ${invoiceLink(baseUrl, key, charge.id)}\nEste comprovante não representa dinheiro real.`,
     });
   }
-  await queueEvent(client, merchant, 'charge.created', publicCharge(charge));
-  return charge;
 }
 
 export async function createCharge(db: Pool, providers: Providers, merchant: string, key: string, input: ChargeInput,
@@ -164,7 +178,7 @@ async function submitCharge(db: Pool, providers: Providers, charge: Charge, encr
   return applyResult(db, charge, result, encryptionKey, baseUrl);
 }
 
-async function publishRisk(client: PoolClient, charge: Charge, actor: Actor, event: string) {
+export async function publishRisk(client: PoolClient, charge: Charge, actor: Actor, event: string) {
   await recordEvent(client, charge.merchant_id, charge.id, event);
   await audit(client, charge.merchant_id, actor, 'charge.' + event, charge.id);
   await queueEvent(client, charge.merchant_id, 'charge.' + event, publicCharge(charge));
@@ -174,9 +188,30 @@ export async function reviewCharge(db: Pool, providers: Providers, merchant: str
   outcome: 'approve' | 'decline', encryptionKey: Buffer, baseUrl: string) {
   const result = await transaction(db, async (client) => {
     if (!await riskOperator(client, merchant, actor)) return { error: 'forbidden' as const };
+    const { rows: [subscription] } = await client.query<{ canceled: boolean; cancel_due: boolean; email: string; dunning_attempt: number }>(`
+      SELECT s.status = 'canceled' AS canceled, s.cancel_at_period_end AND s.next_bill_at <= now() AS cancel_due, c.email, s.dunning_attempt
+      FROM subscriptions s JOIN customers c ON c.merchant_id = s.merchant_id AND c.id = s.customer_id
+      WHERE s.merchant_id = $1 AND s.current_charge_id = $2 FOR UPDATE OF s`, [merchant, id]);
     const charge = (await client.query<Charge>('SELECT * FROM charges WHERE merchant_id = $1 AND id = $2 FOR UPDATE', [merchant, id])).rows[0];
     if (!charge) return { error: 'missing' as const };
-    if (charge.status !== 'requires_review') return { error: 'state' as const };
+    if (charge.status !== 'requires_review' || subscription?.canceled || subscription?.cancel_due) return { error: 'state' as const };
+    if (subscription) {
+      const status = outcome === 'decline' ? 'declined' : charge.amount_cents === 0 ? 'approved' : 'pending';
+      const { rows: [updated] } = await client.query<Charge>(`UPDATE charges SET status = $3, checkout_url = $4, updated_at = now()
+        WHERE merchant_id = $1 AND id = $2 RETURNING *`,
+      [merchant, id, status, status === 'pending' ? sandboxCheckoutUrl(baseUrl, id, encryptionKey) : null]);
+      await publishRisk(client, updated, actor, outcome === 'approve' ? 'review_approved' : 'review_declined');
+      await recordBillingResult(client, updated, baseUrl, encryptionKey, subscription.email);
+      await queueEvent(client, merchant, 'charge.updated', publicCharge(updated));
+      await client.query(`UPDATE subscriptions SET dunning_at = GREATEST(dunning_at, now() + interval '2 days')
+        WHERE merchant_id = $1 AND current_charge_id = $2 AND dunning_at IS NOT NULL`, [merchant, id]);
+      if (status !== 'pending') await updateSubscriptionPayment(client, updated, encryptionKey);
+      else if (subscription.dunning_attempt > 0) await queueMail(client, encryptionKey, merchant, 'dunning:review:' + id, {
+        to: subscription.email, subject: 'Nova tentativa de pagamento de teste · Orquestrador',
+        text: `Tentativa sandbox ${subscription.dunning_attempt} de 3. Abra o checkout de teste:\n${updated.checkout_url}`,
+      });
+      return { charge: updated };
+    }
     if (outcome === 'approve' && !providers[charge.provider]) return { error: 'provider' as const };
     const status = outcome === 'approve' ? 'processing' : 'declined';
     const { rows: [updated] } = await client.query<Charge>(`UPDATE charges SET status = $3, updated_at = now()
@@ -184,7 +219,7 @@ export async function reviewCharge(db: Pool, providers: Providers, merchant: str
     await publishRisk(client, updated, actor, outcome === 'approve' ? 'review_approved' : 'review_declined');
     return { charge: updated };
   });
-  if (!result.charge || outcome !== 'approve') return result;
+  if (!result.charge || result.charge.status !== 'processing') return result;
   return { charge: await submitCharge(db, providers, result.charge, encryptionKey, baseUrl) };
 }
 

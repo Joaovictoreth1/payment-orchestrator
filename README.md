@@ -68,7 +68,7 @@ Em **Risco**, administradores e proprietários podem bloquear ou enviar para an�
 
 As operações em `requires_review` não são enviadas ao provedor até um administrador ou proprietário aprovar a análise nos detalhes da operação. Bloqueios, análise e decisões emitem eventos `charge.risk_blocked`, `charge.requires_review`, `charge.review_approved` ou `charge.review_declined` nos webhooks e aparecem na auditoria. Chaves de API não podem editar regras nem decidir análises.
 
-As cobranças automáticas de assinatura, tanto as cobranças de período quanto as retentativas por inadimplência, não são avaliadas nem contam para a frequência. São geradas sem um IP de pagador. A revisão manual dessas cobranças também exigiria mudar o agendamento de retentativas e o cancelamento, para não substituir uma cobrança em análise nem permitir sua aprovação após o fim da assinatura.
+As cobranças automáticas de assinatura e as novas cobranças de retentativa passam pelas mesmas regras, sem sinal de IP do pagador. Um bloqueio conta como recusa. Durante a análise não há checkout e os workers não substituem a cobrança nem executam retentativas. Aprovar libera o checkout (ou paga um período de valor zero); recusar retoma as retentativas. No cancelamento ao fim do período, uma cobrança ainda em análise é encerrada sem pagamento.
 
 ### Repasses sandbox
 
