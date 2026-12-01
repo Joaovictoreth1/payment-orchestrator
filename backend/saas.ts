@@ -452,16 +452,17 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     }
     const merchant = auth?.merchant_id ?? keyAuth?.merchant_id;
     if (!merchant) throw new ApiError(403, 'Select an accessible merchant');
+    const viewer = auth?.role === 'viewer';
     const chargeResponse = (row: Charge) => {
       const charge = publicCharge(row);
-      if (keyAuth?.scopes && !keyAuth.scopes.includes('charges:write')) charge.checkout_url = null;
+      if (viewer || (keyAuth?.scopes && !keyAuth.scopes.includes('charges:write'))) charge.checkout_url = null;
       else if (charge.provider === 'sandbox' && charge.checkout_url) charge.checkout_url = sandboxCheckoutUrl(baseUrl, charge.id, encryptionKey);
       return charge;
     };
     if (auth && method !== 'GET' && req.headers['x-merchant-id'] !== merchant) {
       throw new ApiError(409, 'Merchant context changed; reload the dashboard', 'merchant_context_changed');
     }
-    if (auth?.role === 'viewer' && method !== 'GET') throw new ApiError(403, 'Read-only role');
+    if (viewer && method !== 'GET') throw new ApiError(403, 'Read-only role');
     if (dashboard && resource === 'metrics' && method === 'GET') {
       const { rows } = await db.query(`
         SELECT status, count(*)::int AS count, sum(amount_cents)::text AS amount_cents
@@ -912,10 +913,12 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     if (dashboard && collection === 'webhook-deliveries' && method === 'GET' && !id) {
       const paging = page(searchParams);
       const { rows } = await db.query(`
-        SELECT d.id, e.id AS endpoint_id, d.payload::jsonb AS event, d.attempts, d.next_attempt_at,
+        SELECT d.id, e.id AS endpoint_id,
+        CASE WHEN $4 THEN d.payload::jsonb #- '{data,checkout_url}' #- '{data,charge,checkout_url}'
+          ELSE d.payload::jsonb END AS event, d.attempts, d.next_attempt_at,
         d.delivered_at, d.last_error, d.last_status, d.created_at, d.replay_of, e.disabled_at
         FROM webhook_deliveries d JOIN webhook_endpoints e ON e.id = d.endpoint_id
-        WHERE e.merchant_id = $1 ORDER BY d.created_at DESC, d.id DESC LIMIT $2 OFFSET $3`, [merchant, paging.limit + 1, paging.offset]);
+        WHERE e.merchant_id = $1 ORDER BY d.created_at DESC, d.id DESC LIMIT $2 OFFSET $3`, [merchant, paging.limit + 1, paging.offset, viewer]);
       return send(res, 200, paginated(rows, paging));
     }
     throw new ApiError(404, 'Not found');
