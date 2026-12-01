@@ -30,6 +30,8 @@ class ApiError extends Error {
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const emailPattern = /^[^\s@]+@(?:[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}-]*[\p{L}\p{N}\p{M}])?\.)+[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}-]*[\p{L}\p{N}\p{M}])?$/u;
+const healthTimeoutMs = 1_500;
+const healthQuery = { text: 'SELECT 1', query_timeout: healthTimeoutMs };
 const media = {
   json: 'application/json; charset=utf-8',
   html: 'text/html; charset=utf-8',
@@ -129,14 +131,33 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
   const cookie = (value: string, maxAge: number) => `payment_session=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure}`;
   const authAttempts = new Map<string, { count: number; reset: number }>();
   let activeAuth = 0;
+  let healthCheck: Promise<boolean> | undefined;
+
+  function databaseReady() {
+    if (!healthCheck) {
+      const { promise, resolve } = Promise.withResolvers<boolean>();
+      const timer = setTimeout(resolve, healthTimeoutMs, false);
+      healthCheck = promise;
+      // Keep one probe in the pool even if the HTTP deadline expires first.
+      void db.query(healthQuery)
+        .then(() => resolve(true), () => resolve(false))
+        .finally(() => {
+          clearTimeout(timer);
+          healthCheck = undefined;
+        });
+    }
+    return healthCheck;
+  }
 
   async function handle(req: IncomingMessage, res: ServerResponse) {
     if (!req.url?.startsWith('/')) throw new ApiError(404, 'Not found');
     const { pathname: path, searchParams } = new URL(req.url, baseUrl);
     const method = req.method;
-    if (method === 'GET' && path === '/health') {
-      await db.query('SELECT 1');
+    if (method === 'GET' && path === '/live') {
       return send(res, 200, { status: 'ok' });
+    }
+    if (method === 'GET' && path === '/health') {
+      return await databaseReady() ? send(res, 200, { status: 'ok' }) : send(res, 503, { status: 'not_ready' });
     }
     const asset = method === 'GET' && dashboardDir ? staticFiles.get(path) : undefined;
     if (asset && dashboardDir) return send(res, 200, await readFile(join(dashboardDir, asset[0])), asset[1]);
