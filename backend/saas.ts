@@ -21,7 +21,7 @@ class ApiError extends Error {
 }
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
-const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const emailPattern = /^[^\s@]+@(?:[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}-]*[\p{L}\p{N}\p{M}])?\.)+[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}-]*[\p{L}\p{N}\p{M}])?$/u;
 const healthTimeoutMs = 1_500;
 const healthQuery = { text: 'SELECT 1', query_timeout: healthTimeoutMs };
 const media = {
@@ -195,7 +195,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       try {
         const creating = path.endsWith('/signup');
         const input = await json(req, ['email', 'password']);
-        const address = email(input.email);
+        const address = creating ? email(input.email) : string(input.email, 'email', 254).trim().toLowerCase();
         const password = string(input.password, 'password', 128, creating ? 12 : 1);
         const merchant = creating ? await signup(db, address, password) : await login(db, address, password);
         if (!merchant) throw new ApiError(creating ? 409 : 401, creating ? 'Email already registered' : 'Invalid credentials');
@@ -233,9 +233,12 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     if (collection === 'charges' || collection === 'payment-links') {
       const kind = collection === 'charges' ? 'charge' : 'payment_link';
       if (method === 'GET' && id) {
-        const { rows } = await db.query<Charge>('SELECT * FROM charges WHERE merchant_id = $1 AND kind = $2 AND id = $3', [merchant, kind, id]);
+        const { rows } = await db.query<Charge & { idempotency_key: string | null }>(`
+          SELECT c.*, i.key AS idempotency_key FROM charges c
+          LEFT JOIN idempotency_keys i ON i.merchant_id = c.merchant_id AND i.charge_id = c.id
+          WHERE c.merchant_id = $1 AND c.kind = $2 AND c.id = $3`, [merchant, kind, id]);
         if (!rows[0]) throw new ApiError(404, 'Not found');
-        return send(res, 200, publicCharge(rows[0]));
+        return send(res, 200, { ...publicCharge(rows[0]), ...(dashboard ? { idempotency_key: rows[0].idempotency_key } : {}) });
       }
       if (method === 'GET') {
         const paging = page(searchParams);

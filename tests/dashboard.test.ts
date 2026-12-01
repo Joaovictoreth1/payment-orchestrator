@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 
 import type { PaymentRequest } from '../backend/payment_orchestrator.ts';
+import { approvedTrend, collectPages, emptyFilters, filterPayments, parseBrl, paymentCsv, readDashboardUrl, validateAccess, validatePayment, writeDashboardUrl } from '../frontend/dashboard-data.ts';
 import { addHistory, filterHistory, parseAmount, requestSimulation } from '../frontend/simulation.ts';
 
 const payment: PaymentRequest = { amount: 25, currency: 'BRL', method: 'PIX' };
@@ -21,6 +22,78 @@ test('secondary hover excludes selected dashboard tabs', async () => {
   assert.deepEqual(hoverRules?.map((selector) => selector.trim()), [
     '.secondary:hover:not(:disabled, [aria-pressed="true"])',
   ]);
+});
+
+const demoRows = [
+  { id: 'sample-1', method: 'PIX', status: 'approved', provider: 'sandbox', amount_cents: 1000, created_at: '2026-11-25T12:00:00' },
+  { id: 'sample-2', method: 'CARD', status: 'pending', provider: 'sandbox', amount_cents: 5000, created_at: '2026-11-25T13:00:00' },
+  { id: 'sample-3', method: 'CARD', status: 'approved', provider: 'mercado_pago', amount_cents: 3200, created_at: '2026-11-30T14:00:00' },
+  { id: 'sample-4', method: 'PIX', status: 'approved', provider: 'sandbox', amount_cents: 9000, created_at: '2026-11-23T12:00:00' },
+];
+
+test('dashboard combines filters, sorts matches and exports only the filtered set', () => {
+  const matches = filterPayments(demoRows, { ...emptyFilters, query: ' SAMPLE ', status: 'approved', from: '2026-11-25', to: '2026-11-30', sort: 'highest' });
+  assert.deepEqual(matches.map(({ id }) => id), ['sample-3', 'sample-1']);
+  assert.deepEqual(filterPayments(demoRows, { ...emptyFilters, method: 'CARD', query: 'MERCADO' }).map(({ id }) => id), ['sample-3']);
+  assert.deepEqual(demoRows.map(({ id }) => id), ['sample-1', 'sample-2', 'sample-3', 'sample-4']);
+  const csv = paymentCsv(matches);
+  assert.match(csv, /"sample-3";"Cartão";"Aprovada";"mercado_pago";"3200"/);
+  assert.doesNotMatch(csv, /sample-2|sample-4/);
+});
+
+test('weekly dashboard charts count only approved payments in the same displayed period', () => {
+  const { days, split } = approvedTrend(demoRows, new Date('2026-11-30T15:00:00'));
+  assert.deepEqual(days.map(({ cents }) => cents), [0, 1000, 0, 0, 0, 0, 3200]);
+  assert.deepEqual(split, { PIX: 1000, CARD: 3200 });
+});
+
+test('page collection limits concurrency, preserves order, and stops at the display cap', async () => {
+  let active = 0;
+  let peak = 0;
+  const offsets: number[] = [];
+  const fetchPages = (total: number) => collectPages(async (offset) => {
+    offsets.push(offset);
+    peak = Math.max(peak, ++active);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    active--;
+    return { items: Array.from({ length: Math.max(0, Math.min(100, total - offset)) }, (_, index) => offset + index),
+      next_offset: offset + 100 < total ? offset + 100 : null };
+  });
+  const capped = await fetchPages(1100);
+  assert.deepEqual(capped, { items: Array.from({ length: 1000 }, (_, index) => index), truncated: true });
+  assert.equal(peak, 3);
+  assert.deepEqual(offsets, [0, 100, 200, 300, 400, 500, 600, 700, 800, 900]);
+  const partial = await fetchPages(145);
+  assert.deepEqual(partial, { items: Array.from({ length: 145 }, (_, index) => index), truncated: false });
+});
+
+test('dashboard URLs restore valid payment state but sanitize invalid filters and selections', () => {
+  const selected = '12345678-1234-1234-1234-123456789abc';
+  const params = new URLSearchParams(`source=docs&screen=charges&query=Pix+demo&status=pending&method=PIX&from=2026-11-25&to=2026-11-30&sort=highest&page=3&selected=${selected}`);
+  const state = readDashboardUrl(params);
+  assert.deepEqual(state, { screen: 'charges', filters: { query: 'Pix demo', status: 'pending', method: 'PIX', from: '2026-11-25', to: '2026-11-30', sort: 'highest' }, page: 2, selected });
+  assert.equal(writeDashboardUrl(params, state).toString(), params.toString());
+  const invalid = readDashboardUrl(new URLSearchParams('screen=charges&status=constructor&method=USD&sort=random&from=2026-02-30&page=-1&selected=secret'));
+  assert.deepEqual(invalid, { screen: 'charges', filters: emptyFilters, page: 0, selected: '' });
+  assert.equal(writeDashboardUrl(params, { ...state, screen: 'settings' }).toString(), 'source=docs&screen=settings');
+});
+
+test('BRL and field validation use exact cents and reject out-of-range or ambiguous amounts', () => {
+  assert.equal(parseBrl('R$ 25,90'), 2590);
+  assert.equal(parseBrl('R$\u00a01.234,5'), 123450);
+  assert.equal(parseBrl('25'), 2500);
+  assert.equal(parseBrl('0,01'), 1);
+  for (const malformed of ['1.23', '100,001', '-25,90', '1e2', '25,']) assert.equal(parseBrl(malformed), null);
+  assert.ok(validatePayment('1.000.000,01', 'PIX', 'sandbox', '').errors.amount);
+  assert.ok(validatePayment('25,90', 'PIX', 'mercado_pago', 'bad').errors.payer_email);
+  assert.deepEqual(validatePayment('25,90', 'CARD', 'mercado_pago', ''), { cents: 2590, errors: { amount: '', payer_email: '' } });
+  assert.ok(validateAccess('bad', 'short', true).email);
+  assert.ok(validateAccess('lojista@exemplo..com', 'example-password', true).email);
+  assert.ok(validatePayment('25,90', 'PIX', 'mercado_pago', 'lojista@exemplo..com').errors.payer_email);
+  assert.equal(validateAccess('lojista@sub.exemplo.com', 'example-password', true).email, '');
+  assert.equal(validateAccess('lojista@exemplo..com', 'example-password', false).email, '');
+  assert.ok(validateAccess('me@example.com', 'short', true).password);
+  assert.deepEqual(validateAccess('me@example.com', 'short', false), { email: '', password: '' });
 });
 
 test('amount supports comma or dot decimal without accepting ambiguous notation', () => {
