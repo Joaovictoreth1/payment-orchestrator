@@ -405,7 +405,8 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
         : createElement(PaymentDetails, { row: selectedDetail.row, copy,
           onRefund: canWrite ? (row) => show({ kind: 'refund', row, title: 'Reembolsar cobrança' }) : null,
           onDispute: canWrite && screen === 'charges' ? (row) => run(async () => {
-            await write(`charges/${row.id}/disputes`, { method: 'POST' }); go('disputes'); reload(); notify('Contestação sandbox aberta.');
+            const { status } = await write(`charges/${row.id}/disputes`, { method: 'POST', withStatus: true });
+            go('disputes'); reload(); notify(status === 201 ? 'Contestação sandbox aberta.' : 'Já existe uma contestação para esta cobrança.');
           }) : null }))
         : selectedDetail?.error ? <p role="alert" className="notice error">{selectedDetail.error}</p> : createElement(Skeleton, { compact: true })),
       activeModal.kind === 'refund' && createElement(RefundForm, { row: modal.row, disabled: busy, onSubmit: submitRefund }),
