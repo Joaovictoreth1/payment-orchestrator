@@ -83,21 +83,31 @@ export function Payments({ data, screen, open, copy, onCreate, filters, index, o
   </section>;
 }
 
-export function PaymentForm({ onSubmit, disabled, customers = [] }) {
+export function PaymentForm({ onSubmit, disabled, customers = [], recipients = [] }) {
   const [method, setMethod] = useState('PIX');
   const [provider, setProvider] = useState('sandbox');
   const [amount, setAmount] = useState('');
   const [payerEmail, setPayerEmail] = useState('');
   const [customer, setCustomer] = useState('');
   const [attempted, setAttempted] = useState(false);
+  const [splitRecipients, setSplitRecipients] = useState([]);
+  const [splitError, setSplitError] = useState(false);
   const { cents, errors } = validatePayment(amount, method, provider, payerEmail);
   const shown = attempted ? errors : {};
   function submit(event) {
     event.preventDefault();
     setAttempted(true);
     if (Object.values(errors).some(Boolean)) { focusInvalid(event.currentTarget, errors); return; }
+    const form = new FormData(event.currentTarget);
+    const splits = provider === 'sandbox' ? splitRecipients.map((recipient_id) => ({
+      recipient_id, kind: form.get(`kind-${recipient_id}`), value: Number(form.get(`value-${recipient_id}`)),
+    })) : [];
+    const invalid = splits.some(({ value, kind }) => !Number.isInteger(value) || value < 1 || value > (kind === 'percent' ? 10000 : 100000000));
+    setSplitError(invalid);
+    if (invalid) return;
     onSubmit({ amount_cents: cents, method, provider,
       ...(customer ? { customer_id: customer } : {}),
+      ...(splits.length ? { splits } : {}),
       ...(method === 'PIX' && provider === 'mercado_pago' ? { payer_email: payerEmail.trim() } : {}) });
   }
   return <form className="stack" onSubmit={submit} noValidate>
@@ -114,6 +124,20 @@ export function PaymentForm({ onSubmit, disabled, customers = [] }) {
     {method === 'PIX' && provider === 'mercado_pago' && <label>E-mail de teste do pagador<input name="payer_email" type="email" maxLength={254}
       value={payerEmail} onChange={(event) => setPayerEmail(event.target.value)} required {...fieldErrorProps('payer_email', shown)} />
       {createElement(FieldError, { name: 'payer_email', message: shown.payer_email })}</label>}
+    {provider === 'sandbox' && recipients.length > 0 && <fieldset className="stack"><legend>Repasses (opcional)</legend>
+      <label>Adicionar recebedor<select value="" disabled={splitRecipients.length >= 20} onChange={(event) => {
+        if (event.target.value) setSplitRecipients([...splitRecipients, event.target.value]);
+      }}><option value="">Selecione um recebedor</option>
+        {recipients.filter((row) => !splitRecipients.includes(row.id)).map((row) => <option key={row.id} value={row.id}>{row.name}</option>)}
+      </select></label>
+      {splitRecipients.map((id) => <div className="stack" key={id}>
+        <strong>{recipients.find((row) => row.id === id)?.name}</strong>
+        <label>Tipo<select name={`kind-${id}`}><option value="fixed">Fixo em centavos</option><option value="percent">Percentual (100 = 1%)</option></select></label>
+        <label>Valor do repasse<input name={`value-${id}`} type="number" min="1" /></label>
+        <button className="secondary" type="button" onClick={() => setSplitRecipients(splitRecipients.filter((recipient) => recipient !== id))}>Remover repasse</button>
+      </div>)}
+      {splitError && <p className="notice error" role="alert">Informe repasses inteiros e positivos dentro do limite.</p>}
+    </fieldset>}
     <p className="info">Sem dinheiro real. Dados de cartão nunca são solicitados no painel.</p>
     <button className="primary" disabled={disabled}>{disabled ? 'Salvando…' : 'Criar no sandbox'}</button>
   </form>;
