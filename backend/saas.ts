@@ -16,7 +16,7 @@ import { authorizedMetric, createMetrics } from './metrics.ts';
 import { matchPublicRoute, openApi, scopeFor } from './openapi.ts';
 import { createPortalLink, portalPage, verifyPortal } from './portal.ts';
 import { sandboxCheckoutUrl, validMercadoSignature, validSandboxCheckout, type MercadoPago } from './providers.ts';
-import { limiter } from './rate-limit.ts';
+import { databaseLimiter, limiter } from './rate-limit.ts';
 import { publicRefund, refundCharge } from './refunds.ts';
 import { riskRules, saveRiskRules, validateRiskRules } from './risk.ts';
 import { revenueAnalytics } from './revenue.ts';
@@ -35,6 +35,7 @@ type Options = {
   log?: (entry: Record<string, unknown>) => void;
   metrics?: ReturnType<typeof createMetrics>; metricsToken?: string;
   trustProxy?: ReturnType<typeof parseTrustProxy>;
+  rateLimitStore?: 'memory' | 'postgres';
 };
 
 class ApiError extends Error {
@@ -173,13 +174,14 @@ function checkout(res: ServerResponse, charge: Charge, brand: Awaited<ReturnType
 }
 
 export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashboardDir, mercado, mercadoSecret, log,
-  metrics = createMetrics(), metricsToken, trustProxy }: Options) {
+  metrics = createMetrics(), metricsToken, trustProxy, rateLimitStore = 'memory' }: Options) {
   const secure = new URL(baseUrl).protocol === 'https:' ? '; Secure' : '';
   const cookie = (value: string, maxAge: number) => `payment_session=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure}`;
-  const authLimit = limiter(15);
-  const publicLimit = limiter(240);
-  const apiLimit = limiter(120);
-  const portalLimit = limiter(30);
+  const limit = (scope: string, quota: number) => rateLimitStore === 'postgres' ? databaseLimiter(db, scope, quota) : limiter(quota);
+  const authLimit = limit('auth', 15);
+  const publicLimit = limit('public', 240);
+  const apiLimit = limit('api', 120);
+  const portalLimit = limit('portal', 30);
   let activeAuth = 0;
 
   async function handle(req: IncomingMessage, res: ServerResponse) {
@@ -200,8 +202,8 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     const factorWrite = /^\/dashboard\/v1\/2fa\/(start|confirm|disable)$/.test(path);
     const authWrite = method === 'POST' && (authEntry || factorWrite);
     const limited = () => new ApiError(429, 'Too many requests');
-    if (authWrite ? !authLimit(ip, res) : path.startsWith('/portal/') ? !portalLimit(ip, res)
-      : path !== '/health' && !path.startsWith('/api/v1/') && !path.startsWith('/dashboard/v1/') && !publicLimit(ip, res)) {
+    if (authWrite ? !await authLimit(ip, res) : path.startsWith('/portal/') ? !await portalLimit(ip, res)
+      : path !== '/health' && !path.startsWith('/api/v1/') && !path.startsWith('/dashboard/v1/') && !await publicLimit(ip, res)) {
       throw limited();
     }
     if (path.startsWith('/portal/') && (method === 'GET' || method === 'POST')) {
@@ -371,12 +373,12 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     const resource = path.slice(dashboard ? '/dashboard/v1/'.length : '/api/v1/'.length);
     const route = dashboard ? undefined : matchPublicRoute(method, resource);
     if (!dashboard) {
-      if (!publicLimit(ip, res)) throw limited();
+      if (!await publicLimit(ip, res)) throw limited();
       if (!route) throw new ApiError(404, 'Not found');
       if (route.anonymous) return send(res, 200, openApi());
     }
     const keyAuth = dashboard ? undefined : await authenticateKey(db, credential);
-    if (keyAuth && !apiLimit(keyAuth.id, res)) throw limited();
+    if (keyAuth && !await apiLimit(keyAuth.id, res)) throw limited();
     if (route && keyAuth?.scopes && !keyAuth.scopes.includes(scopeFor(route))) throw new ApiError(403, 'Insufficient API key scope', 'insufficient_scope');
     const auth = dashboard ? await authenticateSession(db, credential) : undefined;
     if (!auth && !keyAuth) throw new ApiError(401, 'Authentication required');

@@ -11,6 +11,7 @@ import { reconcileRefundOne } from './refunds.ts';
 import { createSaasServer } from './saas.ts';
 import { billSubscriptionOne, retrySubscriptionOne } from './subscriptions.ts';
 import { parseTrustProxy } from './trusted-proxy.ts';
+import { pruneRateLimitWindows } from './rate-limit.ts';
 import { deliverOne } from './webhooks.ts';
 
 const host = process.env.HOST ?? '127.0.0.1';
@@ -42,6 +43,8 @@ const mercado = accessToken ? new MercadoPago(accessToken, baseUrl) : undefined;
 const providers = { sandbox: sandbox(baseUrl, encryptionKey), mercado_pago: mercado };
 const mail = smtp(process.env.SMTP_URL, process.env.SMTP_FROM);
 const trustProxy = parseTrustProxy(process.env.TRUST_PROXY);
+const rateLimitStore = process.env.RATE_LIMIT_STORE ?? 'memory';
+if (rateLimitStore !== 'memory' && rateLimitStore !== 'postgres') throw new Error('RATE_LIMIT_STORE must be memory or postgres.');
 const payoutMerchants = scheduledPayoutMerchants(process.env.SANDBOX_DAILY_PAYOUT_MERCHANTS);
 const metrics = createMetrics();
 const metricsToken = process.env.METRICS_TOKEN || undefined;
@@ -52,7 +55,7 @@ db.on('error', () => log({ event: 'database_idle_error' }));
 await migrate(db);
 await configureSandboxLedger(db, process.env.SANDBOX_FEE_BPS, process.env.SANDBOX_SETTLEMENT_SECONDS);
 if (!mail) log({ event: 'email_queued_only' });
-const server = createSaasServer({ db, providers, baseUrl, encryptionKey, mercado, mercadoSecret, log, metrics, metricsToken, trustProxy,
+const server = createSaasServer({ db, providers, baseUrl, encryptionKey, mercado, mercadoSecret, log, metrics, metricsToken, trustProxy, rateLimitStore,
   dashboardDir: join(import.meta.dirname, 'public') });
 server.listen(Number(port), host, () => {
   console.info(JSON.stringify({ event: 'listening', host, port: Number(port), mode: 'sandbox' }));
@@ -61,6 +64,12 @@ server.listen(Number(port), host, () => {
 let stopping = false;
 let working: Promise<unknown> | undefined;
 let lastPayoutSweep = 0;
+let lastRateLimitSweep = 0;
+async function sweepRateLimits() {
+  if (rateLimitStore !== 'postgres' || Date.now() - lastRateLimitSweep < 60_000) return;
+  lastRateLimitSweep = Date.now();
+  await pruneRateLimitWindows(db);
+}
 async function sweepPayouts() {
   if (!payoutMerchants.length || Date.now() - lastPayoutSweep < 60_000) return;
   lastPayoutSweep = Date.now();
@@ -73,7 +82,7 @@ const worker = setInterval(() => {
   if (working) return;
   working = Promise.allSettled([deliverOne(db, encryptionKey), reconcileOne(db, providers, encryptionKey, baseUrl), reconcileRefundOne(db, providers),
     billSubscriptionOne(db, baseUrl, encryptionKey), sendMailOne(db, encryptionKey, mail), retrySubscriptionOne(db, baseUrl, encryptionKey),
-    sweepPayouts(), expireBoletoOne(db, encryptionKey, baseUrl)])
+    sweepPayouts(), expireBoletoOne(db, encryptionKey, baseUrl), sweepRateLimits()])
     .then((results) => {
       if (results.some(({ status }) => status === 'rejected')) log({ event: 'worker_error' });
       else metrics.tick();

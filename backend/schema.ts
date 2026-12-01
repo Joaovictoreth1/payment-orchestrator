@@ -516,4 +516,12 @@ export const migrations = [
   DROP INDEX balance_entries_merchant;
   CREATE INDEX balance_entries_merchant ON balance_entries (merchant_id, created_at DESC, id DESC);
   ` },
+  { version: 1011, sql: `
+  CREATE TABLE rate_limit_windows (
+    scope text NOT NULL, subject text NOT NULL, expires_at timestamptz NOT NULL,
+    hits integer NOT NULL CHECK (hits > 0),
+    PRIMARY KEY (scope, subject, expires_at)
+  );
+  CREATE INDEX rate_limit_windows_expiry ON rate_limit_windows (expires_at);
+  ` },
 ];
