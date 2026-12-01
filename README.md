@@ -17,6 +17,8 @@ Abra <http://127.0.0.1:3000/> para ver a página pública e <http://127.0.0.1:30
 
 Sem Docker, use Node.js 24 e PostgreSQL 17: configure `DATABASE_URL` e `WEBHOOK_ENCRYPTION_KEY` no ambiente ou em `.env`, depois rode `npm ci && npm run build && npm start`. A aplicação aplica as migrações ao iniciar.
 
+Use `GET /live` para monitorar o processo sem consultar o banco. `GET /health` continua sendo a verificação de prontidão do contêiner: retorna `200` se o PostgreSQL estiver acessível ou `503` caso contrário.
+
 | Variável | Finalidade |
 |---|---|
 | `DATABASE_URL` | URL PostgreSQL para Node nativo; Compose monta a sua internamente. |
@@ -189,4 +191,4 @@ TEST_DATABASE_URL='postgresql://…/payments_test' npm test
 npm run build
 ```
 
-Sem `TEST_DATABASE_URL`, rodam os testes unitários e a integração é ignorada. O GitHub Actions inicia PostgreSQL 17 para rodar a integração e verifica a imagem via Docker Compose.
+Sem `TEST_DATABASE_URL`, rodam os testes unitários e a integração é ignorada. O GitHub Actions audita as dependências, inicia PostgreSQL 17 para rodar a integração e verifica a imagem via Docker Compose.
