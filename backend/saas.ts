@@ -35,6 +35,8 @@ class ApiError extends Error {
 }
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const healthTimeoutMs = 1_500;
+const healthQuery = { text: 'SELECT 1', query_timeout: healthTimeoutMs };
 const media = {
   json: 'application/json; charset=utf-8',
   html: 'text/html; charset=utf-8',
@@ -140,11 +142,34 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
   const publicLimit = limiter(240);
   const apiLimit = limiter(120);
   let activeAuth = 0;
+  let healthCheck: Promise<boolean> | undefined;
+
+  function databaseReady() {
+    if (!healthCheck) {
+      const { promise, resolve } = Promise.withResolvers<boolean>();
+      const timer = setTimeout(resolve, healthTimeoutMs, false);
+      healthCheck = promise;
+      // Keep one probe in the pool even if the HTTP deadline expires first.
+      void db.query(healthQuery)
+        .then(() => resolve(true), () => resolve(false))
+        .finally(() => {
+          clearTimeout(timer);
+          healthCheck = undefined;
+        });
+    }
+    return healthCheck;
+  }
 
   async function handle(req: IncomingMessage, res: ServerResponse) {
     if (!req.url?.startsWith('/')) throw new ApiError(404, 'Not found');
     const { pathname: path, searchParams } = new URL(req.url, baseUrl);
     const method = req.method;
+    if (method === 'GET' && path === '/live') {
+      return send(res, 200, { status: 'ok' });
+    }
+    if (method === 'GET' && path === '/health') {
+      return await databaseReady() ? send(res, 200, { status: 'ok' }) : send(res, 503, { status: 'not_ready' });
+    }
     const ip = req.socket.remoteAddress ?? 'unknown';
     const authEntry = ['/dashboard/v1/signup', '/dashboard/v1/login', '/dashboard/v1/accept-invite'].includes(path);
     const factorWrite = /^\/dashboard\/v1\/2fa\/(start|confirm|disable)$/.test(path);
@@ -162,10 +187,6 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     if (method === 'GET' && path === '/' && searchParams.has('screen')) {
       res.setHeader('Location', `/app?${searchParams}`);
       return send(res, 302, null);
-    }
-    if (method === 'GET' && path === '/health') {
-      await db.query('SELECT 1');
-      return send(res, 200, { status: 'ok' });
     }
     const asset = method === 'GET' && dashboardDir ? staticFiles.get(path) : undefined;
     if (asset && dashboardDir) return send(res, 200, await readFile(join(dashboardDir, asset[0])), asset[1]);

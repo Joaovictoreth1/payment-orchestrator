@@ -26,6 +26,7 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci --no-fund
+      - run: npm audit --audit-level=low
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test
@@ -36,6 +37,7 @@ jobs:
         run: |
           export POSTGRES_PASSWORD="$(openssl rand -hex 32)" WEBHOOK_ENCRYPTION_KEY="$(openssl rand -hex 32)"
           docker compose up -d --build --wait
+          curl --fail --silent --show-error http://127.0.0.1:3000/live
           curl --fail --silent --show-error http://127.0.0.1:3000/health
           curl --fail --silent --show-error http://127.0.0.1:3000/ | grep -q 'Pagamentos sandbox'
           curl --fail --silent --show-error http://127.0.0.1:3000/assets/dashboard.js --output /dev/null
