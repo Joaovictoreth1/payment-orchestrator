@@ -29,6 +29,7 @@ jobs:
       - run: npm audit --audit-level=low
       - run: npm run lint
       - run: npm run typecheck
+      - run: npm run sdk:check
       - run: npm test
         env:
           TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:${{ job.services.postgres.ports[5432] }}/payments_test
@@ -41,5 +42,7 @@ jobs:
           curl --fail --silent --show-error http://127.0.0.1:3000/health
           curl --fail --silent --show-error http://127.0.0.1:3000/ | grep -q 'Pagamentos sandbox'
           curl --fail --silent --show-error http://127.0.0.1:3000/assets/dashboard.js --output /dev/null
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e
       - if: always()
         run: POSTGRES_PASSWORD=unused WEBHOOK_ENCRYPTION_KEY=unused docker compose down -v

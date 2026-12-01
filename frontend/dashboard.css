@@ -114,6 +114,8 @@ small { font-size: .77rem; }
 .nav-button { display: flex; align-items: center; gap: .7rem; text-align: left; border-color: transparent; font-size: .87rem; }
 .sidebar-footer { margin-top: auto; padding: .83rem; border-radius: .8rem; background: var(--soft); font-size: .78rem; color: var(--muted); }
 .sidebar-footer p { margin-top: .48rem; }
+.checkout-brand { display: flex; align-items: center; gap: .75rem; width: fit-content; padding: .45rem .75rem; border-radius: .5rem; margin-block-end: .7rem; }
+.checkout-brand img { object-fit: contain; }
 .topbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .6rem; padding: .85rem 1.8rem; background: var(--surface); border-bottom: 1px solid var(--line); }
 .breadcrumb { font-size: .83rem; font-weight: 700; }
 .breadcrumb span, footer span { color: var(--muted); margin-inline: .35rem; }

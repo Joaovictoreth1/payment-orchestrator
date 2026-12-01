@@ -4,7 +4,7 @@ import { digest, insertUser, login, session, token, type Role } from './auth.ts'
 import { transaction } from './db.ts';
 import { queueMail } from './email.ts';
 
-export type Actor = { kind: 'user' | 'api_key'; id: string; ip: string | null };
+export type Actor = { kind: 'user' | 'api_key' | 'system'; id: string; ip: string | null };
 
 export async function audit(client: PoolClient, merchant: string, actor: Actor, action: string, target: string) {
   await client.query(`INSERT INTO audit_log (merchant_id, actor_kind, actor_id, ip, action, target_id)

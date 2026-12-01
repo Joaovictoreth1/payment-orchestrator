@@ -1,0 +1,20 @@
+# SDK TypeScript
+
+Cliente sem dependências de execução para Node.js 24 ou ambientes com Fetch e Web Crypto. Importe o código de `sdk/index.ts` no servidor; não exponha a chave de API no navegador. Este SDK não é publicado no npm.
+
+```ts
+import { createPaymentClient, verifyWebhookSignature } from './sdk/index.ts';
+
+const sdk = createPaymentClient({ baseUrl: 'http://127.0.0.1:3000', apiKey });
+const charge = await sdk.charges.create({ amount_cents: 2990, method: 'PIX', provider: 'sandbox' }, orderId);
+const refund = await sdk.refunds.create(charge.id, { amount_cents: 990 }, refundId);
+
+// No recebimento do webhook, antes de interpretar o JSON:
+const valid = await verifyWebhookSignature(secret, signatureHeader, rawRequestBody);
+```
+
+O cliente cobre cobranças, reembolsos, clientes, planos, assinaturas e cupons. Listagens aceitam `limit` e `offset`. Erros HTTP retornam `PaymentApiError` com status, código da API e `Retry-After` quando disponível. O SDK não repete operações automaticamente; reutilize a mesma chave de idempotência ao repetir uma criação de cobrança ou um reembolso.
+
+Use o cabeçalho `X-Payment-Signature` e o corpo original, sem reformatar o JSON. A janela padrão é de cinco minutos (passado ou futuro); deduplique os eventos no seu próprio armazenamento. A verificação não substitui essa deduplicação.
+
+Os tipos de entrada e saída são gerados da especificação em `backend/openapi.ts`. Para atualizar, rode `node scripts/generate-sdk.mjs`; o CI confere a atualização com `npm run sdk:check` e roda os testes via `npm test`.

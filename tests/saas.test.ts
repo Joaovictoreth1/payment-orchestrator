@@ -232,7 +232,7 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
     assert.equal((await create(aKey.key, 'remote', { ...body, method: 'CARD', provider: 'mercado_pago' } as typeof body)).status, 200);
     assert.equal(providerAttempts, 1);
     await db.query("UPDATE charges SET updated_at = now() - interval '61 seconds' WHERE id=$1", [unknown.id]);
-    await reconcileOne(db, { sandbox: sandbox(origin, encryptionKey), mercado_pago: remote }, encryptionKey);
+    await reconcileOne(db, { sandbox: sandbox(origin, encryptionKey), mercado_pago: remote }, encryptionKey, origin);
     assert.equal((await (await request(`/api/v1/charges/${unknown.id}`, { key: aKey.key })).json()).status, 'approved');
     assert.equal(providerAttempts, 1);
     const page = await (await request('/api/v1/charges?limit=1', { key: aKey.key })).json();

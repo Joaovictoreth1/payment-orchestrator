@@ -1,0 +1,44 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { signDelivery } from '../backend/webhooks.ts';
+import { createPaymentClient, PaymentApiError, verifyWebhookSignature } from '../sdk/index.ts';
+
+test('SDK sends typed requests, forwards idempotency, and exposes API errors', async () => {
+  const id = 'e0fcabb5-09b3-45c6-a2a2-302e2532fa8c';
+  const sdk = createPaymentClient({ baseUrl: 'https://payments.example.test', apiKey: 'sk_test_fixture',
+    fetch: async (input, init) => {
+      const url = new URL(String(input));
+      const headers = new Headers(init?.headers);
+      assert.equal(headers.get('Authorization'), 'Bearer sk_test_fixture');
+      assert.equal(init?.redirect, 'error');
+      if (url.pathname.endsWith('/refunds')) {
+        assert.equal(url.pathname, `/api/v1/charges/${id}/refunds`);
+        assert.equal(init?.method, 'POST');
+        assert.equal(headers.get('Idempotency-Key'), 'refund-1');
+        assert.deepEqual(JSON.parse(String(init?.body)), { amount_cents: 200 });
+        return Response.json({ id, amount_cents: 200 }, { status: 201 });
+      }
+      if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+      assert.equal(url.pathname, '/api/v1/customers');
+      assert.equal(url.search, '?limit=2&offset=0');
+      return Response.json({ error: 'Try later', code: 'rate_limited' }, { status: 429, headers: { 'Retry-After': '3' } });
+    } });
+  assert.equal((await sdk.refunds.create(id, { amount_cents: 200 }, 'refund-1')).amount_cents, 200);
+  assert.equal(await sdk.coupons.archive(id), undefined);
+  await assert.rejects(() => sdk.customers.list({ limit: 2, offset: 0 }), (error) => error instanceof PaymentApiError
+    && error.status === 429 && error.code === 'rate_limited' && error.retryAfter === '3');
+  await assert.rejects(() => sdk.charges.get('../customers'), /Expected a UUID/);
+});
+
+test('SDK verifies the server webhook format on the original bytes with a timestamp window', async () => {
+  const secret = 'whsec_fixture';
+  const now = 1_800_000_000;
+  const body = '{ "status": "aprovação" }';
+  const signature = signDelivery(secret, now, body);
+  assert.equal(await verifyWebhookSignature(secret, signature, new TextEncoder().encode(body), { now }), true);
+  assert.equal(await verifyWebhookSignature(secret, signature, JSON.stringify(JSON.parse(body)), { now }), false);
+  assert.equal(await verifyWebhookSignature(secret, signature, body, { now: now + 301 }), false);
+  assert.equal(await verifyWebhookSignature(secret, signature, body, { now: now - 301 }), false);
+  assert.equal(await verifyWebhookSignature('wrong', signature, body, { now }), false);
+  assert.equal(await verifyWebhookSignature(secret, signature + ',v1=invalid', body, { now }), false);
+});

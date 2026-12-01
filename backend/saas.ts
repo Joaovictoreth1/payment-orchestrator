@@ -4,10 +4,14 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Pool, PoolClient } from 'pg';
 import { apiScopes, authenticateKey, authenticateSession, createApiKey, digest, login, session, signup, type ApiScope, type Role } from './auth.ts';
+import { brandBadge, brandStyles, readBranding, readableBrandText, saveBranding, validateBranding } from './branding.ts';
 import { applyResult, createCharge, publicCharge, type Charge, type Providers } from './charges.ts';
 import { couponCode, couponFields, saveCoupon } from './coupons.ts';
 import { transaction } from './db.ts';
+import { listDisputes, openDispute, updateDispute } from './disputes.ts';
 import { isMailbox } from './email.ts';
+import { findInvoice, invoicePdf, verifyInvoiceLink } from './invoices.ts';
+import { balance, createPayout, statement } from './ledger.ts';
 import { authorizedMetric, createMetrics } from './metrics.ts';
 import { matchPublicRoute, openApi, scopeFor } from './openapi.ts';
 import { createPortalLink, portalPage, verifyPortal } from './portal.ts';
@@ -54,13 +58,19 @@ const staticFiles = new Map([
   ['/assets/dashboard.css', ['dashboard.css', 'text/css; charset=utf-8']],
 ]);
 
-function send(res: ServerResponse, status: number, value: unknown, type = media.json, referrerPolicy = 'no-referrer') {
+function send(res: ServerResponse, status: number, value: unknown, type = media.json, referrerPolicy = 'no-referrer', branded = false) {
   res.writeHead(status, {
     'Content-Type': type, 'Cache-Control': 'no-store', 'Referrer-Policy': referrerPolicy,
     'X-Content-Type-Options': 'nosniff',
-    'Content-Security-Policy': "default-src 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'",
+    'Content-Security-Policy': "default-src 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
+      + (branded ? "; img-src 'self' https:" : ''),
   });
   res.end(status === 204 ? undefined : type === media.json ? JSON.stringify(value) : value as string | Buffer);
+}
+
+function sendInvoice(res: ServerResponse, invoice: NonNullable<Awaited<ReturnType<typeof findInvoice>>>) {
+  res.setHeader('Content-Disposition', `attachment; filename="fatura-sandbox-${invoice.number}.pdf"`);
+  return send(res, 200, invoicePdf(invoice), 'application/pdf');
 }
 
 async function read(req: IncomingMessage, type: string) {
@@ -135,14 +145,14 @@ function authCookie(req: IncomingMessage) {
   return req.headers.cookie?.split(';').map((part) => part.trim()).find((part) => part.startsWith('payment_session='))?.slice(16);
 }
 
-function checkout(res: ServerResponse, charge: Charge) {
+function checkout(res: ServerResponse, charge: Charge, brand: Awaited<ReturnType<typeof readBranding>>) {
   const amount = (charge.amount_cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
   const message = { pending: 'Aguardando pagamento', processing: 'Preparando cobrança', approved: 'Pagamento aprovado', declined: 'Pagamento recusado', unknown: 'Status desconhecido',
     partially_refunded: 'Pagamento parcialmente reembolsado', refunded: 'Pagamento reembolsado' }[charge.status];
   const buttons = charge.status === 'pending' ? `<form method="post">
     <button name="outcome" value="approved">${charge.method === 'PIX' ? 'Simular Pix pago' : 'Simular aprovação'}</button>
     <button name="outcome" value="declined">Simular recusa</button></form>` : '';
-  send(res, 200, `<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Checkout de teste</title><link rel="stylesheet" href="/assets/dashboard.css"><main class="saas-shell"><section class="panel"><h1>Checkout de teste</h1><p>Nenhum dinheiro será movimentado.</p><p>${amount} · ${charge.method === 'PIX' ? 'Pix' : 'Cartão'}</p><p role="status">${message}</p>${buttons}</section></main></html>`, media.html);
+  send(res, 200, `<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Checkout de teste</title><link rel="stylesheet" href="/assets/dashboard.css">${brandStyles(brand)}<main class="saas-shell"><section class="panel">${brandBadge(brand)}<h1>Checkout de teste</h1><p>Nenhum dinheiro será movimentado.</p><p>${amount} · ${charge.method === 'PIX' ? 'Pix' : 'Cartão'}</p><p role="status">${message}</p>${buttons}</section></main></html>`, media.html, 'no-referrer', true);
 }
 
 export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashboardDir, mercado, mercadoSecret, log,
@@ -204,7 +214,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       }
       const html = await portalPage(db, context.merchant, context.customer);
       if (!html) throw new ApiError(404, 'Portal link invalid or expired');
-      return send(res, 200, html, media.html, 'strict-origin');
+      return send(res, 200, html, media.html, 'strict-origin', true);
     }
     if (method === 'GET' && path === '/metrics') {
       if (!metricsToken) throw new ApiError(404, 'Not found');
@@ -217,6 +227,11 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     }
     const asset = method === 'GET' && dashboardDir ? staticFiles.get(path) : undefined;
     if (asset && dashboardDir) return send(res, 200, await readFile(join(dashboardDir, asset[0])), asset[1]);
+    const [, brandHex] = /^\/assets\/checkout-brand\/([a-f0-9]{6})\.css$/.exec(path) ?? [];
+    if (method === 'GET' && brandHex) {
+      const color = '#' + brandHex;
+      return send(res, 200, `.checkout-brand{background:${color};color:${readableBrandText(color)}}`, 'text/css; charset=utf-8');
+    }
 
     if (method === 'POST' && path === '/webhooks/mercado-pago') {
       if (!mercado || !mercadoSecret) throw new ApiError(404, 'Not found');
@@ -230,22 +245,29 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         const { rows } = await db.query<Charge>(
           "SELECT * FROM charges WHERE id = $1 AND provider = 'mercado_pago'", [payment.external_reference],
         );
-        if (rows[0]) await applyResult(db, rows[0], mercado.webhookResult(rows[0], payment), encryptionKey);
+        if (rows[0]) await applyResult(db, rows[0], mercado.webhookResult(rows[0], payment), encryptionKey, baseUrl);
       }
       return send(res, 204, null);
     }
 
+    if (path.startsWith('/invoice/') && method === 'GET') {
+      const charge = verifyInvoiceLink(encryptionKey, path.slice('/invoice/'.length));
+      const invoice = charge && await findInvoice(db, charge);
+      if (!invoice) throw new ApiError(404, 'Invoice link invalid or expired');
+      return sendInvoice(res, invoice);
+    }
     const [, checkoutId, signature] = /^\/checkout\/([^./]+)\.([^/]+)$/.exec(path) ?? [];
     if (checkoutId && uuid.test(checkoutId) && validSandboxCheckout(checkoutId, signature, encryptionKey)
       && (method === 'GET' || method === 'POST')) {
       const { rows } = await db.query<Charge>("SELECT * FROM charges WHERE id = $1 AND provider = 'sandbox'", [checkoutId]);
       const charge = rows[0];
       if (!charge) throw new ApiError(404, 'Not found');
-      if (method === 'GET') return checkout(res, charge);
+      const brand = await readBranding(db, charge.merchant_id);
+      if (method === 'GET') return checkout(res, charge, brand);
       const result = new URLSearchParams(await read(req, 'application/x-www-form-urlencoded')).get('outcome');
       if (result !== 'approved' && result !== 'declined') throw new ApiError(400, 'Invalid outcome');
-      if (charge.status !== 'processing') await applyResult(db, charge, { status: result }, encryptionKey);
-      return checkout(res, (await db.query<Charge>('SELECT * FROM charges WHERE id = $1', [checkoutId])).rows[0]);
+      if (charge.status !== 'processing') await applyResult(db, charge, { status: result }, encryptionKey, baseUrl);
+      return checkout(res, (await db.query<Charge>('SELECT * FROM charges WHERE id = $1', [checkoutId])).rows[0], brand);
     }
 
     const dashboard = path.startsWith('/dashboard/v1/');
@@ -387,6 +409,68 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
 
     const [collection, id, ...rest] = resource.split('/');
     if (id !== undefined && !uuid.test(id)) throw new ApiError(404, 'Not found');
+    if (collection === 'invoices' && id && !rest.length && method === 'GET') {
+      const invoice = await findInvoice(db, id, merchant);
+      if (!invoice) throw new ApiError(404, 'Not found');
+      return sendInvoice(res, invoice);
+    }
+    if (resource === 'balance' && method === 'GET') return send(res, 200, await balance(db, merchant));
+    if (auth && resource === 'branding') {
+      if (auth.role !== 'owner') throw new ApiError(403, 'Owner role required');
+      if (method === 'GET') return send(res, 200, await readBranding(db, merchant));
+      if (method === 'PUT') {
+        const brand = validateBranding(await json(req, ['display_name', 'logo_url', 'color']));
+        if (!brand) throw new ApiError(400, 'Invalid checkout branding');
+        const saved = await saveBranding(db, merchant, actor, brand);
+        if (!saved) throw new ApiError(403, 'Owner role required');
+        return send(res, 200, saved);
+      }
+    }
+    if (resource === 'balance-entries' && method === 'GET') {
+      const paging = page(searchParams);
+      const { rows } = await statement(db, merchant, paging.limit + 1, paging.offset);
+      return send(res, 200, paginated(rows, paging));
+    }
+    if (resource === 'payouts' && method === 'POST') {
+      const key = req.headers['idempotency-key'];
+      if (typeof key !== 'string' || !/^[\w.:-]{1,128}$/.test(key)) throw new ApiError(400, 'Valid Idempotency-Key required');
+      const { amount_cents: amount } = await json(req, ['amount_cents']);
+      if (typeof amount !== 'number' || !Number.isInteger(amount) || amount < 1 || amount > 100_000_000) {
+        throw new ApiError(400, 'Invalid amount_cents');
+      }
+      const result = await createPayout(db, merchant, key, amount, actor);
+      if (result.error === 'conflict') throw new ApiError(409, 'Idempotency key already used with another request');
+      if (result.error === 'balance') throw new ApiError(409, 'Insufficient available balance');
+      return send(res, result.created ? 201 : 200, { ...result.payout, currency: 'BRL' });
+    }
+    if (resource === 'disputes' && method === 'GET') {
+      const paging = page(searchParams);
+      const { rows } = await listDisputes(db, merchant, paging.limit + 1, paging.offset);
+      return send(res, 200, paginated(rows, paging));
+    }
+    if (collection === 'charges' && id && rest.join('/') === 'disputes' && method === 'POST') {
+      const result = await openDispute(db, merchant, id, actor);
+      if (result.error === 'missing') throw new ApiError(404, 'Not found');
+      if (result.error === 'ineligible') throw new ApiError(409, 'Charge is not eligible for a sandbox dispute');
+      return send(res, result.created ? 201 : 200, result.dispute);
+    }
+    if (collection === 'disputes' && id && rest.length === 1 && method === 'POST' && ['evidence', 'resolve'].includes(rest[0])) {
+      const input = await json(req, [rest[0] === 'evidence' ? 'evidence' : 'outcome']);
+      let action: Parameters<typeof updateDispute>[4];
+      if (rest[0] === 'evidence') {
+        const evidence = string(input.evidence, 'evidence', 2000).trim();
+        if (!evidence) throw new ApiError(400, 'Invalid evidence');
+        action = { evidence };
+      } else {
+        if (input.outcome !== 'won' && input.outcome !== 'lost') throw new ApiError(400, 'Invalid outcome');
+        action = { outcome: input.outcome };
+      }
+      const result = await updateDispute(db, merchant, id, actor, action);
+      if (result.error === 'missing') throw new ApiError(404, 'Not found');
+      if (result.error === 'deadline') throw new ApiError(409, 'Evidence deadline expired');
+      if (result.error === 'closed') throw new ApiError(409, 'Dispute already resolved');
+      return send(res, 200, result.dispute);
+    }
     if (collection === 'charges' && id && rest.length === 1 && rest[0] === 'refunds' && method === 'POST') {
       const key = req.headers['idempotency-key'];
       if (typeof key !== 'string' || !/^[\w.:-]{1,128}$/.test(key)) throw new ApiError(400, 'Valid Idempotency-Key required');
@@ -574,9 +658,10 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     if (collection === 'charges' || collection === 'payment-links') {
       const kind = collection === 'charges' ? 'charge' : 'payment_link';
       if (method === 'GET' && id) {
-        const { rows } = await db.query<Charge & { idempotency_key: string | null }>(`
-          SELECT c.*, i.key AS idempotency_key FROM charges c
+        const { rows } = await db.query<Charge & { idempotency_key: string | null; dispute_status?: string | null }>(`
+          SELECT c.*, i.key AS idempotency_key${dashboard ? ', d.status AS dispute_status' : ''} FROM charges c
           LEFT JOIN idempotency_keys i ON i.merchant_id = c.merchant_id AND i.charge_id = c.id
+          ${dashboard ? 'LEFT JOIN disputes d ON d.merchant_id = c.merchant_id AND d.charge_id = c.id' : ''}
           WHERE c.merchant_id = $1 AND c.kind = $2 AND c.id = $3`, [merchant, kind, id]);
         if (!rows[0]) throw new ApiError(404, 'Not found');
         const events = dashboard ? (await db.query(`
@@ -587,7 +672,9 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         const pending = dashboard && kind === 'charge' ? (await db.query<{ cents: number }>(`
           SELECT COALESCE(sum(amount_cents), 0)::int AS cents FROM refunds
           WHERE merchant_id = $1 AND charge_id = $2 AND status = 'pending'`, [merchant, id])).rows[0].cents : 0;
-        return send(res, 200, { ...chargeResponse(rows[0]), ...(dashboard ? { idempotency_key: rows[0].idempotency_key, events, pending_refund_cents: pending } : {}) });
+        return send(res, 200, { ...chargeResponse(rows[0]), ...(dashboard ? {
+          idempotency_key: rows[0].idempotency_key, events, pending_refund_cents: pending, dispute_status: rows[0].dispute_status,
+        } : {}) });
       }
       if (method === 'GET') {
         const paging = page(searchParams);
@@ -613,7 +700,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         const { charge, created, conflict, customerMissing } = await createCharge(db, providers, merchant, key, {
           kind, amount_cents: amount, method: paymentMethod, provider, payer_email: payer,
           customer_id: customer,
-        }, encryptionKey);
+        }, encryptionKey, baseUrl);
         if (conflict) throw new ApiError(409, 'Idempotency key already used with another request');
         if (customerMissing) throw new ApiError(404, 'Customer not found');
         if (!charge) throw new ApiError(503, 'Provider disabled or unavailable');
