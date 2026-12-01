@@ -14,7 +14,7 @@ export async function revenueAnalytics(db: Pool, merchant: string) {
             WHEN s.discount_kind = 'percent' THEN p.amount_cents::bigint * s.discount_value / 100
             ELSE least(p.amount_cents, s.discount_value) END)::numeric /
           CASE WHEN p.interval = 'year' THEN 12 ELSE 1 END
-        ) FILTER (WHERE s.status = 'active'), 0))::text AS mrr_cents,
+        ) FILTER (WHERE s.status IN ('active', 'past_due')), 0))::text AS mrr_cents,
         count(*) FILTER (WHERE s.created_at <= span.churn_start AND
           (s.canceled_at IS NULL OR s.canceled_at > span.churn_start))::int AS starting_subscriptions,
         count(*) FILTER (WHERE s.created_at <= span.churn_start AND

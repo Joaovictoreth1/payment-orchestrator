@@ -192,15 +192,17 @@ test('sandbox balance settles net entries and serializes payouts against availab
   const subscribe = async (plan_id: string) => (await request(dashboard + 'subscriptions', { customer_id: customer.id, plan_id })).json();
   await subscribe(month.id);
   const yearly = await subscribe(annual.id);
+  const pastDue = await subscribe(month.id);
   const canceled = await subscribe(annual.id);
   await db.query("UPDATE subscriptions SET discount_kind = 'percent', discount_value = 25 WHERE id = $1", [yearly.id]);
   await db.query("UPDATE subscriptions SET created_at = now() - interval '40 days', canceled_at = now(), status = 'canceled' WHERE id = $1", [canceled.id]);
   await db.query("UPDATE subscriptions SET created_at = now() - interval '40 days' WHERE id = $1", [yearly.id]);
+  await db.query("UPDATE subscriptions SET status = 'past_due' WHERE id = $1", [pastDue.id]);
   const boleto = await (await request(dashboard + 'charges', { amount_cents: 500, method: 'BOLETO' })).json();
   await fetch(origin + new URL(boleto.checkout_url).pathname, { method: 'POST', body: new URLSearchParams({ outcome: 'approved' }) });
   assert.equal((await request(dashboard + `charges/${boleto.id}/refunds`, { amount_cents: 125 })).status, 201);
   const report = await (await request('/api/v1/revenue', undefined, undefined, { authorization: 'Bearer ' + readKey.key })).json();
-  assert.equal(report.mrr_cents, '2250');
+  assert.equal(report.mrr_cents, '3750');
   assert.equal(report.active_subscriptions, 2);
   assert.equal(report.churn_rate, 0.5);
   assert.equal(report.days.length, 30);

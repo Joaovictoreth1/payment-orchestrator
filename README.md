@@ -80,7 +80,7 @@ Os valores são creditados na mesma data de liquidação da captura. Reembolsos 
 
 ### Receita e idioma
 
-A tela **Receita** e `GET /api/v1/revenue` (escopo `read`) mostram assinaturas ativas, receita recorrente mensal projetada e cancelamentos dos últimos 30 dias. A projeção considera o próximo desconto vigente e divide planos anuais por 12. A taxa de cancelamento usa a quantidade de assinaturas ainda não canceladas no início da janela; cancelamentos anteriores à migração, sem data conhecida, não entram no histórico. O gráfico usa lançamentos sandbox: capturas menos reembolsos pela data UTC do lançamento, sem descontar tarifas, repasses ou contestações.
+A tela **Receita** e `GET /api/v1/revenue` (escopo `read`) mostram assinaturas ativas, receita recorrente mensal projetada e cancelamentos dos últimos 30 dias. A projeção inclui assinaturas ativas e em atraso, mas não canceladas; não representa dinheiro recebido. Ela considera o próximo desconto vigente e divide planos anuais por 12. A taxa de cancelamento usa a quantidade de assinaturas ainda não canceladas no início da janela; cancelamentos anteriores à migração, sem data conhecida, não entram no histórico. O gráfico usa lançamentos sandbox: capturas menos reembolsos pela data UTC do lançamento, sem descontar tarifas, repasses ou contestações.
 
 O seletor Português/English guarda a escolha para o painel, checkout e portal. Sem escolha salva, o servidor usa `Accept-Language` e volta ao português quando não há idioma compatível. O painel traduz navegação, acesso, visão geral e relatórios de receita; telas operacionais e mensagens de validação existentes ainda podem aparecer em português.
 
