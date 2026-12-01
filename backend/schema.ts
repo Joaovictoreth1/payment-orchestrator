@@ -245,4 +245,156 @@ export const migrations = [
   CREATE INDEX invite_mail_quota_recipient ON invite_mail_quota (recipient_hash, queued_at);
   CREATE INDEX invite_mail_quota_queued ON invite_mail_quota (queued_at);
   ` },
+  { version: 1001, sql: `
+  ALTER TABLE api_keys DROP CONSTRAINT api_keys_scopes,
+    ADD CONSTRAINT api_keys_scopes CHECK (scopes IS NULL OR (cardinality(scopes) > 0
+      AND scopes <@ ARRAY['read','charges:write','refunds:write','customers:write','billing:write','webhooks:read','payouts:write']::text[]));
+  CREATE TABLE sandbox_ledger_settings (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    fee_bps integer NOT NULL DEFAULT 0 CHECK (fee_bps BETWEEN 0 AND 10000),
+    settle_seconds integer NOT NULL DEFAULT 86400 CHECK (settle_seconds BETWEEN 0 AND 2592000)
+  );
+  INSERT INTO sandbox_ledger_settings DEFAULT VALUES;
+  CREATE TABLE balance_entries (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    merchant_id uuid NOT NULL REFERENCES merchants,
+    kind text NOT NULL CHECK (kind IN ('capture','fee','refund','dispute','dispute_reversal','payout')),
+    source_id uuid NOT NULL,
+    charge_id uuid,
+    amount_cents integer NOT NULL CHECK (
+      (kind IN ('capture','dispute_reversal') AND amount_cents >= 0)
+      OR (kind IN ('fee','refund','dispute','payout') AND amount_cents < 0)),
+    counter_account text NOT NULL,
+    counter_cents integer GENERATED ALWAYS AS (-amount_cents) STORED,
+    available_at timestamptz NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    UNIQUE (merchant_id, kind, source_id),
+    FOREIGN KEY (merchant_id, charge_id) REFERENCES charges (merchant_id, id)
+  );
+  CREATE INDEX balance_entries_merchant ON balance_entries (merchant_id, id DESC);
+  CREATE INDEX balance_entries_available ON balance_entries (merchant_id, available_at);
+  CREATE TRIGGER balance_entries_append_only BEFORE UPDATE OR DELETE OR TRUNCATE ON balance_entries
+    FOR EACH STATEMENT EXECUTE FUNCTION audit_log_append_only();
+  CREATE TABLE payouts (
+    id uuid PRIMARY KEY, merchant_id uuid NOT NULL REFERENCES merchants,
+    amount_cents integer NOT NULL CHECK (amount_cents > 0),
+    idempotency_key text NOT NULL, created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    UNIQUE (merchant_id, idempotency_key)
+  );
+  INSERT INTO balance_entries (merchant_id, kind, source_id, charge_id, amount_cents, counter_account, available_at, created_at)
+    SELECT c.merchant_id, 'capture', c.id, c.id, c.amount_cents, 'sandbox_clearing',
+      COALESCE(approval.at, c.updated_at), COALESCE(approval.at, c.updated_at)
+    FROM charges c
+    LEFT JOIN LATERAL (
+      SELECT min(e.created_at) AS at FROM charge_events e
+      WHERE e.merchant_id = c.merchant_id AND e.charge_id = c.id AND e.type IN ('approved','paid')
+    ) approval ON true
+    WHERE c.provider = 'sandbox' AND c.status IN ('approved','partially_refunded','refunded');
+  INSERT INTO balance_entries (merchant_id, kind, source_id, charge_id, amount_cents, counter_account, available_at, created_at)
+    SELECT r.merchant_id, 'refund', r.id, r.charge_id, -r.amount_cents, 'sandbox_clearing', r.created_at, r.created_at
+    FROM refunds r JOIN charges c ON c.merchant_id = r.merchant_id AND c.id = r.charge_id
+    WHERE c.provider = 'sandbox' AND r.status = 'approved';
+  CREATE FUNCTION lock_sandbox_balance(merchant uuid) RETURNS void LANGUAGE sql AS $lock$
+    SELECT pg_advisory_xact_lock(hashtextextended('sandbox-balance:' || merchant, 0));
+  $lock$;
+  CREATE FUNCTION post_sandbox_capture() RETURNS trigger LANGUAGE plpgsql AS $capture$
+  DECLARE settled timestamptz; fee integer;
+  BEGIN
+    IF NEW.provider <> 'sandbox' OR NEW.status <> 'approved' THEN RETURN NEW; END IF;
+    IF TG_OP = 'UPDATE' AND OLD.status = 'approved' THEN RETURN NEW; END IF;
+    PERFORM lock_sandbox_balance(NEW.merchant_id);
+    SELECT clock_timestamp() + make_interval(secs => settle_seconds),
+      (NEW.amount_cents::bigint * fee_bps / 10000)::integer INTO settled, fee FROM sandbox_ledger_settings;
+    INSERT INTO balance_entries (merchant_id, kind, source_id, charge_id, amount_cents, counter_account, available_at)
+      VALUES (NEW.merchant_id, 'capture', NEW.id, NEW.id, NEW.amount_cents, 'sandbox_clearing', settled);
+    IF fee > 0 THEN
+      INSERT INTO balance_entries (merchant_id, kind, source_id, charge_id, amount_cents, counter_account, available_at)
+        VALUES (NEW.merchant_id, 'fee', NEW.id, NEW.id, -fee, 'sandbox_revenue', settled);
+    END IF;
+    RETURN NEW;
+  END;
+  $capture$;
+  CREATE TRIGGER sandbox_capture AFTER INSERT OR UPDATE OF status ON charges
+    FOR EACH ROW EXECUTE FUNCTION post_sandbox_capture();
+  CREATE FUNCTION post_sandbox_refund() RETURNS trigger LANGUAGE plpgsql AS $refund$
+  DECLARE settled timestamptz;
+  BEGIN
+    IF NEW.status <> 'approved' THEN RETURN NEW; END IF;
+    IF TG_OP = 'UPDATE' AND OLD.status = 'approved' THEN RETURN NEW; END IF;
+    SELECT available_at INTO settled FROM balance_entries
+      WHERE merchant_id = NEW.merchant_id AND kind = 'capture' AND source_id = NEW.charge_id;
+    IF NOT FOUND THEN RETURN NEW; END IF;
+    PERFORM lock_sandbox_balance(NEW.merchant_id);
+    INSERT INTO balance_entries (merchant_id, kind, source_id, charge_id, amount_cents, counter_account, available_at)
+      VALUES (NEW.merchant_id, 'refund', NEW.id, NEW.charge_id, -NEW.amount_cents, 'sandbox_clearing', settled);
+    RETURN NEW;
+  END;
+  $refund$;
+  CREATE TRIGGER sandbox_refund AFTER INSERT OR UPDATE OF status ON refunds
+    FOR EACH ROW EXECUTE FUNCTION post_sandbox_refund();
+  ` },
+  { version: 1002, sql: `
+  ALTER TABLE api_keys DROP CONSTRAINT api_keys_scopes,
+    ADD CONSTRAINT api_keys_scopes CHECK (scopes IS NULL OR (cardinality(scopes) > 0
+      AND scopes <@ ARRAY['read','charges:write','refunds:write','customers:write','billing:write','webhooks:read','payouts:write','disputes:write']::text[]));
+  CREATE TABLE disputes (
+    id uuid PRIMARY KEY, merchant_id uuid NOT NULL, charge_id uuid NOT NULL,
+    amount_cents integer NOT NULL CHECK (amount_cents > 0),
+    status text NOT NULL DEFAULT 'open' CHECK (status IN ('open','won','lost')),
+    evidence text, evidence_at timestamptz, evidence_due_at timestamptz NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp(), resolved_at timestamptz,
+    FOREIGN KEY (merchant_id, charge_id) REFERENCES charges (merchant_id, id),
+    UNIQUE (merchant_id, charge_id)
+  );
+  CREATE INDEX disputes_merchant_created ON disputes (merchant_id, created_at DESC, id DESC);
+  ` },
+  { version: 1003, sql: `
+  CREATE TABLE invoice_sequences (
+    merchant_id uuid PRIMARY KEY REFERENCES merchants, last_number bigint NOT NULL CHECK (last_number > 0)
+  );
+  CREATE TABLE invoices (
+    merchant_id uuid NOT NULL, charge_id uuid NOT NULL, number bigint NOT NULL CHECK (number > 0),
+    amount_cents integer NOT NULL CHECK (amount_cents >= 0), issued_at timestamptz NOT NULL,
+    PRIMARY KEY (merchant_id, charge_id), UNIQUE (merchant_id, number), UNIQUE (charge_id),
+    FOREIGN KEY (merchant_id, charge_id) REFERENCES charges (merchant_id, id)
+  );
+  INSERT INTO invoices
+    SELECT c.merchant_id, c.id, row_number() OVER (PARTITION BY c.merchant_id ORDER BY c.created_at, c.id),
+      c.amount_cents, COALESCE(approval.at, c.updated_at)
+    FROM charges c
+    LEFT JOIN LATERAL (
+      SELECT min(e.created_at) AS at FROM charge_events e
+      WHERE e.merchant_id = c.merchant_id AND e.charge_id = c.id AND e.type IN ('approved','paid')
+    ) approval ON true
+    WHERE c.status IN ('approved','partially_refunded','refunded');
+  INSERT INTO invoice_sequences SELECT merchant_id, max(number) FROM invoices GROUP BY merchant_id;
+  CREATE FUNCTION issue_paid_invoice() RETURNS trigger LANGUAGE plpgsql AS $invoice$
+  DECLARE next_number bigint;
+  BEGIN
+    IF NEW.status <> 'approved' THEN RETURN NEW; END IF;
+    IF TG_OP = 'UPDATE' AND OLD.status = 'approved' THEN RETURN NEW; END IF;
+    INSERT INTO invoice_sequences (merchant_id, last_number) VALUES (NEW.merchant_id, 1)
+      ON CONFLICT (merchant_id) DO UPDATE SET last_number = invoice_sequences.last_number + 1
+      RETURNING last_number INTO next_number;
+    INSERT INTO invoices VALUES (NEW.merchant_id, NEW.id, next_number, NEW.amount_cents, clock_timestamp());
+    RETURN NEW;
+  END;
+  $invoice$;
+  CREATE TRIGGER issue_paid_invoice AFTER INSERT OR UPDATE OF status ON charges
+    FOR EACH ROW EXECUTE FUNCTION issue_paid_invoice();
+  ` },
+  { version: 1004, sql: `
+  CREATE TABLE merchant_branding (
+    merchant_id uuid PRIMARY KEY REFERENCES merchants,
+    display_name text NOT NULL, logo_url text, color text NOT NULL CHECK (color ~ '^#[0-9a-f]{6}$')
+  );
+  ` },
+  { version: 1005, sql: `
+  ALTER TABLE audit_log DROP CONSTRAINT audit_log_actor_kind_check,
+    ADD CONSTRAINT audit_log_actor_kind_check CHECK (actor_kind IN ('user','api_key','system'));
+  ` },
+  { version: 1010, sql: `
+  DROP INDEX balance_entries_merchant;
+  CREATE INDEX balance_entries_merchant ON balance_entries (merchant_id, created_at DESC, id DESC);
+  ` },
 ];

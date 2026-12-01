@@ -3,6 +3,7 @@ import type { Pool } from 'pg';
 import { recordEvent } from './charge-events.ts';
 import { publicCharge, type Charge, type Providers } from './charges.ts';
 import { transaction } from './db.ts';
+import { refundBlockedByDispute } from './disputes.ts';
 import type { RefundResult } from './providers.ts';
 import { audit, type Actor } from './teams.ts';
 import { queueEvent } from './webhooks.ts';
@@ -27,6 +28,7 @@ export async function refundCharge(db: Pool, providers: Providers, merchant: str
     if (existing) return existing.charge_id === id && existing.requested_cents === requested
       ? { refund: existing } : { error: 'conflict' as const };
     if (charge.status !== 'approved' && charge.status !== 'partially_refunded') return { error: 'balance' as const };
+    if (await refundBlockedByDispute(client, merchant, id)) return { error: 'balance' as const };
     const { rows: [reserved] } = await client.query<{ cents: number }>(`
       SELECT COALESCE(sum(amount_cents), 0)::int AS cents FROM refunds
       WHERE merchant_id = $1 AND charge_id = $2 AND status IN ('pending','approved')`, [merchant, id]);

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { migrate, openDatabase } from './db.ts';
 import { reconcileOne } from './charges.ts';
 import { sendMailOne, smtp } from './email.ts';
+import { configureSandboxLedger, runScheduledPayout, scheduledPayoutMerchants } from './ledger.ts';
 import { createMetrics } from './metrics.ts';
 import { MercadoPago, sandbox } from './providers.ts';
 import { reconcileRefundOne } from './refunds.ts';
@@ -41,6 +42,7 @@ const mercado = accessToken ? new MercadoPago(accessToken, baseUrl) : undefined;
 const providers = { sandbox: sandbox(baseUrl, encryptionKey), mercado_pago: mercado };
 const mail = smtp(process.env.SMTP_URL, process.env.SMTP_FROM);
 const trustProxy = parseTrustProxy(process.env.TRUST_PROXY);
+const payoutMerchants = scheduledPayoutMerchants(process.env.SANDBOX_DAILY_PAYOUT_MERCHANTS);
 const metrics = createMetrics();
 const metricsToken = process.env.METRICS_TOKEN || undefined;
 if (metricsToken && !/^[\w.-]{32,}$/.test(metricsToken)) throw new Error('METRICS_TOKEN must contain at least 32 token characters.');
@@ -48,6 +50,7 @@ const log = (entry: Record<string, unknown>) => console.info(JSON.stringify(entr
 const db = openDatabase(databaseUrl);
 db.on('error', () => log({ event: 'database_idle_error' }));
 await migrate(db);
+await configureSandboxLedger(db, process.env.SANDBOX_FEE_BPS, process.env.SANDBOX_SETTLEMENT_SECONDS);
 if (!mail) log({ event: 'email_queued_only' });
 const server = createSaasServer({ db, providers, baseUrl, encryptionKey, mercado, mercadoSecret, log, metrics, metricsToken, trustProxy,
   dashboardDir: join(import.meta.dirname, 'public') });
@@ -57,10 +60,20 @@ server.listen(Number(port), host, () => {
 
 let stopping = false;
 let working: Promise<unknown> | undefined;
+let lastPayoutSweep = 0;
+async function sweepPayouts() {
+  if (!payoutMerchants.length || Date.now() - lastPayoutSweep < 60_000) return;
+  lastPayoutSweep = Date.now();
+  for (const merchant of payoutMerchants) {
+    try { await runScheduledPayout(db, merchant); }
+    catch { log({ event: 'payout_worker_error' }); }
+  }
+}
 const worker = setInterval(() => {
   if (working) return;
-  working = Promise.allSettled([deliverOne(db, encryptionKey), reconcileOne(db, providers, encryptionKey), reconcileRefundOne(db, providers),
-    billSubscriptionOne(db, baseUrl, encryptionKey), sendMailOne(db, encryptionKey, mail), retrySubscriptionOne(db, baseUrl, encryptionKey)])
+  working = Promise.allSettled([deliverOne(db, encryptionKey), reconcileOne(db, providers, encryptionKey, baseUrl), reconcileRefundOne(db, providers),
+    billSubscriptionOne(db, baseUrl, encryptionKey), sendMailOne(db, encryptionKey, mail), retrySubscriptionOne(db, baseUrl, encryptionKey),
+    sweepPayouts()])
     .then((results) => {
       if (results.some(({ status }) => status === 'rejected')) log({ event: 'worker_error' });
       else metrics.tick();

@@ -8,6 +8,7 @@ import { emptyFilters, readDashboardUrl, validateAccess, writeDashboardUrl } fro
 import { TwoFactor } from './dashboard-2fa.jsx';
 import { FieldError, fieldErrorProps, focusInvalid, Skeleton, ToastStack } from './dashboard-feedback.jsx';
 import { Deliveries, Integrations, Payload } from './dashboard-integrations.jsx';
+import { Branding, Disputes, Ledger } from './dashboard-ledger.jsx';
 import { Overview } from './dashboard-overview.jsx';
 import { PaymentDetails, PaymentForm, Payments, RefundForm } from './dashboard-payments.jsx';
 import { Quickstart } from './dashboard-quickstart.jsx';
@@ -17,11 +18,12 @@ import './dashboard.css';
 
 const navigation = [
   ['OPERAÇÃO', [['overview', 'Visão geral', 'grid'], ['charges', 'Cobranças', 'wallet'], ['payment-links', 'Links', 'link'], ['customers', 'Clientes', 'people'],
-    ['plans', 'Planos', 'list'], ['subscriptions', 'Assinaturas', 'wallet'], ['coupons', 'Cupons', 'list']]],
+    ['plans', 'Planos', 'list'], ['subscriptions', 'Assinaturas', 'wallet'], ['coupons', 'Cupons', 'list'],
+    ['ledger', 'Saldo e extrato', 'wallet'], ['disputes', 'Contestações', 'list']]],
   ['DESENVOLVEDOR', [['quickstart', 'Comece aqui', 'start'], ['api-reference', 'Documentação da API', 'start'], ['api-keys', 'Chaves de API', 'key'],
     ['webhook-endpoints', 'Webhooks', 'webhook'], ['webhook-deliveries', 'Entregas', 'list']]],
   ['EQUIPE', [['members', 'Equipe', 'people'], ['audit-log', 'Auditoria', 'list']]],
-  ['PREFERÊNCIAS', [['settings', 'Configurações', 'settings']]],
+  ['PREFERÊNCIAS', [['settings', 'Configurações', 'settings'], ['branding', 'Marca do checkout', 'settings']]],
 ];
 const labels = Object.fromEntries(navigation.flatMap(([, items]) => items.map(([key, label]) => [key, label])));
 const paths = {
@@ -139,7 +141,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
   const { screen, selected } = view;
   const canWrite = merchant.role !== 'viewer';
   const owner = merchant.role === 'owner';
-  const accessible = (entry) => (entry !== 'members' || owner) && (entry !== 'audit-log' || canWrite);
+  const accessible = (entry) => (!['members', 'branding'].includes(entry) || owner) && (entry !== 'audit-log' || canWrite);
   const [mobile, setMobile] = useState(false);
   const [revision, setRevision] = useState(0);
   const [result, setResult] = useState(null);
@@ -162,7 +164,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
     return () => window.removeEventListener('popstate', restore);
   }, []);
   useEffect(() => {
-    if ((screen === 'members' && merchant.role !== 'owner') || (screen === 'audit-log' && merchant.role === 'viewer')) return;
+    if ((['members', 'branding'].includes(screen) && merchant.role !== 'owner') || (screen === 'audit-log' && merchant.role === 'viewer')) return;
     const controller = new AbortController();
     loadScreen(screen, controller.signal).then((data) => {
       if (!controller.signal.aborted) setResult({ screen, data });
@@ -282,6 +284,16 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
         failed: 'O provedor recusou o reembolso.' })[refund.status]);
     });
   }
+  function submitPayout(amount) {
+    const fingerprint = JSON.stringify(['payouts', amount]);
+    const key = retry.current.get(fingerprint) ?? crypto.randomUUID();
+    retry.current.set(fingerprint, key);
+    void run(async () => {
+      await write('payouts', { method: 'POST', key, data: { amount_cents: amount } });
+      retry.current.delete(fingerprint);
+      reload(); notify('Saque sandbox registrado.');
+    });
+  }
   function submitTeam(event) {
     event.preventDefault();
     const data = Object.fromEntries(new FormData(event.currentTarget));
@@ -358,6 +370,18 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
         {data && screen === 'coupons' && createElement(Coupons, { data,
           create: canWrite ? () => show({ kind: 'coupon', title: 'Novo cupom' }) : null,
           edit: canWrite ? (row) => show({ kind: 'coupon', title: 'Editar cupom', row }) : null })}
+        {data && screen === 'ledger' && createElement(Ledger, { data, busy, onPayout: canWrite ? submitPayout : null })}
+        {data && screen === 'disputes' && createElement(Disputes, { data, busy,
+          onCharge: (id) => navigate(() => ({ screen: 'charges', filters: emptyFilters, page: 0, selected: id }), true),
+          onEvidence: canWrite ? (id, evidence) => run(async () => {
+            await write(`disputes/${id}/evidence`, { method: 'POST', data: { evidence } }); reload(); notify('Evidência enviada.');
+          }) : null,
+          onResolve: (id, outcome) => run(async () => {
+            await write(`disputes/${id}/resolve`, { method: 'POST', data: { outcome } }); reload(); notify('Contestação resolvida.');
+          }) })}
+        {data && screen === 'branding' && owner && createElement(Branding, { data, busy, onSave: (data) => run(async () => {
+          await write('branding', { method: 'PUT', data }); reload(); notify('Marca do checkout salva.');
+        }) })}
         {data && ['plans', 'subscriptions'].includes(screen) && createElement(Billing, { key: screen, screen, data, busy,
           onCharge: (id) => navigate(() => ({ screen: 'charges', filters: emptyFilters, page: 0, selected: id }), true),
           onCreate: canWrite ? () => show({ kind: 'billing', title: screen === 'plans' ? 'Novo plano' : 'Nova assinatura' }) : null,
@@ -378,7 +402,12 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
       activeModal.kind === 'detail' && (selectedDetail?.row ? (screen === 'customers'
         ? createElement(CustomerDetails, { key: selected, row: selectedDetail.row, copy, busy,
           issuePortal: canWrite ? () => write(`customers/${selected}/portal`, { method: 'POST' }) : null })
-        : createElement(PaymentDetails, { row: selectedDetail.row, copy, onRefund: canWrite ? (row) => show({ kind: 'refund', row, title: 'Reembolsar cobrança' }) : null }))
+        : createElement(PaymentDetails, { row: selectedDetail.row, copy,
+          onRefund: canWrite ? (row) => show({ kind: 'refund', row, title: 'Reembolsar cobrança' }) : null,
+          onDispute: canWrite && screen === 'charges' ? (row) => run(async () => {
+            const { status } = await write(`charges/${row.id}/disputes`, { method: 'POST', withStatus: true });
+            go('disputes'); reload(); notify(status === 201 ? 'Contestação sandbox aberta.' : 'Já existe uma contestação para esta cobrança.');
+          }) : null }))
         : selectedDetail?.error ? <p role="alert" className="notice error">{selectedDetail.error}</p> : createElement(Skeleton, { compact: true })),
       activeModal.kind === 'refund' && createElement(RefundForm, { row: modal.row, disabled: busy, onSubmit: submitRefund }),
       activeModal.kind === 'coupon' && createElement(CouponForm, { row: modal.row, busy, save: (data) => run(async () => {
@@ -419,7 +448,8 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
       activeModal.kind === 'integration' && <form className="stack" onSubmit={submitIntegration}>
         {keys ? <><label>Nome da chave<input name="name" required maxLength={80} /></label>
           <fieldset><legend>Permissões</legend>{[['read', 'Leitura'], ['charges:write', 'Cobranças e links'], ['refunds:write', 'Reembolsos'],
-            ['customers:write', 'Clientes'], ['billing:write', 'Planos, assinaturas e cupons'], ['webhooks:read', 'Consultar webhooks']].map(([scope, label]) =>
+            ['customers:write', 'Clientes'], ['billing:write', 'Planos, assinaturas e cupons'], ['webhooks:read', 'Consultar webhooks'],
+            ['payouts:write', 'Saques sandbox'], ['disputes:write', 'Contestações sandbox']].map(([scope, label]) =>
             <label key={scope}><input type="checkbox" name="scope" value={scope} defaultChecked={scope === 'read'} /> {label}</label>)}</fieldset>
           <label>Expiração (opcional, hora local)<input type="datetime-local" name="expires_at" /></label></>
           : <label>URL HTTPS do endpoint<input name="url" type="url" required maxLength={2048} /></label>}
