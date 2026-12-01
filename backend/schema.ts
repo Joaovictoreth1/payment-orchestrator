@@ -541,4 +541,7 @@ export const migrations = [
   );
   CREATE INDEX merchant_reports_due ON merchant_reports (next_at, merchant_id);
   ` },
+  { version: 1014, sql: `
+  ALTER TABLE subscriptions ADD COLUMN cancel_requested_at timestamptz;
+  ` },
 ];
