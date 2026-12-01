@@ -516,4 +516,29 @@ export const migrations = [
   DROP INDEX balance_entries_merchant;
   CREATE INDEX balance_entries_merchant ON balance_entries (merchant_id, created_at DESC, id DESC);
   ` },
+  { version: 1011, sql: `
+  CREATE TABLE rate_limit_windows (
+    scope text NOT NULL, subject text NOT NULL, expires_at timestamptz NOT NULL,
+    hits integer NOT NULL CHECK (hits > 0),
+    PRIMARY KEY (scope, subject, expires_at)
+  );
+  CREATE INDEX rate_limit_windows_expiry ON rate_limit_windows (expires_at);
+  ` },
+  { version: 1012, sql: `
+  CREATE TABLE portal_links (
+    id uuid PRIMARY KEY, merchant_id uuid NOT NULL, customer_id uuid NOT NULL,
+    expires_at timestamptz NOT NULL, revoked_at timestamptz,
+    FOREIGN KEY (merchant_id, customer_id) REFERENCES customers (merchant_id, id) ON DELETE CASCADE
+  );
+  CREATE INDEX portal_links_customer ON portal_links (merchant_id, customer_id, expires_at DESC, id DESC)
+    WHERE revoked_at IS NULL;
+  CREATE INDEX subscriptions_customer_created ON subscriptions (merchant_id, customer_id, created_at DESC, id DESC);
+  ` },
+  { version: 1013, sql: `
+  CREATE TABLE merchant_reports (
+    merchant_id uuid PRIMARY KEY REFERENCES merchants ON DELETE CASCADE,
+    cadence text NOT NULL CHECK (cadence IN ('weekly','monthly')), next_at timestamptz NOT NULL
+  );
+  CREATE INDEX merchant_reports_due ON merchant_reports (next_at, merchant_id);
+  ` },
 ];

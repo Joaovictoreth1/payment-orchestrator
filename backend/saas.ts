@@ -14,16 +14,18 @@ import { findInvoice, invoicePdf, verifyInvoiceLink } from './invoices.ts';
 import { balance, createPayout, statement } from './ledger.ts';
 import { authorizedMetric, createMetrics } from './metrics.ts';
 import { matchPublicRoute, openApi, scopeFor } from './openapi.ts';
-import { createPortalLink, portalPage, verifyPortal } from './portal.ts';
+import { activePortalLink, createPortalLink, portalLink, portalPage, verifyPortal } from './portal.ts';
 import { sandboxCheckoutUrl, validMercadoSignature, validSandboxCheckout, type MercadoPago } from './providers.ts';
-import { limiter } from './rate-limit.ts';
+import { databaseLimiter, limiter } from './rate-limit.ts';
+import { reportSettings, saveReportSettings } from './reports.ts';
 import { publicRefund, refundCharge } from './refunds.ts';
 import { riskRules, saveRiskRules, validateRiskRules } from './risk.ts';
 import { revenueAnalytics } from './revenue.ts';
 import { languageLinks, selectLanguage, type Language } from './language.ts';
+import { apiMessage } from './api-language.ts';
 import { boletoDetails, pixCode, pixSvg } from './sandbox-payment.ts';
 import { createRecipient, listRecipients, validateSplits } from './splits.ts';
-import { createSubscription, planFields, scheduleCancellation, subscriptionFields } from './subscriptions.ts';
+import { createSubscription, planFields, scheduleCancellation, scheduleCancellationInTransaction, subscriptionFields } from './subscriptions.ts';
 import { acceptInvite, audit, changeMember, createInvite, type Actor } from './teams.ts';
 import { confirmTotp, startTotp, verifyTotp } from './totp.ts';
 import { clientIp, type parseTrustProxy } from './trusted-proxy.ts';
@@ -35,6 +37,7 @@ type Options = {
   log?: (entry: Record<string, unknown>) => void;
   metrics?: ReturnType<typeof createMetrics>; metricsToken?: string;
   trustProxy?: ReturnType<typeof parseTrustProxy>;
+  rateLimitStore?: 'memory' | 'postgres';
 };
 
 class ApiError extends Error {
@@ -175,13 +178,14 @@ function checkout(res: ServerResponse, charge: Charge, brand: Awaited<ReturnType
 }
 
 export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashboardDir, mercado, mercadoSecret, log,
-  metrics = createMetrics(), metricsToken, trustProxy }: Options) {
+  metrics = createMetrics(), metricsToken, trustProxy, rateLimitStore = 'memory' }: Options) {
   const secure = new URL(baseUrl).protocol === 'https:' ? '; Secure' : '';
   const cookie = (value: string, maxAge: number) => `payment_session=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure}`;
-  const authLimit = limiter(15);
-  const publicLimit = limiter(240);
-  const apiLimit = limiter(120);
-  const portalLimit = limiter(30);
+  const limit = (scope: string, quota: number) => rateLimitStore === 'postgres' ? databaseLimiter(db, scope, quota) : limiter(quota);
+  const authLimit = limit('auth', 15);
+  const publicLimit = limit('public', 240);
+  const apiLimit = limit('api', 120);
+  const portalLimit = limit('portal', 30);
   let activeAuth = 0;
   let healthCheck: Promise<boolean> | undefined;
 
@@ -225,8 +229,8 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     const factorWrite = /^\/dashboard\/v1\/2fa\/(start|confirm|disable)$/.test(path);
     const authWrite = method === 'POST' && (authEntry || factorWrite);
     const limited = () => new ApiError(429, 'Too many requests');
-    if (authWrite ? !authLimit(ip, res) : path.startsWith('/portal/') ? !portalLimit(ip, res)
-      : path !== '/health' && !path.startsWith('/api/v1/') && !path.startsWith('/dashboard/v1/') && !publicLimit(ip, res)) {
+    if (authWrite ? !await authLimit(ip, res) : path.startsWith('/portal/') ? !await portalLimit(ip, res)
+      : path !== '/health' && !path.startsWith('/api/v1/') && !path.startsWith('/dashboard/v1/') && !await publicLimit(ip, res)) {
       throw limited();
     }
     if (path.startsWith('/portal/') && (method === 'GET' || method === 'POST')) {
@@ -236,11 +240,27 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         if (req.headers.origin !== baseUrl) throw new ApiError(403, 'Invalid origin');
         const id = new URLSearchParams(await read(req, 'application/x-www-form-urlencoded')).get('subscription_id');
         if (!id || !uuid.test(id)) throw new ApiError(400, 'Invalid subscription_id');
-        if (!await scheduleCancellation(db, context.merchant, id, context.customer)) throw new ApiError(404, 'Subscription not found');
-        res.setHeader('Location', path);
+        await transaction(db, async (client) => {
+          if (!await activePortalLink(client, context)) throw new ApiError(404, 'Portal link invalid or expired');
+          if (!await scheduleCancellationInTransaction(client, context.merchant, id, context.customer)) throw new ApiError(404, 'Subscription not found');
+        });
+        const redirect = new URLSearchParams();
+        for (const name of ['lang', 'charges_page', 'subscriptions_page']) {
+          const value = searchParams.get(name);
+          if (value !== null && /^(?:en|pt-BR|\d{1,4})$/.test(value)) redirect.set(name, value);
+        }
+        res.setHeader('Location', path + (redirect.size ? '?' + redirect : ''));
         return send(res, 303, null);
       }
-      const html = await portalPage(db, context.merchant, context.customer, language);
+      const portalPageNumber = (param: string) => {
+        const value = searchParams.get(param) ?? '0';
+        if (!/^\d{1,4}$/.test(value)) throw new ApiError(400, 'Invalid pagination');
+        return Number(value);
+      };
+      const html = await transaction(db, async (client) => {
+        if (await activePortalLink(client, context)) return await portalPage(client, context.merchant, context.customer, language,
+          portalPageNumber('charges_page'), portalPageNumber('subscriptions_page'));
+      });
       if (!html) throw new ApiError(404, 'Portal link invalid or expired');
       return send(res, 200, html, media.html, 'strict-origin', true);
     }
@@ -310,7 +330,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     if (dashboard && method !== 'GET' && req.headers.origin && req.headers.origin !== baseUrl) {
       throw new ApiError(403, 'Invalid origin');
     }
-    const factorError = () => new ApiError(401, 'Código inválido ou necessário. Use um código novo.', 'totp_required');
+    const factorError = () => new ApiError(401, 'A new authentication code is required or the code is invalid.', 'totp_required');
     if (authWrite) {
       if (activeAuth >= 4) {
         res.setHeader('Retry-After', 1);
@@ -392,12 +412,12 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     const resource = path.slice(dashboard ? '/dashboard/v1/'.length : '/api/v1/'.length);
     const route = dashboard ? undefined : matchPublicRoute(method, resource);
     if (!dashboard) {
-      if (!publicLimit(ip, res)) throw limited();
+      if (!await publicLimit(ip, res)) throw limited();
       if (!route) throw new ApiError(404, 'Not found');
       if (route.anonymous) return send(res, 200, openApi());
     }
     const keyAuth = dashboard ? undefined : await authenticateKey(db, credential);
-    if (keyAuth && !apiLimit(keyAuth.id, res)) throw limited();
+    if (keyAuth && !await apiLimit(keyAuth.id, res)) throw limited();
     if (route && keyAuth?.scopes && !keyAuth.scopes.includes(scopeFor(route))) throw new ApiError(403, 'Insufficient API key scope', 'insufficient_scope');
     const auth = dashboard ? await authenticateSession(db, credential) : undefined;
     if (!auth && !keyAuth) throw new ApiError(401, 'Authentication required');
@@ -444,6 +464,29 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     }
 
     const [collection, id, ...rest] = resource.split('/');
+    if (auth && resource === 'search' && method === 'GET') {
+      const query = (searchParams.get('q') ?? '').trim();
+      if (query.length < 2) return send(res, 200, { items: [] });
+      if (query.length > 128) throw new ApiError(400, 'Invalid search query');
+      const [payments, customers] = await Promise.all([
+        db.query(`SELECT id, CASE WHEN kind = 'charge' THEN 'charges' ELSE 'payment-links' END AS screen, amount_cents, status
+          FROM charges WHERE merchant_id = $1 AND (id = $2::uuid OR id = (
+            SELECT charge_id FROM idempotency_keys WHERE merchant_id = $1 AND key = $3))
+          ORDER BY created_at DESC, id DESC LIMIT 5`, [merchant, uuid.test(query) ? query : null, query]),
+        db.query(`SELECT id, 'customers' AS screen, name, email FROM customers WHERE merchant_id = $1
+          AND (id = $2::uuid OR strpos(lower(name), lower($3)) > 0 OR strpos(lower(email), lower($3)) > 0)
+          ORDER BY created_at DESC, id DESC LIMIT 8`, [merchant, uuid.test(query) ? query : null, query]),
+      ]);
+      return send(res, 200, { items: [...payments.rows, ...customers.rows] });
+    }
+    if (auth && resource === 'report-settings' && (method === 'GET' || method === 'PUT')) {
+      if (method === 'PUT') {
+        const { cadence } = await json(req, ['cadence']);
+        if (cadence !== null && cadence !== 'weekly' && cadence !== 'monthly') throw new ApiError(400, 'Invalid report cadence');
+        if (!await saveReportSettings(db, merchant, actor, cadence)) throw new ApiError(403, 'Admin or owner role required');
+      }
+      return send(res, 200, await reportSettings(db, merchant));
+    }
     if (id !== undefined && !uuid.test(id)) throw new ApiError(404, 'Not found');
     if (resource === 'revenue' && method === 'GET') return send(res, 200, await revenueAnalytics(db, merchant));
     if (resource === 'recipients' && method === 'GET') {
@@ -601,17 +644,37 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         return send(res, 204, null);
       }
     }
-    if (dashboard && collection === 'customers' && method === 'POST' && id && rest.length === 1 && rest[0] === 'portal') {
-      return send(res, 201, await transaction(db, async (client) => {
+    if (dashboard && collection === 'customers' && id && rest[0] === 'portal'
+      && (rest.length === 1 && (method === 'GET' || method === 'POST')
+        || rest.length === 2 && method === 'DELETE' && uuid.test(rest[1]))) {
+      const result = await transaction(db, async (client) => {
         const allowed = await client.query(`SELECT 1 FROM merchant_members WHERE merchant_id = $1 AND user_id = $2
           AND role IN ('owner','admin') FOR SHARE`, [merchant, actor.id]);
         if (!allowed.rowCount) throw new ApiError(403, 'Admin or owner role required');
         if (!(await client.query('SELECT 1 FROM customers WHERE merchant_id = $1 AND id = $2', [merchant, id])).rowCount) {
           throw new ApiError(404, 'Customer not found');
         }
+        if (method === 'GET') {
+          const paging = page(searchParams);
+          const { rows } = await client.query<{ id: string; expires_at: Date }>(`SELECT id, expires_at FROM portal_links
+            WHERE merchant_id = $1 AND customer_id = $2 AND revoked_at IS NULL AND expires_at > now()
+            ORDER BY expires_at DESC, id DESC LIMIT $3 OFFSET $4`, [merchant, id, paging.limit + 1, paging.offset]);
+          return paginated(rows.map((link) => portalLink(baseUrl, encryptionKey, merchant, id.toLowerCase(), link.id, link.expires_at)), paging);
+        }
+        if (method === 'DELETE') {
+          const revoked = await client.query(`UPDATE portal_links SET revoked_at = clock_timestamp()
+            WHERE merchant_id = $1 AND customer_id = $2 AND id = $3 AND revoked_at IS NULL AND expires_at > now()`, [merchant, id, rest[1]]);
+          if (!revoked.rowCount) throw new ApiError(404, 'Portal link invalid or expired');
+          await audit(client, merchant, actor, 'customer.portal_revoked', rest[1]);
+          return null;
+        }
+        const link = createPortalLink(baseUrl, encryptionKey, merchant, id.toLowerCase());
+        await client.query('INSERT INTO portal_links (id, merchant_id, customer_id, expires_at) VALUES ($1, $2, $3, $4)',
+          [link.id, merchant, id, link.expires_at]);
         await audit(client, merchant, actor, 'customer.portal_created', id);
-        return createPortalLink(baseUrl, encryptionKey, merchant, id.toLowerCase());
-      }));
+        return link;
+      });
+      return send(res, method === 'GET' ? 200 : method === 'POST' ? 201 : 204, result);
     }
     if (rest.length) throw new ApiError(404, 'Not found');
     if (collection === 'plans' || collection === 'subscriptions') {
@@ -866,12 +929,20 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     });
     void handle(req, res).catch((error: unknown) => {
       req.resume();
+      const dashboard = req.url?.startsWith('/dashboard/v1/');
+      const localized = dashboard || req.url?.startsWith('/portal/') || req.url?.startsWith('/checkout/');
+      const language = localized
+        ? selectLanguage(null, req.headers.cookie, req.headers['accept-language'])
+        : req.headers['accept-language'] ? selectLanguage(null, undefined, req.headers['accept-language']) : 'en';
+      res.setHeader('Content-Language', res.getHeader('Content-Language') ?? language);
+      res.setHeader('Vary', localized ? 'Accept-Language, Cookie' : 'Accept-Language');
+      const responseLanguage = res.getHeader('Content-Language') === 'en' ? 'en' : 'pt-BR';
       if (error instanceof ApiError) {
         if (error.status === 429 && !res.hasHeader('Retry-After')) res.setHeader('Retry-After', 60);
-        return send(res, error.status, { error: error.message, code: error.code });
+        return send(res, error.status, { error: apiMessage(error.message, responseLanguage), code: error.code });
       }
       log?.({ event: 'request_error', request_id: requestId });
-      return send(res, 500, { error: 'Internal error' });
+      return send(res, 500, { error: apiMessage('Internal error', responseLanguage) });
     });
   });
 }

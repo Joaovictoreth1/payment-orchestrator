@@ -67,6 +67,12 @@ const schemas = {
     coupon_code: nullable(text), dunning_at: nullable(timestamp),
     next_bill_at: nullable(timestamp), status: { enum: ['active', 'past_due', 'canceled'] }, cancel_at_period_end: { type: 'boolean' } }),
   Error: shape({ error: text, code: text }, ['error']),
+  PortalLink: shape({ id, url: { ...text, format: 'uri' }, expires_at: timestamp }, ['id', 'url', 'expires_at']),
+  ReportSettings: shape({ cadence: nullable({ enum: ['weekly', 'monthly'] }), next_at: nullable(timestamp) }, ['cadence', 'next_at']),
+  CustomerSearchHit: shape({ id, screen: { const: 'customers' }, name: text, email: { ...text, format: 'email' } }, ['id', 'screen', 'name', 'email']),
+  PaymentSearchHit: shape({ id, screen: { enum: ['charges', 'payment-links'] }, amount_cents: { ...amount, minimum: 0 }, status: { enum: statuses } },
+    ['id', 'screen', 'amount_cents', 'status']),
+  DashboardSearch: shape({ items: { type: 'array', items: { anyOf: [ref('CustomerSearchHit'), ref('PaymentSearchHit')] } } }, ['items']),
 };
 
 type Route = {
@@ -167,9 +173,42 @@ export function openApi() {
       },
     };
   }
+  const dashboardOperation = (summary: string, code: number, output: object | null, parameters: object[] = [], input?: object) => ({
+    summary, parameters, security: [{ dashboardSession: [] }],
+    ...(input ? { requestBody: { required: true, content: jsonContent(input) } } : {}),
+    responses: {
+      [code]: { description: 'Resposta da operação', ...(output ? { content: jsonContent(output) } : {}) },
+      default: { description: 'Erro da API', content: jsonContent(ref('Error')) },
+    },
+  });
+  const customerId = { name: 'id', in: 'path', required: true, schema: id };
+  const merchantId = { name: 'X-Merchant-Id', in: 'header', required: true, schema: id };
+  paths['/dashboard/v1/search'] = {
+    get: dashboardOperation('Buscar cobranças, links e clientes deste lojista', 200, ref('DashboardSearch'), [
+      { name: 'q', in: 'query', description: 'Sem resultados para termos com menos de dois caracteres.', schema: { ...text, maxLength: 128 } },
+    ]),
+  };
+  paths['/dashboard/v1/report-settings'] = {
+    get: dashboardOperation('Consultar a frequência do relatório por e-mail', 200, ref('ReportSettings')),
+    put: dashboardOperation('Alterar a frequência do relatório por e-mail (proprietário ou administrador)', 200, ref('ReportSettings'), [merchantId],
+      shape({ cadence: nullable({ enum: ['weekly', 'monthly'] }) }, ['cadence'])),
+  };
+  paths['/dashboard/v1/customers/{id}/portal'] = {
+    get: dashboardOperation('Listar links ativos para o portal (proprietário ou administrador)', 200, paged(ref('PortalLink')), [
+      customerId,
+      { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100, default: 25 } },
+      { name: 'offset', in: 'query', schema: { type: 'integer', minimum: 0, maximum: 1_000_000, default: 0 } },
+    ]),
+    post: dashboardOperation('Criar um link de portal válido por uma hora (proprietário ou administrador)', 201, ref('PortalLink'), [customerId, merchantId]),
+  };
+  paths['/dashboard/v1/customers/{id}/portal/{linkId}'] = {
+    delete: dashboardOperation('Revogar um link de portal (proprietário ou administrador)', 204, null,
+      [customerId, { name: 'linkId', in: 'path', required: true, schema: id }, merchantId]),
+  };
   return {
     openapi: '3.1.0', info: { title: 'Orquestrador de Pagamentos', version: '1.0.0', description: 'API de pagamentos sandbox. Valores em centavos de BRL.' },
     security: [{ bearerAuth: [] }], paths,
-    components: { schemas, securitySchemes: { bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'sk_test_...' } } },
+    components: { schemas, securitySchemes: { bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'sk_test_...' },
+      dashboardSession: { type: 'apiKey', in: 'cookie', name: 'payment_session' } } },
   };
 }

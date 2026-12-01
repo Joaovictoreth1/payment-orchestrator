@@ -1,3 +1,4 @@
+import { message } from './dashboard-language.ts';
 import { useState } from 'react';
 
 const examples = {
@@ -30,7 +31,7 @@ with urlopen(req) as res:
 };
 const verify = `import { createHmac, timingSafeEqual } from 'node:crypto';
 
-// rawBody: Buffer original, antes de interpretar o JSON.
+// rawBody: the original Buffer before parsing JSON.
 function verifyWebhook(rawBody, header, secret) {
   const match = /^t=(\\d+),v1=([a-f0-9]{64})$/.exec(header ?? '');
   if (!match || Math.abs(Date.now() / 1000 - Number(match[1])) > 300) return false;
@@ -39,26 +40,26 @@ function verifyWebhook(rawBody, header, secret) {
   return timingSafeEqual(expected, Buffer.from(match[2], 'hex'));
 }
 
-// Passe o cabeçalho X-Payment-Signature e o segredo do endpoint
-// ao chamar verifyWebhook. Deduplicate pelo id do evento.`;
+// Pass the X-Payment-Signature header and endpoint secret
+// to verifyWebhook. Deduplicate by event ID.`;
 
 export function Quickstart({ copy }) {
   const [language, setLanguage] = useState('curl');
   return <>
     <section className="panel records stack">
-      <h2>1. Crie uma cobrança Pix</h2>
-      <p>Gere uma chave de teste em Chaves de API. Use-a apenas no seu servidor; o exemplo mostra um valor fictício.</p>
-      <div className="actions" role="group" aria-label="Linguagem do exemplo">{Object.keys(examples).map((option) => <button className="secondary"
+      <h2>{message('1. Create a Pix payment')}</h2>
+      <p>{message('Generate a test key under API keys. Use it only on your server; this example uses a placeholder.')}</p>
+      <div className="actions" role="group" aria-label={message('Sample language')}>{Object.keys(examples).map((option) => <button className="secondary"
         key={option} aria-pressed={language === option} onClick={() => setLanguage(option)}>{option}</button>)}</div>
       <pre tabIndex="0"><code>{examples[language]}</code></pre>
-      <button className="secondary" onClick={() => copy(examples[language])}>Copiar exemplo {language}</button>
-      <p className="muted">Abra o checkout_url retornado e simule o pagamento. Reutilize a chave de idempotência somente ao repetir a mesma operação.</p>
+      <button className="secondary" onClick={() => copy(examples[language])}>{message('Copy example') + " "}{language}</button>
+      <p className="muted">{message('Open the returned checkout_url and simulate payment. Reuse the idempotency key only when retrying the same operation.')}</p>
     </section>
     <section className="panel records stack">
-      <h2>2. Valide a assinatura do webhook</h2>
-      <p>Cadastre um endpoint HTTPS em Webhooks. Guarde o segredo da assinatura no servidor e valide o corpo bruto antes de ler o evento.</p>
+      <h2>{message('2. Verify the webhook signature')}</h2>
+      <p>{message('Register an HTTPS endpoint under Webhooks. Keep the signing secret on your server and verify the raw body before reading the event.')}</p>
       <pre tabIndex="0"><code>{verify}</code></pre>
-      <button className="secondary" onClick={() => copy(verify)}>Copiar verificação HMAC</button>
+      <button className="secondary" onClick={() => copy(verify)}>{message('Copy HMAC verifier')}</button>
     </section>
   </>;
 }
