@@ -8,7 +8,7 @@ const shape = (properties: object, required: string[] = []) => ({ type: 'object'
 const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
 const nullable = (schema: object) => ({ anyOf: [schema, { type: 'null' }] });
 const paged = (schema: object) => shape({ items: { type: 'array', items: schema }, next_offset: nullable({ type: 'integer' }) }, ['items', 'next_offset']);
-const statuses = ['processing', 'pending', 'approved', 'declined', 'unknown', 'partially_refunded', 'refunded'];
+const statuses = ['processing', 'pending', 'approved', 'declined', 'unknown', 'partially_refunded', 'refunded', 'requires_review'];
 const paymentFields = { amount_cents: amount, method: { enum: ['PIX', 'CARD'] }, provider: { enum: ['sandbox', 'mercado_pago'] } };
 const payment = {
   ...shape({

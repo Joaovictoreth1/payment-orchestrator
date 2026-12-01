@@ -35,6 +35,7 @@ export async function portalPage(db: Pool, merchant: string, customer: string) {
     readBranding(db, merchant),
   ]);
   const statuses: Record<string, string> = { processing: 'Em processamento', pending: 'Pendente', approved: 'Aprovada', declined: 'Recusada',
+    requires_review: 'Em análise',
     partially_refunded: 'Parcialmente reembolsada', refunded: 'Reembolsada', unknown: 'Sem confirmação', active: 'Ativa', past_due: 'Em atraso', canceled: 'Cancelada' };
   const billing = subscriptions.rows.map((row) => `<li><div><strong>${escapeHtml(row.name)}</strong>
       <small>${statuses[row.status]}${row.cancel_at_period_end && row.status !== 'canceled' ? ' · Cancelamento agendado' : ''}</small></div>

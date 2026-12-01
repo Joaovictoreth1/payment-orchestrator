@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import type { Pool, PoolClient } from 'pg';
 import { apiScopes, authenticateKey, authenticateSession, createApiKey, digest, login, session, signup, type ApiScope, type Role } from './auth.ts';
 import { brandBadge, brandStyles, readBranding, readableBrandText, saveBranding, validateBranding } from './branding.ts';
-import { applyResult, createCharge, publicCharge, type Charge, type Providers } from './charges.ts';
+import { applyResult, createCharge, publicCharge, reviewCharge, type Charge, type Providers } from './charges.ts';
 import { couponCode, couponFields, saveCoupon } from './coupons.ts';
 import { transaction } from './db.ts';
 import { listDisputes, openDispute, updateDispute } from './disputes.ts';
@@ -18,6 +18,7 @@ import { createPortalLink, portalPage, verifyPortal } from './portal.ts';
 import { sandboxCheckoutUrl, validMercadoSignature, validSandboxCheckout, type MercadoPago } from './providers.ts';
 import { limiter } from './rate-limit.ts';
 import { publicRefund, refundCharge } from './refunds.ts';
+import { riskRules, saveRiskRules, validateRiskRules } from './risk.ts';
 import { createSubscription, planFields, scheduleCancellation, subscriptionFields } from './subscriptions.ts';
 import { acceptInvite, audit, changeMember, createInvite, type Actor } from './teams.ts';
 import { confirmTotp, startTotp, verifyTotp } from './totp.ts';
@@ -146,6 +147,7 @@ function authCookie(req: IncomingMessage) {
 function checkout(res: ServerResponse, charge: Charge, brand: Awaited<ReturnType<typeof readBranding>>) {
   const amount = (charge.amount_cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
   const message = { pending: 'Aguardando pagamento', processing: 'Preparando cobrança', approved: 'Pagamento aprovado', declined: 'Pagamento recusado', unknown: 'Status desconhecido',
+    requires_review: 'Pagamento em análise',
     partially_refunded: 'Pagamento parcialmente reembolsado', refunded: 'Pagamento reembolsado' }[charge.status];
   const buttons = charge.status === 'pending' ? `<form method="post">
     <button name="outcome" value="approved">${charge.method === 'PIX' ? 'Simular Pix pago' : 'Simular aprovação'}</button>
@@ -388,6 +390,26 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
 
     const [collection, id, ...rest] = resource.split('/');
     if (id !== undefined && !uuid.test(id)) throw new ApiError(404, 'Not found');
+    if (auth && resource === 'risk-rules') {
+      if (auth.role === 'viewer') throw new ApiError(403, 'Admin or owner role required');
+      if (method === 'GET') return send(res, 200, { rules: await riskRules(db, merchant) });
+      if (method === 'PUT') {
+        const rules = validateRiskRules((await json(req, ['rules'])).rules);
+        if (!rules) throw new ApiError(400, 'Invalid risk rules');
+        if (!await saveRiskRules(db, merchant, actor, rules)) throw new ApiError(403, 'Admin or owner role required');
+        return send(res, 200, { rules });
+      }
+    }
+    if (auth && (collection === 'charges' || collection === 'payment-links') && id && rest.join('/') === 'review' && method === 'POST') {
+      const { outcome } = await json(req, ['outcome']);
+      if (outcome !== 'approve' && outcome !== 'decline') throw new ApiError(400, 'Invalid review outcome');
+      const result = await reviewCharge(db, providers, merchant, id, actor, outcome, encryptionKey, baseUrl);
+      if (result.error === 'forbidden') throw new ApiError(403, 'Admin or owner role required');
+      if (result.error === 'missing') throw new ApiError(404, 'Not found');
+      if (result.error === 'state') throw new ApiError(409, 'Operation is not awaiting risk review');
+      if (!result.charge) throw new ApiError(503, 'Provider disabled or unavailable');
+      return send(res, 200, chargeResponse(result.charge));
+    }
     if (collection === 'invoices' && id && !rest.length && method === 'GET') {
       const invoice = await findInvoice(db, id, merchant);
       if (!invoice) throw new ApiError(404, 'Not found');
@@ -676,7 +698,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         const { charge, created, conflict, customerMissing } = await createCharge(db, providers, merchant, key, {
           kind, amount_cents: amount, method: paymentMethod, provider, payer_email: payer,
           customer_id: customer,
-        }, encryptionKey, baseUrl);
+        }, encryptionKey, baseUrl, actor, ip ?? null);
         if (conflict) throw new ApiError(409, 'Idempotency key already used with another request');
         if (customerMissing) throw new ApiError(404, 'Customer not found');
         if (!charge) throw new ApiError(503, 'Provider disabled or unavailable');

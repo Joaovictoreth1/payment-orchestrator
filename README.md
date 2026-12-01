@@ -61,6 +61,12 @@ O [SDK TypeScript](sdk/README.md) cobre as operações centrais da API. Com a ap
 - Cada pagamento aprovado, inclusive de assinatura, gera uma fatura de teste numerada por lojista. Baixe-a nos detalhes da cobrança ou por `GET /api/v1/invoices/{id}` usando o ID da cobrança. Quando há endereço para comprovante, o e-mail inclui um link assinado válido por 30 dias. A fatura não tem valor fiscal.
 - Em **Marca do checkout**, o proprietário configura nome, cor e logotipo HTTPS do checkout e do portal. O texto usa a cor preta ou branca que oferece maior contraste. O navegador busca o logotipo sem enviar o endereço da página como referência; o servidor não baixa imagens externas.
 
+### Regras de risco no sandbox
+
+Em **Risco**, administradores e proprietários podem bloquear ou enviar para análise por valor mínimo, domínio exato do e-mail ou frequência por e-mail, IP ou cliente. Nas cobranças e links criados pelo painel ou API, um bloqueio tem prioridade sobre a análise. A frequência conta tentativas anteriores de novas operações, inclusive recusadas; reenvios idempotentes não contam. Para o e-mail, usa-se o pagador quando disponível ou o e-mail do cliente associado. Tentativas sem o dado da regra não correspondem à condição.
+
+As operações em `requires_review` não são enviadas ao provedor até um administrador ou proprietário aprovar a análise nos detalhes da operação. Bloqueios, análise e decisões emitem eventos `charge.risk_blocked`, `charge.requires_review`, `charge.review_approved` ou `charge.review_declined` nos webhooks e aparecem na auditoria. Chaves de API não podem editar regras nem decidir análises. As cobranças automáticas de assinaturas não passam por este fluxo.
+
 Chaves existentes mantêm acesso completo. No painel, selecione `read` para consultas gerais, `charges:write` para cobranças e links, `refunds:write` para reembolsos, `customers:write` para cadastro de clientes, `billing:write` para planos, assinaturas e cupons ou `webhooks:read` para listar endpoints em `GET /api/v1/webhook-endpoints` sem expor segredos. Os escopos são independentes; operações de escrita não concedem leitura. Uma chave sem o escopo necessário recebe `403 insufficient_scope`; uma chave expirada não autentica. Configurar endpoints e reenviar entregas continua sendo exclusivo do painel.
 
 ### Cupons, retentativas e portal

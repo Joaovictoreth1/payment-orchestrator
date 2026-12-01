@@ -125,13 +125,18 @@ const eventLabels = {
   webhook_delivered: 'Webhook entregue', webhook_failed: 'Falha na entrega do webhook',
   'dispute.opened': 'Contestação aberta', 'dispute.evidence_submitted': 'Evidência enviada',
   'dispute.won': 'Contestação ganha', 'dispute.lost': 'Contestação perdida',
+  risk_blocked: 'Bloqueada por regra de risco', review_approved: 'Análise aprovada', review_declined: 'Análise recusada',
 };
 
-export function PaymentDetails({ row, copy, onRefund, onDispute }) {
+export function PaymentDetails({ row, copy, onRefund, onDispute, onReview, busy }) {
   const paid = ['approved', 'partially_refunded', 'refunded'].includes(row.status);
   const contestable = row.provider === 'sandbox' && paid && row.amount_cents > row.refunded_cents && !row.pending_refund_cents;
   return <>
     <div className="detail-total"><strong>{currency(row.amount_cents)}</strong>{createElement(Badge, { status: row.status })}</div>
+    {onReview && row.status === 'requires_review' && <div className="actions">
+      <button className="primary" disabled={busy} onClick={() => onReview(row, 'approve')}>Aprovar análise</button>
+      <button className="danger" disabled={busy} onClick={() => onReview(row, 'decline')}>Recusar análise</button>
+    </div>}
     <dl className="detail-list">
       <div><dt>ID da operação</dt><dd><code>{row.id}</code><button className="text-button" onClick={() => copy(row.id)}>Copiar ID</button></dd></div>
       <div><dt>Método</dt><dd>{methods[row.method]}</dd></div>

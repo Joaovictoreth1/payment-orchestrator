@@ -7,11 +7,13 @@ import { queueMail } from './email.ts';
 import { invoiceLink } from './invoices.ts';
 import type { Payment, Provider, ProviderResult, Status } from './providers.ts';
 import { sandboxCheckoutUrl } from './providers.ts';
+import { evaluateRisk, recordRiskSignals, riskOperator } from './risk.ts';
+import { audit, type Actor } from './teams.ts';
 import { queueEvent } from './webhooks.ts';
 
 export type Charge = Payment & {
   merchant_id: string; kind: 'charge' | 'payment_link'; provider: 'sandbox' | 'mercado_pago';
-  status: Status | 'partially_refunded' | 'refunded'; checkout_url: string | null; provider_id: string | null;
+  status: Status | 'partially_refunded' | 'refunded' | 'requires_review'; checkout_url: string | null; provider_id: string | null;
   customer_id: string | null; refunded_cents: number;
   created_at: Date; updated_at: Date;
 };
@@ -30,7 +32,7 @@ export async function applyResult(db: Pool, charge: Charge, result: ProviderResu
       'SELECT * FROM charges WHERE id = $1 AND merchant_id = $2 FOR UPDATE', [charge.id, charge.merchant_id],
     );
     const old = locked.rows[0];
-    if (!old || ['approved', 'declined', 'partially_refunded', 'refunded'].includes(old.status)
+    if (!old || ['approved', 'declined', 'partially_refunded', 'refunded', 'requires_review'].includes(old.status)
       || (result.status === 'unknown' && old.status !== 'processing')) return old;
     const { rows } = await client.query<Charge>(`
       UPDATE charges SET status = $3, provider_id = COALESCE($4, provider_id),
@@ -96,7 +98,8 @@ export async function createSandboxBillingCharge(client: PoolClient, baseUrl: st
   return charge;
 }
 
-export async function createCharge(db: Pool, providers: Providers, merchant: string, key: string, input: ChargeInput, encryptionKey: Buffer, baseUrl: string) {
+export async function createCharge(db: Pool, providers: Providers, merchant: string, key: string, input: ChargeInput,
+  encryptionKey: Buffer, baseUrl: string, actor: Actor, ip: string | null) {
   const hash = digest(JSON.stringify(input));
   const { charge, created, conflict, customerMissing } = await transaction(db, async (client) => {
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`${merchant}:${key}`]);
@@ -105,21 +108,31 @@ export async function createCharge(db: Pool, providers: Providers, merchant: str
       JOIN charges c ON c.id = i.charge_id AND c.merchant_id = i.merchant_id
       WHERE i.merchant_id = $1 AND i.key = $2`, [merchant, key]);
     if (existing.rows[0]) return { charge: existing.rows[0], created: false, conflict: existing.rows[0].request_hash !== hash };
-    if (input.customer_id && !(await client.query('SELECT 1 FROM customers WHERE merchant_id = $1 AND id = $2', [merchant, input.customer_id])).rowCount) {
-      return { customerMissing: true };
-    }
+    const customer = input.customer_id && (await client.query<{ email: string }>(
+      'SELECT email FROM customers WHERE merchant_id = $1 AND id = $2', [merchant, input.customer_id])).rows[0];
+    if (input.customer_id && !customer) return { customerMissing: true };
     if (!providers[input.provider]) return {};
+    const risk = await evaluateRisk(client, merchant, encryptionKey, {
+      amount: input.amount_cents, email: input.payer_email ?? (customer ? customer.email : null), ip, customer: input.customer_id,
+    });
+    const status = risk.decision === 'block' ? 'declined' : risk.decision === 'review' ? 'requires_review' : 'processing';
     const { rows } = await client.query<Charge>(`
       INSERT INTO charges (id, merchant_id, amount_cents, method, provider, kind, status, payer_email, customer_id)
-      VALUES ($1, $2, $3, $4, $5, $6, 'processing', $7, $8) RETURNING *`,
-    [randomUUID(), merchant, input.amount_cents, input.method, input.provider, input.kind, input.payer_email, input.customer_id ?? null]);
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
+    [randomUUID(), merchant, input.amount_cents, input.method, input.provider, input.kind, status, input.payer_email, input.customer_id ?? null]);
+    await recordRiskSignals(client, merchant, rows[0].id, risk);
     await client.query('INSERT INTO idempotency_keys VALUES ($1, $2, $3, $4)', [merchant, key, hash, rows[0].id]);
     await recordEvent(client, merchant, rows[0].id, 'created');
     await queueEvent(client, merchant, 'charge.created', publicCharge(rows[0]));
+    if (risk.decision) await publishRisk(client, rows[0], actor, risk.decision === 'block' ? 'risk_blocked' : 'requires_review');
     return { charge: rows[0], created: true };
   });
-  if (!charge || !created) return { charge, created, conflict, customerMissing };
-  await transaction(db, (client) => recordEvent(client, merchant, charge.id, 'provider_submitted', { provider: charge.provider }));
+  if (!charge || !created || charge.status !== 'processing') return { charge, created, conflict, customerMissing };
+  return { charge: await submitCharge(db, providers, charge, encryptionKey, baseUrl), created };
+}
+
+async function submitCharge(db: Pool, providers: Providers, charge: Charge, encryptionKey: Buffer, baseUrl: string) {
+  await transaction(db, (client) => recordEvent(client, charge.merchant_id, charge.id, 'provider_submitted', { provider: charge.provider }));
   const provider = providers[charge.provider]!;
   let result: ProviderResult;
   try {
@@ -127,7 +140,31 @@ export async function createCharge(db: Pool, providers: Providers, merchant: str
   } catch {
     result = { status: 'unknown' };
   }
-  return { charge: await applyResult(db, charge, result, encryptionKey, baseUrl), created };
+  return applyResult(db, charge, result, encryptionKey, baseUrl);
+}
+
+async function publishRisk(client: PoolClient, charge: Charge, actor: Actor, event: string) {
+  await recordEvent(client, charge.merchant_id, charge.id, event);
+  await audit(client, charge.merchant_id, actor, 'charge.' + event, charge.id);
+  await queueEvent(client, charge.merchant_id, 'charge.' + event, publicCharge(charge));
+}
+
+export async function reviewCharge(db: Pool, providers: Providers, merchant: string, id: string, actor: Actor,
+  outcome: 'approve' | 'decline', encryptionKey: Buffer, baseUrl: string) {
+  const result = await transaction(db, async (client) => {
+    if (!await riskOperator(client, merchant, actor)) return { error: 'forbidden' as const };
+    const charge = (await client.query<Charge>('SELECT * FROM charges WHERE merchant_id = $1 AND id = $2 FOR UPDATE', [merchant, id])).rows[0];
+    if (!charge) return { error: 'missing' as const };
+    if (charge.status !== 'requires_review') return { error: 'state' as const };
+    if (outcome === 'approve' && !providers[charge.provider]) return { error: 'provider' as const };
+    const status = outcome === 'approve' ? 'processing' : 'declined';
+    const { rows: [updated] } = await client.query<Charge>(`UPDATE charges SET status = $3, updated_at = now()
+      WHERE merchant_id = $1 AND id = $2 RETURNING *`, [merchant, id, status]);
+    await publishRisk(client, updated, actor, outcome === 'approve' ? 'review_approved' : 'review_declined');
+    return { charge: updated };
+  });
+  if (!result.charge || outcome !== 'approve') return result;
+  return { charge: await submitCharge(db, providers, result.charge, encryptionKey, baseUrl) };
 }
 
 export async function reconcileOne(db: Pool, providers: Providers, encryptionKey: Buffer, baseUrl: string) {
