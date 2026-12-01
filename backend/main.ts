@@ -8,6 +8,7 @@ import { configureSandboxLedger, runScheduledPayout, scheduledPayoutMerchants } 
 import { createMetrics } from './metrics.ts';
 import { MercadoPago, sandbox } from './providers.ts';
 import { reconcileRefundOne } from './refunds.ts';
+import { queueScheduledReport } from './reports.ts';
 import { createSaasServer } from './saas.ts';
 import { billSubscriptionOne, retrySubscriptionOne } from './subscriptions.ts';
 import { parseTrustProxy } from './trusted-proxy.ts';
@@ -82,7 +83,7 @@ const worker = setInterval(() => {
   if (working) return;
   working = Promise.allSettled([deliverOne(db, encryptionKey), reconcileOne(db, providers, encryptionKey, baseUrl), reconcileRefundOne(db, providers),
     billSubscriptionOne(db, baseUrl, encryptionKey), sendMailOne(db, encryptionKey, mail), retrySubscriptionOne(db, baseUrl, encryptionKey),
-    sweepPayouts(), expireBoletoOne(db, encryptionKey, baseUrl), sweepRateLimits()])
+    sweepPayouts(), expireBoletoOne(db, encryptionKey, baseUrl), sweepRateLimits(), queueScheduledReport(db, encryptionKey)])
     .then((results) => {
       if (results.some(({ status }) => status === 'rejected')) log({ event: 'worker_error' });
       else metrics.tick();

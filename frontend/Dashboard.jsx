@@ -391,7 +391,10 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
         {data && screen === 'coupons' && createElement(Coupons, { data,
           create: canWrite ? () => show({ kind: 'coupon', title: 'Novo cupom' }) : null,
           edit: canWrite ? (row) => show({ kind: 'coupon', title: 'Editar cupom', row }) : null })}
-        {data && screen === 'ledger' && createElement(Ledger, { data, busy, onPayout: canWrite ? submitPayout : null })}
+        {data && screen === 'ledger' && createElement(Ledger, { data, busy, onPayout: canWrite ? submitPayout : null,
+          onReport: canWrite ? (cadence) => run(async () => {
+            await write('report-settings', { method: 'PUT', data: { cadence } }); reload(); notify('Frequência salva.');
+          }) : null })}
         {data && screen === 'recipients' && createElement(Recipients, { data, busy, onCreate: canWrite ? (name) => run(async () => {
           await write('recipients', { method: 'POST', data: { name } }); reload(); notify('Recebedor cadastrado.');
         }) : null })}

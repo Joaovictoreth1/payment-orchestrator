@@ -534,4 +534,11 @@ export const migrations = [
     WHERE revoked_at IS NULL;
   CREATE INDEX subscriptions_customer_created ON subscriptions (merchant_id, customer_id, created_at DESC, id DESC);
   ` },
+  { version: 1013, sql: `
+  CREATE TABLE merchant_reports (
+    merchant_id uuid PRIMARY KEY REFERENCES merchants ON DELETE CASCADE,
+    cadence text NOT NULL CHECK (cadence IN ('weekly','monthly')), next_at timestamptz NOT NULL
+  );
+  CREATE INDEX merchant_reports_due ON merchant_reports (next_at, merchant_id);
+  ` },
 ];
