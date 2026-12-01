@@ -39,7 +39,10 @@ export async function createSubscription(db: Pool, merchant: string, plan: strin
 }
 
 export async function scheduleCancellation(db: Pool, merchant: string, id: string, customer?: string) {
-  return transaction(db, async (client) => {
+  return transaction(db, (client) => scheduleCancellationInTransaction(client, merchant, id, customer));
+}
+
+export async function scheduleCancellationInTransaction(client: PoolClient, merchant: string, id: string, customer?: string) {
     const { rows: [subscription] } = await client.query<Subscription>(`
       UPDATE subscriptions SET cancel_at_period_end = true WHERE merchant_id = $1 AND id = $2
         AND ($3::uuid IS NULL OR customer_id = $3) AND NOT cancel_at_period_end AND status <> 'canceled' RETURNING ${subscriptionFields}`, [merchant, id, customer ?? null]);
@@ -48,7 +51,6 @@ export async function scheduleCancellation(db: Pool, merchant: string, id: strin
        AND ($3::uuid IS NULL OR customer_id = $3)`, [merchant, id, customer ?? null])).rows[0];
     await queueEvent(client, merchant, 'subscription.cancel_scheduled', subscription, null);
     return subscription;
-  });
 }
 
 async function closeOpenCharge(client: PoolClient, merchant: string, chargeId: string) {

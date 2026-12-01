@@ -14,7 +14,7 @@ import { findInvoice, invoicePdf, verifyInvoiceLink } from './invoices.ts';
 import { balance, createPayout, statement } from './ledger.ts';
 import { authorizedMetric, createMetrics } from './metrics.ts';
 import { matchPublicRoute, openApi, scopeFor } from './openapi.ts';
-import { createPortalLink, portalPage, verifyPortal } from './portal.ts';
+import { activePortalLink, createPortalLink, portalLink, portalPage, verifyPortal } from './portal.ts';
 import { sandboxCheckoutUrl, validMercadoSignature, validSandboxCheckout, type MercadoPago } from './providers.ts';
 import { databaseLimiter, limiter } from './rate-limit.ts';
 import { publicRefund, refundCharge } from './refunds.ts';
@@ -23,7 +23,7 @@ import { revenueAnalytics } from './revenue.ts';
 import { languageLinks, selectLanguage, type Language } from './language.ts';
 import { boletoDetails, pixCode, pixSvg } from './sandbox-payment.ts';
 import { createRecipient, listRecipients, validateSplits } from './splits.ts';
-import { createSubscription, planFields, scheduleCancellation, subscriptionFields } from './subscriptions.ts';
+import { createSubscription, planFields, scheduleCancellation, scheduleCancellationInTransaction, subscriptionFields } from './subscriptions.ts';
 import { acceptInvite, audit, changeMember, createInvite, type Actor } from './teams.ts';
 import { confirmTotp, startTotp, verifyTotp } from './totp.ts';
 import { clientIp, type parseTrustProxy } from './trusted-proxy.ts';
@@ -213,11 +213,27 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         if (req.headers.origin !== baseUrl) throw new ApiError(403, 'Invalid origin');
         const id = new URLSearchParams(await read(req, 'application/x-www-form-urlencoded')).get('subscription_id');
         if (!id || !uuid.test(id)) throw new ApiError(400, 'Invalid subscription_id');
-        if (!await scheduleCancellation(db, context.merchant, id, context.customer)) throw new ApiError(404, 'Subscription not found');
-        res.setHeader('Location', path);
+        await transaction(db, async (client) => {
+          if (!await activePortalLink(client, context)) throw new ApiError(404, 'Portal link invalid or expired');
+          if (!await scheduleCancellationInTransaction(client, context.merchant, id, context.customer)) throw new ApiError(404, 'Subscription not found');
+        });
+        const redirect = new URLSearchParams();
+        for (const name of ['lang', 'charges_page', 'subscriptions_page']) {
+          const value = searchParams.get(name);
+          if (value !== null && /^(?:en|pt-BR|\d{1,4})$/.test(value)) redirect.set(name, value);
+        }
+        res.setHeader('Location', path + (redirect.size ? '?' + redirect : ''));
         return send(res, 303, null);
       }
-      const html = await portalPage(db, context.merchant, context.customer, language);
+      const portalPageNumber = (param: string) => {
+        const value = searchParams.get(param) ?? '0';
+        if (!/^\d{1,4}$/.test(value)) throw new ApiError(400, 'Invalid pagination');
+        return Number(value);
+      };
+      const html = await transaction(db, async (client) => {
+        if (await activePortalLink(client, context)) return await portalPage(client, context.merchant, context.customer, language,
+          portalPageNumber('charges_page'), portalPageNumber('subscriptions_page'));
+      });
       if (!html) throw new ApiError(404, 'Portal link invalid or expired');
       return send(res, 200, html, media.html, 'strict-origin', true);
     }
@@ -582,17 +598,37 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         return send(res, 204, null);
       }
     }
-    if (dashboard && collection === 'customers' && method === 'POST' && id && rest.length === 1 && rest[0] === 'portal') {
-      return send(res, 201, await transaction(db, async (client) => {
+    if (dashboard && collection === 'customers' && id && rest[0] === 'portal'
+      && (rest.length === 1 && (method === 'GET' || method === 'POST')
+        || rest.length === 2 && method === 'DELETE' && uuid.test(rest[1]))) {
+      const result = await transaction(db, async (client) => {
         const allowed = await client.query(`SELECT 1 FROM merchant_members WHERE merchant_id = $1 AND user_id = $2
           AND role IN ('owner','admin') FOR SHARE`, [merchant, actor.id]);
         if (!allowed.rowCount) throw new ApiError(403, 'Admin or owner role required');
         if (!(await client.query('SELECT 1 FROM customers WHERE merchant_id = $1 AND id = $2', [merchant, id])).rowCount) {
           throw new ApiError(404, 'Customer not found');
         }
+        if (method === 'GET') {
+          const paging = page(searchParams);
+          const { rows } = await client.query<{ id: string; expires_at: Date }>(`SELECT id, expires_at FROM portal_links
+            WHERE merchant_id = $1 AND customer_id = $2 AND revoked_at IS NULL AND expires_at > now()
+            ORDER BY expires_at DESC, id DESC LIMIT $3 OFFSET $4`, [merchant, id, paging.limit + 1, paging.offset]);
+          return paginated(rows.map((link) => portalLink(baseUrl, encryptionKey, merchant, id.toLowerCase(), link.id, link.expires_at)), paging);
+        }
+        if (method === 'DELETE') {
+          const revoked = await client.query(`UPDATE portal_links SET revoked_at = clock_timestamp()
+            WHERE merchant_id = $1 AND customer_id = $2 AND id = $3 AND revoked_at IS NULL AND expires_at > now()`, [merchant, id, rest[1]]);
+          if (!revoked.rowCount) throw new ApiError(404, 'Portal link invalid or expired');
+          await audit(client, merchant, actor, 'customer.portal_revoked', rest[1]);
+          return null;
+        }
+        const link = createPortalLink(baseUrl, encryptionKey, merchant, id.toLowerCase());
+        await client.query('INSERT INTO portal_links (id, merchant_id, customer_id, expires_at) VALUES ($1, $2, $3, $4)',
+          [link.id, merchant, id, link.expires_at]);
         await audit(client, merchant, actor, 'customer.portal_created', id);
-        return createPortalLink(baseUrl, encryptionKey, merchant, id.toLowerCase());
-      }));
+        return link;
+      });
+      return send(res, method === 'GET' ? 200 : method === 'POST' ? 201 : 204, result);
     }
     if (rest.length) throw new ApiError(404, 'Not found');
     if (collection === 'plans' || collection === 'subscriptions') {

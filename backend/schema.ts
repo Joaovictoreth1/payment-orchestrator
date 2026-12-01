@@ -524,4 +524,14 @@ export const migrations = [
   );
   CREATE INDEX rate_limit_windows_expiry ON rate_limit_windows (expires_at);
   ` },
+  { version: 1012, sql: `
+  CREATE TABLE portal_links (
+    id uuid PRIMARY KEY, merchant_id uuid NOT NULL, customer_id uuid NOT NULL,
+    expires_at timestamptz NOT NULL, revoked_at timestamptz,
+    FOREIGN KEY (merchant_id, customer_id) REFERENCES customers (merchant_id, id) ON DELETE CASCADE
+  );
+  CREATE INDEX portal_links_customer ON portal_links (merchant_id, customer_id, expires_at DESC, id DESC)
+    WHERE revoked_at IS NULL;
+  CREATE INDEX subscriptions_customer_created ON subscriptions (merchant_id, customer_id, created_at DESC, id DESC);
+  ` },
 ];

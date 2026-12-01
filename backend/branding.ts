@@ -1,4 +1,4 @@
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { transaction } from './db.ts';
 import { audit, type Actor } from './teams.ts';
 
@@ -32,7 +32,7 @@ export function readableBrandText(color: string) {
   return (luma + 0.05) / 0.05 >= 1.05 / (luma + 0.05) ? '#000' : '#fff';
 }
 
-export async function readBranding(db: Pool, merchant: string) {
+export async function readBranding(db: Pool | PoolClient, merchant: string) {
   const { rows } = await db.query<Branding>('SELECT display_name, logo_url, color FROM merchant_branding WHERE merchant_id = $1', [merchant]);
   return rows[0] ?? defaultBranding;
 }

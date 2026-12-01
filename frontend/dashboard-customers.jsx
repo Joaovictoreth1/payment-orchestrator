@@ -18,12 +18,31 @@ export function Customers({ data, open, onCreate }) {
   </section>;
 }
 
-export function CustomerDetails({ row, issuePortal, copy, busy }) {
+export function CustomerDetails({ row, merchantId, managePortal, copy, busy }) {
   const [offset, setOffset] = useState(0);
   const [result, setResult] = useState(null);
   const [portal, setPortal] = useState(null);
+  const [portalOffset, setPortalOffset] = useState(0);
+  const [portalRevision, setPortalRevision] = useState(0);
   const [portalError, setPortalError] = useState('');
   const [issuing, setIssuing] = useState(false);
+  const portalPath = `customers/${row.id}/portal`;
+  useEffect(() => {
+    if (!managePortal) return;
+    const controller = new AbortController();
+    api(`${portalPath}?offset=${portalOffset}&limit=10`, { signal: controller.signal, merchantId })
+      .then((links) => { if (!controller.signal.aborted) setPortal(links); })
+      .catch((error) => { if (!controller.signal.aborted) setPortalError(error.message); });
+    return () => controller.abort();
+  }, [portalPath, portalOffset, portalRevision, managePortal, merchantId]);
+  async function changeLink(path, method) {
+    setIssuing(true); setPortalError('');
+    try {
+      await api(path, { method, merchantId });
+      setPortalOffset(0);
+      setPortalRevision((value) => value + 1);
+    } catch (error) { setPortalError(error.message); } finally { setIssuing(false); }
+  }
   useEffect(() => {
     if (!offset) return;
     const controller = new AbortController();
@@ -38,15 +57,21 @@ export function CustomerDetails({ row, issuePortal, copy, busy }) {
   const charges = !offset ? row.charges : current?.charges;
   return <>
     <h3>{row.name}</h3>
-    {issuePortal && <div className="stack">
-      <button className="secondary" disabled={busy || issuing} onClick={async () => {
-        setIssuing(true); setPortalError('');
-        try { setPortal(await issuePortal()); } catch (error) { setPortalError(error.message); } finally { setIssuing(false); }
-      }}>Gerar link do portal</button>
+    {managePortal && <div className="stack">
+      <button className="secondary" disabled={busy || issuing} onClick={() => changeLink(portalPath, 'POST')}>Gerar link do portal</button>
       {portalError && <p role="alert" className="notice error">{portalError}</p>}
-      {portal && <><p className="muted">Expira em {dateTime(portal.expires_at)}. Compartilhe apenas com este cliente.</p>
-        <div className="actions"><button className="secondary" onClick={() => copy(portal.url)}>Copiar link do portal</button>
-          <a href={portal.url} target="_blank" rel="noreferrer">Abrir portal</a></div></>}
+      {portal && <><h4>Links ativos do portal</h4>
+        {portal.items.length ? <><p className="muted">Compartilhe apenas com este cliente.</p>
+          <ul className="integration-list">{portal.items.map((link) => <li key={link.id}>
+            <span>Expira em {dateTime(link.expires_at)}</span>
+            <div className="actions"><button className="secondary" onClick={() => copy(link.url)}>Copiar link do portal</button>
+              <a href={link.url} target="_blank" rel="noreferrer">Abrir portal</a>
+              <button className="secondary" disabled={busy || issuing} onClick={() => changeLink(`${portalPath}/${link.id}`, 'DELETE')}>Revogar link</button>
+            </div></li>)}</ul></> : <p className="muted">Nenhum link ativo.</p>}
+        {(portalOffset > 0 || portal.next_offset !== null) && <div className="actions">
+          <button className="secondary" disabled={!portalOffset} onClick={() => setPortalOffset(portalOffset - 10)}>Anterior</button>
+          <button className="secondary" disabled={portal.next_offset === null} onClick={() => setPortalOffset(portal.next_offset)}>Próxima</button>
+        </div>}</>}
     </div>}
     <dl className="detail-list">
       <div><dt>E-mail</dt><dd>{row.email}</dd></div>

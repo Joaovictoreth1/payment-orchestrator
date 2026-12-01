@@ -20,9 +20,9 @@ test('portal capabilities expire at their deadline and reject a different signin
   const key = randomBytes(32);
   const [merchant, customer] = [randomUUID(), randomUUID()];
   const now = Date.now();
-  const { url, expires_at } = createPortalLink('https://example.test', key, merchant, customer, now);
+  const { url, expires_at, id } = createPortalLink('https://example.test', key, merchant, customer, now);
   const token = new URL(url).pathname.split('/').at(-1)!;
-  assert.deepEqual(verifyPortal(key, token, now), { merchant, customer });
+  assert.deepEqual(verifyPortal(key, token, now), { merchant, customer, id });
   assert.equal(verifyPortal(key, token, expires_at.getTime()), undefined);
   assert.equal(verifyPortal(randomBytes(32), token, now), undefined);
 });
@@ -119,6 +119,25 @@ test('merchant coupons, dunning and portal preserve tenant and customer boundari
   assert.equal((await cancel(otherSub.id)).status, 404);
   assert.equal((await cancel(subscription.id)).status, 303);
   assert.match(await (await fetch(origin + portalPath)).text(), /Cancelamento agendado/);
+  const links = 'customers/' + buyer.id + '/portal';
+  const secondPortal = await create(links, {});
+  assert.notEqual(portal.url, secondPortal.url);
+  const list = async () => (await (await request(links)).json()).items.map(({ id }: { id: string }) => id).sort();
+  assert.deepEqual(await list(), [portal.id, secondPortal.id].sort());
+  assert.equal((await request('customers/' + another.id + '/portal/' + portal.id, 'DELETE')).status, 404);
+  assert.equal((await request(links + '/' + portal.id, 'DELETE')).status, 204);
+  assert.deepEqual(await list(), [secondPortal.id]);
+  assert.equal((await fetch(origin + portalPath)).status, 404);
+  assert.equal((await cancel(subscription.id)).status, 404);
+  const secondPath = origin + new URL(secondPortal.url).pathname;
+  assert.equal((await fetch(secondPath)).status, 200);
+  await db.query(`INSERT INTO charges (id, merchant_id, customer_id, amount_cents, method, provider, kind, status)
+    SELECT gen_random_uuid(), $1, $2, 7777, 'PIX', 'sandbox', 'charge', 'pending' FROM generate_series(1, 10)`,
+  [merchant, buyer.id]);
+  const firstPage = await (await fetch(secondPath)).text();
+  assert.match(firstPage, /charges_page=1/);
+  assert.doesNotMatch(firstPage, /15,00/);
+  assert.match(await (await fetch(secondPath + '?charges_page=1')).text(), /15,00/);
 
   const checkout = async (id: string, outcome: string) => fetch(origin + new URL((await charge(id)).checkout_url).pathname, {
     method: 'POST', body: new URLSearchParams({ outcome }),
