@@ -1,205 +1,317 @@
 import { createElement, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { api, loadScreen } from './dashboard-api.jsx';
+import { emptyFilters, readDashboardUrl, validateAccess, writeDashboardUrl } from './dashboard-data.ts';
+import { FieldError, fieldErrorProps, focusInvalid, Skeleton, ToastStack } from './dashboard-feedback.jsx';
+import { Deliveries, Integrations, Payload } from './dashboard-integrations.jsx';
+import { Overview } from './dashboard-overview.jsx';
+import { PaymentDetails, PaymentForm, Payments } from './dashboard-payments.jsx';
 import './dashboard.css';
 
-const money = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
-const labels = { processing: 'Em processamento', pending: 'Pendente', approved: 'Aprovada', declined: 'Recusada', unknown: 'Em reconciliação' };
-const tabs = {
-  charges: 'Cobranças', 'payment-links': 'Links de pagamento', 'api-keys': 'Chaves de API',
-  'webhook-endpoints': 'Endpoints de webhook', 'webhook-deliveries': 'Entregas',
+const navigation = [
+  ['OPERAÇÃO', [['overview', 'Visão geral', 'grid'], ['charges', 'Cobranças', 'wallet'], ['payment-links', 'Links', 'link']]],
+  ['DESENVOLVEDOR', [['api-keys', 'Chaves de API', 'key'], ['webhook-endpoints', 'Webhooks', 'webhook'], ['webhook-deliveries', 'Entregas', 'list']]],
+  ['PREFERÊNCIAS', [['settings', 'Configurações', 'settings']]],
+];
+const labels = Object.fromEntries(navigation.flatMap(([, items]) => items.map(([key, label]) => [key, label])));
+const paths = {
+  grid: 'M3 3h7v7H3zm11 0h7v7h-7zM3 14h7v7H3zm11 0h7v7h-7z',
+  wallet: 'M3 6h18v13H3zM3 10h18M7 15h4',
+  link: 'M10 14l4-4m-6 6-1 1a4 4 0 0 1-6-6l5-5a4 4 0 0 1 6 0m0 12a4 4 0 0 0 6 0l5-5a4 4 0 0 0-6-6l-1 1',
+  key: 'M14 13a5 5 0 1 0-5-5v1L3 15v6h5v-3h3v-3l2-2zM15 7h1',
+  webhook: 'M12 2v7m0 0-6 4m6-4 6 4M6 13v7m12-7v7M3 20h6m6 0h6',
+  list: 'M8 5h13M8 12h13M8 19h13M3 5h1M3 12h1M3 19h1',
+  settings: 'M12 2v4m0 12v4M2 12h4m12 0h4M5 5l3 3m8 8 3 3M19 5l-3 3m-8 8-3 3m7-9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z',
 };
-
-async function api(path, { method = 'GET', data, key } = {}) {
-  const response = await fetch(`/dashboard/v1/${path}`, {
-    method,
-    headers: { ...(data ? { 'Content-Type': 'application/json' } : {}), ...(key ? { 'Idempotency-Key': key } : {}) },
-    body: data ? JSON.stringify(data) : undefined,
-  });
-  if (response.status === 204) return null;
-  const result = await response.json();
-  if (!response.ok) throw Object.assign(new Error(result.error ?? 'Não foi possível concluir a operação.'), { status: response.status });
-  return result;
+function icon(name) {
+  return <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]} /></svg>;
 }
 
 function Access({ onAccess }) {
   const [signup, setSignup] = useState(false);
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
+  const [errors, setErrors] = useState({});
   async function submit(event) {
     event.preventDefault();
-    const { email, password } = Object.fromEntries(new FormData(event.currentTarget));
-    setBusy(true);
     setMessage('');
+    const form = event.currentTarget;
+    const { email, password } = Object.fromEntries(new FormData(form));
+    const invalid = validateAccess(email, password, signup);
+    setErrors(invalid);
+    if (Object.values(invalid).some(Boolean)) { focusInvalid(form, invalid); return; }
+    setBusy(true);
     try {
-      await api(signup ? 'signup' : 'login', { method: 'POST', data: { email, password } });
+      await api(signup ? 'signup' : 'login', { method: 'POST', data: { email: email.trim(), password } });
       onAccess(await api('me'));
-    } catch (error) {
-      setMessage(error.message);
-    } finally {
-      setBusy(false);
-    }
+    } catch (error) { setMessage(error.message); } finally { setBusy(false); }
   }
-  return <section className="panel login">
-    <h2>{signup ? 'Criar conta de lojista' : 'Acessar o painel'}</h2>
-    <form onSubmit={submit}>
-      <label>E-mail<input name="email" type="email" autoComplete="username" maxLength={254} required /></label>
-      <label>Senha<input name="password" type="password" autoComplete={signup ? 'new-password' : 'current-password'} minLength={signup ? 12 : 1} maxLength={128} required /></label>
-      <button disabled={busy}>{signup ? 'Criar conta' : 'Entrar'}</button>
-    </form>
-    <button type="button" className="secondary" disabled={busy} onClick={() => { setSignup(!signup); setMessage(''); }}>
-      {signup ? 'Já tenho uma conta' : 'Criar uma conta'}
-    </button>
-    {message && <p role="alert" className="notice error">{message}</p>}
-  </section>;
+  return <main className="access">
+    <div className="access-intro">
+      <p className="eyebrow">ORQUESTRADOR / PAGAMENTOS</p>
+      <h1>Seu controle de pagamentos começa aqui.</h1><p>Gerencie cobranças, links e integrações em um ambiente seguro de testes.</p>
+      <span className="badge">SANDBOX · SEM DINHEIRO REAL</span>
+    </div>
+    <section className="panel"><h2>{signup ? 'Criar conta de lojista' : 'Acessar o painel'}</h2>
+      <form className="stack" onSubmit={submit} noValidate>
+        <label>E-mail<input name="email" type={signup ? 'email' : 'text'} inputMode="email" autoComplete="username" maxLength={254} required {...fieldErrorProps('email', errors)} />
+          {createElement(FieldError, { name: 'email', message: errors.email })}</label>
+        <label>Senha<input name="password" type="password" autoComplete={signup ? 'new-password' : 'current-password'} minLength={signup ? 12 : 1}
+          maxLength={128} required {...fieldErrorProps('password', errors, signup ? 'password-hint' : undefined)} />
+          {createElement(FieldError, { name: 'password', message: errors.password })}</label>
+        {signup && <p id="password-hint" className="muted">Use pelo menos 12 caracteres.</p>}
+        <button className="primary" disabled={busy}>{signup ? 'Criar conta' : 'Entrar'}</button>
+      </form>
+      <button className="text-button" disabled={busy} onClick={() => { setSignup(!signup); setMessage(''); setErrors({}); }}>{signup ? 'Já tenho uma conta' : 'Criar uma conta'}</button>
+      {message && <p role="alert" className="notice error">{message}</p>}
+    </section>
+  </main>;
 }
 
-function ChargeDetails({ charge }) {
-  return <div className="record">
-    <p><strong>{money.format(charge.amount_cents / 100)}</strong> · {charge.method} · {labels[charge.status]}</p>
-    <p>ID: <code>{charge.id}</code></p>
-    <p>Provedor: {charge.provider} · {new Date(charge.created_at).toLocaleString('pt-BR')}</p>
-    {charge.checkout_url && <a href={charge.checkout_url} target="_blank" rel="noreferrer">Abrir checkout de teste</a>}
-  </div>;
+function Dialog({ title, children, onClose, drawer, busy }) {
+  const ref = useRef(null);
+  const heading = useRef(null);
+  useEffect(() => {
+    const dialog = ref.current;
+    const opener = document.activeElement;
+    dialog.showModal();
+    return () => {
+      dialog.close();
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+    };
+  }, []);
+  useEffect(() => { heading.current?.focus(); }, [title]);
+  return <dialog ref={ref} className={drawer ? 'drawer' : ''} aria-labelledby="dialog-heading" onCancel={(event) => {
+    event.preventDefault();
+    if (!busy) onClose();
+  }}>
+    <div className="dialog-body"><div className="section-header"><h2 ref={heading} id="dialog-heading" tabIndex="-1">{title}</h2>
+      <button className="secondary" aria-label="Fechar janela" onClick={onClose} disabled={busy}>×</button></div>
+      {children}</div>
+  </dialog>;
 }
 
-function Workspace({ merchant, onLogout }) {
-  const [tab, setTab] = useState('charges');
-  const [offset, setOffset] = useState(0);
+function Settings({ merchant, theme, setTheme }) {
+  return <section className="panel records"><h2>Preferências do painel</h2>
+    <dl className="detail-list"><div><dt>Conta</dt><dd>{merchant.email}</dd></div><div><dt>Idioma</dt><dd>Português (Brasil)</dd></div>
+      <div><dt>Moeda</dt><dd>Real brasileiro (BRL)</dd></div></dl>
+    <fieldset><legend>Aparência</legend><p className="muted">A preferência é salva neste navegador.</p>
+      <div className="actions">{[['light', 'Claro'], ['dark', 'Escuro'], ['system', 'Sistema']].map(([value, label]) => <button
+        className="secondary" type="button" key={value} aria-pressed={theme === value} onClick={() => setTheme(value)}>{label}</button>)}</div>
+    </fieldset></section>;
+}
+
+const stateFromLocation = () => readDashboardUrl(new URLSearchParams(location.search));
+
+function Workspace({ merchant, onLogout, theme, setTheme }) {
+  const [view, setView] = useState(stateFromLocation);
+  const { screen, selected } = view;
+  const [mobile, setMobile] = useState(false);
   const [revision, setRevision] = useState(0);
-  const [list, setList] = useState(null);
+  const [result, setResult] = useState(null);
+  const [modal, setModal] = useState(null);
   const [detail, setDetail] = useState(null);
-  const [metrics, setMetrics] = useState([]);
-  const [message, setMessage] = useState('');
-  const [secret, setSecret] = useState('');
+  const [error, setError] = useState('');
+  const [toasts, setToasts] = useState([]);
   const [busy, setBusy] = useState(false);
-  const [method, setMethod] = useState('PIX');
-  const [provider, setProvider] = useState('sandbox');
   const retry = useRef(new Map());
-  const paymentTab = tab === 'charges' || tab === 'payment-links';
+  const heading = useRef(null);
+  const menu = useRef(null);
 
   useEffect(() => {
-    let live = true;
-    Promise.all([api(`${tab}?offset=${offset}`), api('metrics')]).then(([data, totals]) => {
-      if (live) {
-        setList(data);
-        setMetrics(totals);
-      }
-    }).catch((error) => {
-      if (live) setMessage(error.message);
+    function restore() {
+      setView(stateFromLocation());
+      setModal(null); setMobile(false); setError('');
+    }
+    window.addEventListener('popstate', restore);
+    return () => window.removeEventListener('popstate', restore);
+  }, []);
+  useEffect(() => {
+    const controller = new AbortController();
+    loadScreen(screen, controller.signal).then((data) => {
+      if (!controller.signal.aborted) setResult({ screen, data });
+    }).catch((failure) => {
+      if (!controller.signal.aborted) setResult({ screen, error: failure.message });
     });
-    return () => { live = false; };
-  }, [tab, offset, revision]);
+    return () => controller.abort();
+  }, [screen, revision]);
+  useEffect(() => {
+    if (!selected) return;
+    const controller = new AbortController();
+    api(`${screen}/${selected}`, { signal: controller.signal }).then((row) => {
+      if (!controller.signal.aborted) setDetail({ screen, selected, row });
+    }).catch((failure) => {
+      if (!controller.signal.aborted) setDetail({ screen, selected, error: failure.message });
+    });
+    return () => controller.abort();
+  }, [screen, selected, revision]);
+  useEffect(() => {
+    if (!toasts.length) return;
+    const timer = setTimeout(() => setToasts((items) => items.filter((item) => item.expires > Date.now())),
+      Math.max(0, toasts[0].expires - Date.now()));
+    return () => clearTimeout(timer);
+  }, [toasts]);
 
-  const rows = list?.items ?? list ?? [];
-  const approved = metrics.find((entry) => entry.status === 'approved');
+  function notify(message) {
+    const item = { id: crypto.randomUUID(), message, expires: Date.now() + 6000 };
+    setToasts((items) => [...items.slice(-3), item]);
+  }
+  function dismiss(id) { setToasts((items) => items.filter((item) => item.id !== id)); }
+  function navigate(update, push = false) {
+    const url = new URL(location.href);
+    url.search = writeDashboardUrl(url.searchParams, update(stateFromLocation())).toString();
+    if (url.href !== location.href) history[push ? 'pushState' : 'replaceState'](null, '', url);
+    setView((previous) => {
+      const next = readDashboardUrl(url.searchParams);
+      if (Object.keys(next.filters).every((key) => next.filters[key] === previous.filters[key])) next.filters = previous.filters;
+      return next;
+    });
+  }
+  function go(next) {
+    setMobile(false);
+    if (next !== screen) {
+      setResult(null); setModal(null); setError('');
+      navigate(() => ({ screen: next, filters: emptyFilters, page: 0, selected: '' }), true);
+    }
+    heading.current?.focus();
+  }
   function reload() { setRevision((value) => value + 1); }
-  function changeTab(value) {
-    setList(null); setDetail(null); setSecret(''); setMessage(''); setOffset(0); setTab(value);
+  function show(value) { setError(''); setModal(value); }
+  async function run(action) {
+    setBusy(true); setError('');
+    try { await action(); } catch (failure) { setError(failure.message); } finally { setBusy(false); }
   }
-  async function perform(work) {
-    setBusy(true); setMessage('');
-    try {
-      await work();
-    } catch (error) {
-      setMessage(error.message);
-    } finally {
-      setBusy(false);
-    }
+  async function copy(text) {
+    try { await navigator.clipboard.writeText(text); notify('Copiado para a área de transferência.'); }
+    catch { notify('Não foi possível copiar automaticamente. Selecione e copie o texto.'); }
   }
-  function create(event) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const values = new FormData(form);
-    const data = paymentTab ? {
-      amount_cents: Number(values.get('amount_cents')), method, provider,
-      ...(method === 'PIX' && provider === 'mercado_pago' ? { payer_email: values.get('payer_email') } : {}),
-    } : Object.fromEntries(values);
-    const fingerprint = JSON.stringify([tab, data]);
-    let key;
-    if (paymentTab) {
-      key = retry.current.get(fingerprint) ?? crypto.randomUUID();
-      retry.current.set(fingerprint, key);
-    }
-    void perform(async () => {
-      const result = await api(tab, { method: 'POST', data, key });
+  function openPayment(row) {
+    setError(''); setDetail(null);
+    navigate((current) => ({ ...current, selected: row.id }), true);
+  }
+  function createPayment(resource) {
+    show({ kind: 'payment', resource, title: resource === 'charges' ? 'Nova cobrança' : 'Novo link de pagamento' });
+  }
+  function submitPayment(data) {
+    const resource = modal.resource;
+    const fingerprint = JSON.stringify([resource, data]);
+    const key = retry.current.get(fingerprint) ?? crypto.randomUUID();
+    retry.current.set(fingerprint, key);
+    void run(async () => {
+      const row = await api(resource, { method: 'POST', key, data });
       retry.current.delete(fingerprint);
-      if (paymentTab) setDetail(result);
-      else { setSecret(result.key ?? result.secret); form.reset(); }
-      setOffset(0);
+      notify('Operação criada no sandbox.');
+      setDetail({ screen: resource, selected: row.id, row: { ...row, idempotency_key: key } });
+      setModal(null);
+      navigate((current) => ({ ...current, screen: resource, selected: row.id }), true);
       reload();
     });
   }
-  return <>
-    <section className="panel">
-      <div className="section-header">
-        <h2>{merchant.email}</h2>
-        <button className="secondary" disabled={busy} onClick={() => perform(async () => {
-          await api('logout', { method: 'POST' });
-          onLogout();
-        })}>Sair</button>
-      </div>
-      <dl className="totals">
-        <div><dt>Total de cobranças e links</dt><dd>{metrics.reduce((total, row) => total + row.count, 0)}</dd></div>
-        <div><dt>Aprovadas</dt><dd>{approved?.count ?? 0} · {money.format(Number(approved?.amount_cents ?? 0) / 100)}</dd></div>
-      </dl>
-    </section>
-    <nav aria-label="Áreas do painel" className="topics">
-      {Object.entries(tabs).map(([value, label]) => <button type="button" className="secondary" key={value}
-        aria-pressed={tab === value} disabled={busy} onClick={() => changeTab(value)}>{label}</button>)}
-    </nav>
-    <section className="panel">
-      <div className="section-header"><h2>{tabs[tab]}</h2>
-        <button className="secondary" disabled={busy} onClick={() => perform(async () => {
-          if (detail) setDetail(await api(`${tab}/${detail.id}`));
-          reload();
-        })}>Atualizar</button>
-      </div>
-      {message && <p role="alert" className="notice error">{message}</p>}
-      {tab !== 'webhook-deliveries' && <form key={tab} className="create-form" onSubmit={create}>
-        {paymentTab ? <>
-          <label>Valor em centavos<input name="amount_cents" type="number" min="1" max="100000000" required /></label>
-          <label>Método<select value={method} onChange={(event) => setMethod(event.target.value)}><option value="PIX">Pix</option><option value="CARD">Cartão</option></select></label>
-          <label>Provedor<select value={provider} onChange={(event) => setProvider(event.target.value)}><option value="sandbox">Sandbox local</option><option value="mercado_pago">Mercado Pago (teste)</option></select></label>
-          {provider === 'mercado_pago' && method === 'PIX' && <label>E-mail de teste do pagador<input name="payer_email" type="email" maxLength={254} required /></label>}
-        </> : tab === 'api-keys'
-          ? <label>Nome da chave<input name="name" maxLength={80} required /></label>
-          : <label>URL HTTPS do endpoint<input name="url" type="url" maxLength={2048} required /></label>}
-        <button disabled={busy}>{paymentTab ? 'Criar no sandbox' : 'Criar'}</button>
-      </form>}
-      {secret && <p role="status" className="notice success">Copie agora; não será exibido novamente: <code>{secret}</code></p>}
-      {detail && createElement(ChargeDetails, { charge: detail })}
-      {list === null ? <p role="status">Carregando…</p> : rows.length === 0 ? <p className="empty">Nenhum registro.</p> :
-        <ul className="saas-list">{rows.map((row) => <li key={row.id}>
-          {paymentTab ? <>
-            <span>{money.format(row.amount_cents / 100)} · {row.method} · {labels[row.status]}</span>
-            <button className="secondary" disabled={busy} onClick={() => perform(async () => setDetail(await api(`${tab}/${row.id}`)))}>Detalhes</button>
-          </> : tab === 'webhook-deliveries' ? <span>
-            {row.event.type} · {row.attempts} tentativa(s) · {row.delivered_at ? 'Entregue' : row.disabled_at ? 'Desativada' : row.attempts >= 6 ? 'Esgotada' : 'Aguardando'} {row.last_error && `· ${row.last_error}`} · <code>{row.id}</code>
-          </span> : <>
-            <span>{row.name ? `${row.name} · ${row.prefix}…` : row.url} {row.revoked_at || row.disabled_at ? '· Inativo' : ''}</span>
-            {!row.revoked_at && !row.disabled_at && <button className="secondary" disabled={busy} onClick={() => perform(async () => {
-              await api(`${tab}/${row.id}`, { method: 'DELETE' }); setSecret(''); reload();
-            })}>{tab === 'api-keys' ? 'Revogar' : 'Desativar'}</button>}
-          </>}
-        </li>)}</ul>}
-      <div className="topics">
-        {offset > 0 && <button className="secondary" onClick={() => setOffset(offset - 25)}>Anterior</button>}
-        {list?.next_offset != null && <button className="secondary" onClick={() => setOffset(list.next_offset)}>Próxima</button>}
-      </div>
-    </section>
-  </>;
+  function submitIntegration(event) {
+    event.preventDefault();
+    const form = Object.fromEntries(new FormData(event.currentTarget));
+    void run(async () => {
+      const row = await api(screen, { method: 'POST', data: form });
+      setModal({ kind: 'secret', title: screen === 'api-keys' ? 'Sua nova chave de API' : 'Seu segredo de assinatura', secret: row.key ?? row.secret });
+      reload();
+    });
+  }
+  const keys = screen === 'api-keys';
+  const current = result?.screen === screen ? result : null;
+  const data = current?.data;
+  const selectedDetail = detail?.screen === screen && detail.selected === selected ? detail : null;
+  const activeModal = modal ?? (selected ? { kind: 'detail', title: 'Detalhes da operação' } : null);
+  function closeModal() {
+    if (selected && !modal) navigate((current) => ({ ...current, selected: '' }));
+    show(null);
+  }
+  function toggleMenu() {
+    if (mobile) { setMobile(false); return; }
+    setMobile(true);
+    requestAnimationFrame(() => document.querySelector('.sidebar [aria-pressed="true"]')?.focus());
+  }
+  return <div className="app" onKeyDown={(event) => {
+    if (event.key === 'Escape' && mobile) { setMobile(false); menu.current?.focus(); }
+  }}>
+    <a className="skip-link" href="#painel">Ir para o conteúdo</a>
+    <aside className={mobile ? 'sidebar sidebar-open' : 'sidebar'} id="navigation">
+      <div className="brand"><span className="brand-icon" aria-hidden="true">O</span><div>Orquestrador<small>PAYMENT WORKSPACE</small></div></div>
+      <nav aria-label="Áreas do painel">{navigation.map(([group, entries]) => <div className="nav-group" key={group}>
+        <p>{group}</p>{entries.map(([value, label, symbol]) => <button className="secondary nav-button" key={value}
+          aria-pressed={screen === value} onClick={() => go(value)}>{icon(symbol)}{label}</button>)}</div>)}</nav>
+      <div className="sidebar-footer"><span className="badge">SANDBOX</span><p>Operações de teste, sem transações reais.</p></div>
+    </aside>
+    <div className="workspace">
+      <header className="topbar">
+        <button ref={menu} className="secondary menu-button" aria-expanded={mobile} aria-controls="navigation" onClick={toggleMenu}>☰ Menu</button>
+        <span className="breadcrumb">Workspace <span>/</span> {labels[screen]}</span>
+        <div className="profile"><span className="badge"><span aria-hidden="true">●</span> Sandbox</span>
+          <span className="avatar" aria-hidden="true">{merchant.email.slice(0, 2).toUpperCase()}</span>
+          <span className="merchant" title={merchant.email}>{merchant.email}</span>
+          <button className="secondary" disabled={busy} onClick={() => run(async () => { await api('logout', { method: 'POST' }); onLogout(); })}>Sair</button></div>
+      </header>
+      <main id="painel" className="content" tabIndex="-1">
+        <div className="page-title"><div><p className="eyebrow">PAINEL DO LOJISTA</p><h1 ref={heading} tabIndex="-1">{labels[screen]}</h1></div>
+          {screen !== 'settings' && <button className="secondary" onClick={reload}>↻ Atualizar</button>}</div>
+        {!activeModal && error && <p role="alert" className="notice error">{error}</p>}
+        {!current && createElement(Skeleton, { overview: screen === 'overview' })}
+        {current?.error && <p className="notice error" role="alert">Não foi possível carregar. {current.error} Tente atualizar.</p>}
+        {data && screen === 'overview' && createElement(Overview, { data, onCharges: () => go('charges'), onCreate: () => createPayment('charges') })}
+        {data && ['charges', 'payment-links'].includes(screen) && createElement(Payments, { key: screen, data, screen, copy, open: openPayment, onCreate: () => createPayment(screen),
+          filters: view.filters, index: view.page,
+          onFilter: (key, value) => navigate((current) => current.screen === screen
+            ? { ...current, filters: { ...current.filters, [key]: value }, page: 0 } : current),
+          onPage: (page) => navigate((current) => ({ ...current, page }), true),
+          onReset: () => navigate((current) => ({ ...current, filters: emptyFilters, page: 0 })),
+        })}
+        {data && ['api-keys', 'webhook-endpoints'].includes(screen) && createElement(Integrations, { data, screen, onCreate: () => show({ kind: 'integration', title: keys ? 'Nova chave de API' : 'Novo endpoint' }),
+          onRemove: (row) => show({ kind: 'confirm', title: keys ? 'Revogar chave?' : 'Desativar endpoint?', row }), onDeliveries: () => go('webhook-deliveries') })}
+        {data && screen === 'webhook-deliveries' && createElement(Deliveries, { data, open: (row) => show({ kind: 'payload', title: 'Payload da entrega', row }) })}
+        {data && screen === 'settings' && createElement(Settings, { merchant, theme, setTheme })}
+        <footer>ORQUESTRADOR <span>·</span> Ambiente de testes</footer>
+      </main>
+    </div>
+    {activeModal && createElement(Dialog, { title: activeModal.title, drawer: ['detail', 'payment', 'payload'].includes(activeModal.kind), onClose: closeModal, busy },
+      error && <p role="alert" className="notice error">{error}</p>,
+      activeModal.kind === 'payment' && createElement(PaymentForm, { disabled: busy, onSubmit: submitPayment }),
+      activeModal.kind === 'detail' && (selectedDetail?.row ? createElement(PaymentDetails, { row: selectedDetail.row, copy })
+        : selectedDetail?.error ? <p role="alert" className="notice error">{selectedDetail.error}</p> : createElement(Skeleton, { compact: true })),
+      activeModal.kind === 'payload' && createElement(Payload, { row: modal.row, copy }),
+      activeModal.kind === 'integration' && <form className="stack" onSubmit={submitIntegration}>
+        {keys ? <label>Nome da chave<input name="name" required maxLength={80} /></label> : <label>URL HTTPS do endpoint<input name="url" type="url" required maxLength={2048} /></label>}
+        <button className="primary" disabled={busy}>Criar {keys ? 'chave' : 'endpoint'}</button></form>,
+      activeModal.kind === 'secret' && <><p className="info">Salve este valor agora. Ele não poderá ser exibido novamente.</p>
+        <p><code className="secret">{modal.secret}</code></p><button className="primary" onClick={() => copy(modal.secret)}>Copiar segredo</button></>,
+      activeModal.kind === 'confirm' && <><p>Esta ação é definitiva. {keys ? 'A integração deixará de autenticar com esta chave.' : 'Este endpoint deixará de receber novos eventos.'}</p>
+        <div className="actions"><button className="secondary" disabled={busy} onClick={() => show(null)}>Cancelar</button>
+          <button className="danger" disabled={busy} onClick={() => run(async () => {
+            await api(`${screen}/${modal.row.id}`, { method: 'DELETE' });
+            show(null); reload(); notify(keys ? 'Chave revogada.' : 'Endpoint desativado.');
+          })}>{keys ? 'Revogar chave' : 'Desativar endpoint'}</button></div></>,
+      createElement(ToastStack, { items: toasts, onDismiss: dismiss, inline: true }))}
+    {!activeModal && createElement(ToastStack, { items: toasts, onDismiss: dismiss })}
+  </div>;
 }
 
 function App() {
   const [merchant, setMerchant] = useState(undefined);
-  useEffect(() => { api('me').then(setMerchant).catch(() => setMerchant(null)); }, []);
-  return <main className="shell saas-shell">
-    <header className="top"><span className="brand">Orquestrador <span>/</span> Pagamentos</span><span className="badge">AMBIENTE DE TESTE</span></header>
-    <section className="intro"><p className="eyebrow">PORTAL DO LOJISTA</p><h1>Pagamentos sandbox</h1><p>Crie cobranças Pix ou cartão, acompanhe resultados e teste integrações sem dados reais.</p></section>
-    {merchant === undefined ? <p role="status">Carregando…</p>
-      : merchant ? createElement(Workspace, { merchant, onLogout: () => setMerchant(null) })
-        : createElement(Access, { onAccess: setMerchant })}
-  </main>;
+  const [error, setError] = useState('');
+  const [theme, setTheme] = useState(() => {
+    try { return localStorage.getItem('dashboard-theme') ?? 'system'; } catch { return 'system'; }
+  });
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try { localStorage.setItem('dashboard-theme', theme); } catch { /* storage may be unavailable */ }
+  }, [theme]);
+  useEffect(() => {
+    api('me').then(setMerchant).catch((failure) => {
+      if (failure.status !== 401) setError('Não foi possível verificar a sessão. Tente entrar novamente.');
+      setMerchant(null);
+    });
+  }, []);
+  if (merchant === undefined) return <p className="initial" role="status">Carregando painel…</p>;
+  return merchant ? createElement(Workspace, { merchant, onLogout: () => setMerchant(null), theme, setTheme })
+    : <>{error && <p className="initial" role="alert">{error}</p>}{createElement(Access, { onAccess: (account) => { setError(''); setMerchant(account); } })}</>;
 }
 
 createRoot(document.getElementById('root')).render(createElement(App));
