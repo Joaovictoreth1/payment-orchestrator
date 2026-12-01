@@ -1,0 +1,94 @@
+import type { Operations } from './types.ts';
+export type { Schemas } from './types.ts';
+
+type Body<K extends keyof Operations> = Operations[K]['body'];
+type Result<K extends keyof Operations> = Operations[K]['result'];
+type Page = { limit?: number; offset?: number };
+
+export class PaymentApiError extends Error {
+  readonly status: number;
+  readonly code?: string;
+  readonly retryAfter: string | null;
+
+  constructor(response: Response, payload?: { error?: string; code?: string }) {
+    super(payload?.error ?? `Payment API returned HTTP ${response.status}`);
+    this.name = 'PaymentApiError';
+    this.status = response.status;
+    this.code = payload?.code;
+    this.retryAfter = response.headers.get('retry-after');
+  }
+}
+
+export function createPaymentClient({ baseUrl, apiKey, fetch: send = globalThis.fetch }:
+{ baseUrl: string; apiKey: string; fetch?: typeof globalThis.fetch }) {
+  const root = new URL('/api/v1/', baseUrl);
+  if (root.protocol !== 'https:' && !(root.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(root.hostname))) {
+    throw new Error('Use HTTPS or a local sandbox URL');
+  }
+  async function request<K extends keyof Operations>(operation: K,
+    { id, page, body, key }: { id?: string; page?: Page; body?: Body<K>; key?: string } = {}): Promise<Result<K>> {
+    const [method, path] = operation.split(' ');
+    if (path.includes('{id}') && (!id || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id))) {
+      throw new Error('Expected a UUID');
+    }
+    const url = new URL(path.replace('{id}', () => id ?? ''), root);
+    if (page?.limit !== undefined) url.searchParams.set('limit', String(page.limit));
+    if (page?.offset !== undefined) url.searchParams.set('offset', String(page.offset));
+    const response = await send(url, { method, redirect: 'error', headers: {
+      Authorization: `Bearer ${apiKey}`,
+      ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+      ...(key === undefined ? {} : { 'Idempotency-Key': key }),
+    }, body: body === undefined ? undefined : JSON.stringify(body) });
+    if (!response.ok) throw new PaymentApiError(response, await response.json().catch(() => undefined));
+    return (response.status === 204 ? undefined : await response.json()) as Result<K>;
+  }
+  return {
+    charges: {
+      list: (page?: Page) => request('GET charges', { page }),
+      get: (id: string) => request('GET charges/{id}', { id }),
+      create: (body: Body<'POST charges'>, key: string) => request('POST charges', { body, key }),
+    },
+    refunds: {
+      create: (id: string, body: Body<'POST charges/{id}/refunds'>, key: string) => request('POST charges/{id}/refunds', { id, body, key }),
+    },
+    customers: {
+      list: (page?: Page) => request('GET customers', { page }),
+      get: (id: string, page?: Page) => request('GET customers/{id}', { id, page }),
+      create: (body: Body<'POST customers'>) => request('POST customers', { body }),
+    },
+    plans: {
+      list: (page?: Page) => request('GET plans', { page }),
+      get: (id: string) => request('GET plans/{id}', { id }),
+      create: (body: Body<'POST plans'>) => request('POST plans', { body }),
+    },
+    subscriptions: {
+      list: (page?: Page) => request('GET subscriptions', { page }),
+      get: (id: string) => request('GET subscriptions/{id}', { id }),
+      create: (body: Body<'POST subscriptions'>) => request('POST subscriptions', { body }),
+      cancel: (id: string) => request('POST subscriptions/{id}/cancel', { id }),
+    },
+    coupons: {
+      list: (page?: Page) => request('GET coupons', { page }),
+      get: (id: string) => request('GET coupons/{id}', { id }),
+      create: (body: Body<'POST coupons'>) => request('POST coupons', { body }),
+      update: (id: string, body: Body<'PUT coupons/{id}'>) => request('PUT coupons/{id}', { id, body }),
+      archive: (id: string) => request('DELETE coupons/{id}', { id }),
+    },
+  };
+}
+
+export async function verifyWebhookSignature(secret: string, signature: string, body: Uint8Array<ArrayBuffer> | string,
+  { now = Math.floor(Date.now() / 1000), toleranceSeconds = 300 } = {}) {
+  const [, timestamp, digest] = /^t=(\d+),v1=([a-f0-9]{64})$/.exec(signature) ?? [];
+  if (!digest || !Number.isSafeInteger(Number(timestamp)) || !Number.isFinite(now)
+    || !Number.isFinite(toleranceSeconds) || toleranceSeconds < 0 || Math.abs(now - Number(timestamp)) > toleranceSeconds) return false;
+  const encoder = new TextEncoder();
+  const payload = typeof body === 'string' ? encoder.encode(body) : body;
+  const prefix = encoder.encode(`${timestamp}.`);
+  const message = new Uint8Array(prefix.length + payload.length);
+  message.set(prefix);
+  message.set(payload, prefix.length);
+  const mac = Uint8Array.from(digest.match(/../g)!, (pair) => Number.parseInt(pair, 16));
+  const key = await crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']);
+  return crypto.subtle.verify('HMAC', key, mac, message);
+}
