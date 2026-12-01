@@ -381,4 +381,8 @@ export const migrations = [
   ALTER TABLE audit_log DROP CONSTRAINT audit_log_actor_kind_check,
     ADD CONSTRAINT audit_log_actor_kind_check CHECK (actor_kind IN ('user','api_key','system'));
   ` },
+  { version: 1010, sql: `
+  DROP INDEX balance_entries_merchant;
+  CREATE INDEX balance_entries_merchant ON balance_entries (merchant_id, created_at DESC, id DESC);
+  ` },
 ];
