@@ -17,6 +17,7 @@ import { matchPublicRoute, openApi, scopeFor } from './openapi.ts';
 import { activePortalLink, createPortalLink, portalLink, portalPage, verifyPortal } from './portal.ts';
 import { sandboxCheckoutUrl, validMercadoSignature, validSandboxCheckout, type MercadoPago } from './providers.ts';
 import { databaseLimiter, limiter } from './rate-limit.ts';
+import { reportSettings, saveReportSettings } from './reports.ts';
 import { publicRefund, refundCharge } from './refunds.ts';
 import { riskRules, saveRiskRules, validateRiskRules } from './risk.ts';
 import { revenueAnalytics } from './revenue.ts';
@@ -441,6 +442,14 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     }
 
     const [collection, id, ...rest] = resource.split('/');
+    if (auth && resource === 'report-settings' && (method === 'GET' || method === 'PUT')) {
+      if (method === 'PUT') {
+        const { cadence } = await json(req, ['cadence']);
+        if (cadence !== null && cadence !== 'weekly' && cadence !== 'monthly') throw new ApiError(400, 'Invalid report cadence');
+        if (!await saveReportSettings(db, merchant, actor, cadence)) throw new ApiError(403, 'Admin or owner role required');
+      }
+      return send(res, 200, await reportSettings(db, merchant));
+    }
     if (id !== undefined && !uuid.test(id)) throw new ApiError(404, 'Not found');
     if (resource === 'revenue' && method === 'GET') return send(res, 200, await revenueAnalytics(db, merchant));
     if (resource === 'recipients' && method === 'GET') {

@@ -20,8 +20,8 @@ async function collect(path, signal) {
 
 export async function loadScreen(screen, signal) {
   if (screen === 'ledger') {
-    const [entries, balance] = await Promise.all([collect('balance-entries', signal), api('balance', { signal })]);
-    return { ...entries, balance };
+    const [entries, balance, reports] = await Promise.all([collect('balance-entries', signal), api('balance', { signal }), api('report-settings', { signal })]);
+    return { ...entries, balance, reports };
   }
   if (['branding', 'risk-rules', 'revenue'].includes(screen)) return api(screen, { signal });
   if (screen === 'overview') {

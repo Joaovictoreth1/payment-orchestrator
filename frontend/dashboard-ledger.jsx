@@ -22,11 +22,23 @@ function exportStatement(items) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function Ledger({ data, busy, onPayout }) {
+export function Ledger({ data, busy, onPayout, onReport }) {
   const [index, setPage] = useState(0);
   const [invalid, setInvalid] = useState(false);
   const page = Math.min(index, Math.max(0, Math.ceil(data.items.length / 10) - 1));
   return <div className="stack">
+    {onReport && <form className="panel stack" key={data.reports.cadence ?? 'off'} onSubmit={(event) => {
+      event.preventDefault();
+      onReport(new FormData(event.currentTarget).get('cadence') || null);
+    }}>
+      <h2>Relatórios por e-mail</h2>
+      <p className="muted">Resume o extrato e a receita em UTC para o e-mail do lojista.</p>
+      <label>Frequência<select name="cadence" defaultValue={data.reports.cadence ?? ''}>
+        <option value="">Desativado</option><option value="weekly">Semanal</option><option value="monthly">Mensal</option>
+      </select></label>
+      {data.reports.next_at && <p className="muted">Próximo envio: {dateTime(data.reports.next_at)}</p>}
+      <button className="secondary" disabled={busy}>Salvar frequência</button>
+    </form>}
     <section className="panel records"><h2>Saldo sandbox</h2>
       <dl className="detail-list">
         <div><dt>Disponível</dt><dd><strong>{exactMoney(data.balance.available_cents)}</strong></dd></div>
