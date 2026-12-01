@@ -63,9 +63,11 @@ O [SDK TypeScript](sdk/README.md) cobre as operações centrais da API. Com a ap
 
 ### Regras de risco no sandbox
 
-Em **Risco**, administradores e proprietários podem bloquear ou enviar para análise por valor mínimo, domínio exato do e-mail ou frequência por e-mail, IP ou cliente. Nas cobranças e links criados pelo painel ou API, um bloqueio tem prioridade sobre a análise. A frequência conta tentativas anteriores de novas operações, inclusive recusadas; reenvios idempotentes não contam. Para o e-mail, usa-se o pagador quando disponível ou o e-mail do cliente associado. Tentativas sem o dado da regra não correspondem à condição.
+Em **Risco**, administradores e proprietários podem bloquear ou enviar para análise por valor mínimo, domínio exato do e-mail ou frequência por e-mail, IP ou cliente. Nas cobranças e links criados pelo painel ou API, um bloqueio tem prioridade sobre a análise. A frequência conta tentativas anteriores de novas operações, inclusive recusadas; reenvios idempotentes não contam. Para o e-mail, usa-se o pagador quando disponível ou o e-mail do cliente associado. Tentativas sem o dado da regra não correspondem à condição. Se sua integração aceita cobranças sem pagador ou cliente identificado, use também uma regra por IP para contar essas tentativas por endereço.
 
-As operações em `requires_review` não são enviadas ao provedor até um administrador ou proprietário aprovar a análise nos detalhes da operação. Bloqueios, análise e decisões emitem eventos `charge.risk_blocked`, `charge.requires_review`, `charge.review_approved` ou `charge.review_declined` nos webhooks e aparecem na auditoria. Chaves de API não podem editar regras nem decidir análises. As cobranças automáticas de assinaturas não passam por este fluxo.
+As operações em `requires_review` não são enviadas ao provedor até um administrador ou proprietário aprovar a análise nos detalhes da operação. Bloqueios, análise e decisões emitem eventos `charge.risk_blocked`, `charge.requires_review`, `charge.review_approved` ou `charge.review_declined` nos webhooks e aparecem na auditoria. Chaves de API não podem editar regras nem decidir análises.
+
+As cobranças automáticas de assinatura, tanto as cobranças de período quanto as retentativas por inadimplência, não são avaliadas nem contam para a frequência. São geradas sem um IP de pagador. A revisão manual dessas cobranças também exigiria mudar o agendamento de retentativas e o cancelamento, para não substituir uma cobrança em análise nem permitir sua aprovação após o fim da assinatura.
 
 ### Repasses sandbox
 
