@@ -13,6 +13,7 @@ import { createInvite } from '../backend/teams.ts';
 import { validateAccess } from '../frontend/dashboard-data.ts';
 import { totp } from '../backend/totp.ts';
 import { deliverOne } from '../backend/webhooks.ts';
+import { startWorker } from '../backend/worker.ts';
 
 test('TOTP matches the RFC 6238 SHA-1 vectors', () => {
   const secret = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
@@ -40,6 +41,33 @@ test('SMTP connects to an IPv6 literal', async (t) => {
 });
 
 const connection = process.env.TEST_DATABASE_URL;
+
+test('worker advances other jobs while SMTP is in flight and waits for mail at shutdown', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const mail = Promise.withResolvers<void>();
+  let ticks = 0;
+  let sends = 0;
+  const stop = startWorker(async () => { ticks++; }, async () => { sends++; await mail.promise; });
+  try {
+    t.mock.timers.tick(1_000);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(1_000);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(ticks, 2);
+    assert.equal(sends, 1);
+    let stopped = false;
+    const shutdown = stop().then(() => { stopped = true; });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(stopped, false);
+    mail.resolve();
+    await shutdown;
+    assert.equal(stopped, true);
+  } finally {
+    mail.resolve();
+    await stop();
+  }
+});
+
 test('launch routes, account step-up, delivery and health telemetry', { skip: !connection }, async (t) => {
   const schema = 'launch_test_' + randomUUID().replaceAll('-', '');
   const admin = openDatabase(connection!);
