@@ -1,3 +1,4 @@
+import { message } from './dashboard-language.ts';
 import { createElement, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { api, loadScreen } from './dashboard-api.jsx';
@@ -20,23 +21,18 @@ import { AuditLog, InviteAccess, RoleSelect, roles, Team } from './dashboard-tea
 import './dashboard.css';
 
 const navigation = [
-  ['OPERAÇÃO', [['overview', 'Visão geral', 'grid'], ['revenue', 'Receita', 'grid'], ['charges', 'Cobranças', 'wallet'], ['payment-links', 'Links', 'link'], ['customers', 'Clientes', 'people'],
-    ['plans', 'Planos', 'list'], ['subscriptions', 'Assinaturas', 'wallet'], ['coupons', 'Cupons', 'list'],
-    ['ledger', 'Saldo e extrato', 'wallet'], ['recipients', 'Recebedores', 'people'], ['disputes', 'Contestações', 'list'], ['risk-rules', 'Risco', 'list']]],
-  ['DESENVOLVEDOR', [['quickstart', 'Comece aqui', 'start'], ['api-reference', 'Documentação da API', 'start'], ['api-keys', 'Chaves de API', 'key'],
-    ['webhook-endpoints', 'Webhooks', 'webhook'], ['webhook-deliveries', 'Entregas', 'list']]],
-  ['EQUIPE', [['members', 'Equipe', 'people'], ['audit-log', 'Auditoria', 'list']]],
-  ['PREFERÊNCIAS', [['settings', 'Configurações', 'settings'], ['branding', 'Marca do checkout', 'settings']]],
+  [message('OPERATIONS'), [['overview', message('Overview'), 'grid'], ['revenue', message('Revenue'), 'grid'], ['charges', message('Payments'), 'wallet'], ['payment-links', message('Payment links'), 'link'], ['customers', message('Customers'), 'people'],
+    ['plans', message('Plans'), 'list'], ['subscriptions', message('Subscriptions'), 'wallet'], ['coupons', message('Coupons'), 'list'],
+    ['ledger', message('Balance and statement'), 'wallet'], ['recipients', message('Recipients'), 'people'], ['disputes', message('Disputes'), 'list'], ['risk-rules', message('Risk'), 'list']]],
+  [message('DEVELOPER'), [['quickstart', message('Quickstart'), 'start'], ['api-reference', message('API reference'), 'start'], ['api-keys', message('API keys'), 'key'],
+    ['webhook-endpoints', 'Webhooks', 'webhook'], ['webhook-deliveries', message('Deliveries'), 'list']]],
+  [message('TEAM'), [['members', message('Team'), 'people'], ['audit-log', message('Audit log'), 'list']]],
+  [message('PREFERENCES'), [['settings', message('Settings'), 'settings'], ['branding', message('Checkout branding'), 'settings']]],
 ];
 const labels = Object.fromEntries(navigation.flatMap(([, items]) => items.map(([key, label]) => [key, label])));
-const enLabels = { overview: 'Overview', revenue: 'Revenue', charges: 'Payments', 'payment-links': 'Payment links', customers: 'Customers',
-  plans: 'Plans', subscriptions: 'Subscriptions', coupons: 'Coupons', ledger: 'Balance and statement', recipients: 'Recipients', disputes: 'Disputes',
-  'risk-rules': 'Risk', quickstart: 'Quickstart', 'api-reference': 'API reference', 'api-keys': 'API keys', 'webhook-endpoints': 'Webhooks',
-  'webhook-deliveries': 'Deliveries', members: 'Team', 'audit-log': 'Audit log', settings: 'Settings', branding: 'Checkout branding' };
-const enGroups = { OPERAÇÃO: 'OPERATIONS', DESENVOLVEDOR: 'DEVELOPER', EQUIPE: 'TEAM', PREFERÊNCIAS: 'PREFERENCES' };
 
 function LanguageSelect({ language }) {
-  return <label>{language === 'en' ? 'Language' : 'Idioma'}<select value={language} onChange={(event) => {
+  return <label>{language === 'en' ? 'Language' : message('Language')}<select value={language} onChange={(event) => {
     const url = new URL(location.href);
     url.searchParams.set('lang', event.target.value);
     location.assign(url.href);
@@ -61,7 +57,7 @@ function Access({ onAccess, language }) {
   const en = language === 'en';
   const [signup, setSignup] = useState(() => new URLSearchParams(location.search).get('signup') === '1');
   const [stepUp, setStepUp] = useState(false);
-  const [message, setMessage] = useState('');
+  const [accessError, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [errors, setErrors] = useState({});
   async function submit(event) {
@@ -89,25 +85,25 @@ function Access({ onAccess, language }) {
   }
   return <main className="access">
     <div className="access-intro">
-      <a href="/">{en ? '← Home' : '← Página inicial'}</a>
-      <p className="eyebrow">{en ? 'ORQUESTRADOR / PAYMENTS' : 'ORQUESTRADOR / PAGAMENTOS'}</p>
-      <h1>{en ? 'Manage your payments in one place.' : 'Seu controle de pagamentos começa aqui.'}</h1>
-      <p>{en ? 'Manage payments, links and integrations in a sandbox.' : 'Gerencie cobranças, links e integrações em um ambiente seguro de testes.'}</p>
-      <span className="badge">{en ? 'SANDBOX · NO REAL MONEY' : 'SANDBOX · SEM DINHEIRO REAL'}</span>
+      <a href="/">{en ? '← Home' : message('← Home')}</a>
+      <p className="eyebrow">{en ? 'ORQUESTRADOR / PAYMENTS' : message('ORQUESTRADOR / PAYMENTS')}</p>
+      <h1>{en ? 'Manage your payments in one place.' : message('Manage your payments in one place.')}</h1>
+      <p>{en ? 'Manage payments, links and integrations in a sandbox.' : message('Manage payments, links and integrations in a sandbox.')}</p>
+      <span className="badge">{en ? 'SANDBOX · NO REAL MONEY' : message('SANDBOX · NO REAL MONEY')}</span>
     </div>
-    <section className="panel"><LanguageSelect language={language} /><h2>{en ? signup ? 'Create a merchant account' : 'Sign in' : signup ? 'Criar conta de lojista' : 'Acessar o painel'}</h2>
+    <section className="panel"><LanguageSelect language={language} /><h2>{en ? signup ? 'Create a merchant account' : 'Sign in' : signup ? message('Create a merchant account') : message('Sign in to the dashboard')}</h2>
       <form className="stack" onSubmit={submit} noValidate>
-        <label>{en ? 'Email' : 'E-mail'}<input name="email" type={signup ? 'email' : 'text'} inputMode="email" autoComplete="username" maxLength={254} required {...fieldErrorProps('email', errors)} />
+        <label>{message('Email')}<input name="email" type={signup ? 'email' : 'text'} inputMode="email" autoComplete="username" maxLength={254} required {...fieldErrorProps('email', errors)} />
           {createElement(FieldError, { name: 'email', message: errors.email })}</label>
-        <label>{en ? 'Password' : 'Senha'}<input name="password" type="password" autoComplete={signup ? 'new-password' : 'current-password'} minLength={signup ? 12 : 1}
+        <label>{en ? 'Password' : message('Password')}<input name="password" type="password" autoComplete={signup ? 'new-password' : 'current-password'} minLength={signup ? 12 : 1}
           maxLength={128} required {...fieldErrorProps('password', errors, signup ? 'password-hint' : undefined)} />
           {createElement(FieldError, { name: 'password', message: errors.password })}</label>
-        {signup && <p id="password-hint" className="muted">{en ? 'Use at least 12 characters.' : 'Use pelo menos 12 caracteres.'}</p>}
-        {stepUp && <label>{en ? 'Authenticator or recovery code' : 'Código do autenticador ou de recuperação'}<input name="code" autoComplete="one-time-code" maxLength={24} /></label>}
-        <button className="primary" disabled={busy}>{en ? signup ? 'Create account' : 'Sign in' : signup ? 'Criar conta' : 'Entrar'}</button>
+        {signup && <p id="password-hint" className="muted">{en ? 'Use at least 12 characters.' : message('Use at least 12 characters.')}</p>}
+        {stepUp && <label>{en ? 'Authenticator or recovery code' : message('Authenticator or recovery code')}<input name="code" autoComplete="one-time-code" maxLength={24} /></label>}
+        <button className="primary" disabled={busy}>{en ? signup ? 'Create account' : 'Sign in' : signup ? message('Create account') : message('Sign in')}</button>
       </form>
-      <button className="text-button" disabled={busy} onClick={() => { setSignup(!signup); setStepUp(false); setMessage(''); setErrors({}); }}>{en ? signup ? 'I already have an account' : 'Create an account' : signup ? 'Já tenho uma conta' : 'Criar uma conta'}</button>
-      {message && <p role="alert" className="notice error">{message}</p>}
+      <button className="text-button" disabled={busy} onClick={() => { setSignup(!signup); setStepUp(false); setMessage(''); setErrors({}); }}>{en ? signup ? 'I already have an account' : 'Create an account' : signup ? message('I already have an account') : message('Create an account')}</button>
+      {accessError && <p role="alert" className="notice error">{accessError}</p>}
     </section>
   </main>;
 }
@@ -130,17 +126,17 @@ function Dialog({ title, children, onClose, drawer, busy }) {
     if (!busy) onClose();
   }}>
     <div className="dialog-body"><div className="section-header"><h2 ref={heading} id="dialog-heading" tabIndex="-1">{title}</h2>
-      <button className="secondary" aria-label="Fechar janela" onClick={onClose} disabled={busy}>×</button></div>
+      <button className="secondary" aria-label={message('Close dialog')} onClick={onClose} disabled={busy}>×</button></div>
       {children}</div>
   </dialog>;
 }
 
 function Settings({ merchant, theme, setTheme }) {
-  return <section className="panel records"><h2>Preferências do painel</h2>
-    <dl className="detail-list"><div><dt>Conta</dt><dd>{merchant.email}</dd></div><div><dt>Idioma</dt><dd>Português (Brasil)</dd></div>
-      <div><dt>Moeda</dt><dd>Real brasileiro (BRL)</dd></div></dl>
-    <fieldset><legend>Aparência</legend><p className="muted">A preferência é salva neste navegador.</p>
-      <div className="actions">{[['light', 'Claro'], ['dark', 'Escuro'], ['system', 'Sistema']].map(([value, label]) => <button
+  return <section className="panel records"><h2>{message('Dashboard preferences')}</h2>
+    <dl className="detail-list"><div><dt>{message('Account')}</dt><dd>{merchant.email}</dd></div><div><dt>{message('Language')}</dt><dd>{document.documentElement.lang === 'en' ? 'English' : message('Portuguese (Brazil)')}</dd></div>
+      <div><dt>{message('Currency')}</dt><dd>{message('Brazilian real (BRL)')}</dd></div></dl>
+    <fieldset><legend>{message('Appearance')}</legend><p className="muted">{message('This preference is saved in this browser.')}</p>
+      <div className="actions">{[['light', message('Light')], ['dark', message('Dark')], ['system', message('System')]].map(([value, label]) => <button
         className="secondary" type="button" key={value} aria-pressed={theme === value} onClick={() => setTheme(value)}>{label}</button>)}</div>
     </fieldset><TwoFactor initialEnabled={merchant.totp_enabled} /></section>;
 }
@@ -148,15 +144,15 @@ function Settings({ merchant, theme, setTheme }) {
 const stateFromLocation = () => readDashboardUrl(new URLSearchParams(location.search));
 
 function MerchantSelect({ merchant, onSwitch, busy }) {
-  return <label>Lojista<select value={merchant.id ?? ''} disabled={busy} onChange={(event) => onSwitch(event.target.value)}>
-    {!merchant.id && <option value="" disabled>Selecione</option>}
+  return <label>{message('Merchant')}<select value={merchant.id ?? ''} disabled={busy} onChange={(event) => onSwitch(event.target.value)}>
+    {!merchant.id && <option value="" disabled>{message('Select')}</option>}
     {merchant.merchants.map((row) => <option key={row.id} value={row.id}>{row.name} · {roles[row.role]}</option>)}
   </select></label>;
 }
 
 function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setTheme, language }) {
   const en = language === 'en';
-  const screenLabels = en ? enLabels : labels;
+  const screenLabels = labels;
   const [view, setView] = useState(stateFromLocation);
   const { screen, selected } = view;
   const canWrite = merchant.role !== 'viewer';
@@ -254,15 +250,15 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
     } finally { setBusy(false); }
   }
   async function copy(text) {
-    try { await navigator.clipboard.writeText(text); notify('Copiado para a área de transferência.'); }
-    catch { notify('Não foi possível copiar automaticamente. Selecione e copie o texto.'); }
+    try { await navigator.clipboard.writeText(text); notify(message('Copied to the clipboard.')); }
+    catch { notify(message('Could not copy automatically. Select and copy the text.')); }
   }
   function openRecord(row) {
     setError(''); setDetail(null);
     navigate((current) => ({ ...current, selected: row.id }), true);
   }
   function createPayment(resource) {
-    show({ kind: 'payment', resource, title: resource === 'charges' ? 'Nova cobrança' : 'Novo link de pagamento' });
+    show({ kind: 'payment', resource, title: resource === 'charges' ? message('New payment') : message('New payment link') });
   }
   function submitPayment(data) {
     const resource = modal.resource;
@@ -272,7 +268,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
     void run(async () => {
       const row = await write(resource, { method: 'POST', key, data });
       retry.current.delete(fingerprint);
-      notify('Operação criada no sandbox.');
+      notify(message('Sandbox operation created.'));
       setDetail({ screen: resource, selected: row.id, row: { ...row, idempotency_key: key } });
       setModal(null);
       navigate((current) => ({ ...current, screen: resource, selected: row.id }), true);
@@ -284,12 +280,12 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
     const fields = new FormData(event.currentTarget);
     void run(async () => {
       const scopes = fields.getAll('scope');
-      if (keys && !scopes.length) throw new Error('Selecione pelo menos uma permissão.');
+      if (keys && !scopes.length) throw new Error(message('Select at least one permission.'));
       const date = fields.get('expires_at');
       const form = keys ? { name: fields.get('name'), scopes, ...(date ? { expires_at: new Date(date).toISOString() } : {}) }
         : { url: fields.get('url') };
       const row = await write(screen, { method: 'POST', data: form });
-      setModal({ kind: 'secret', title: screen === 'api-keys' ? 'Sua nova chave de API' : 'Seu segredo de assinatura', secret: row.key ?? row.secret });
+      setModal({ kind: 'secret', title: screen === 'api-keys' ? message('Your new API key') : message('Your signing secret'), secret: row.key ?? row.secret });
       reload();
     });
   }
@@ -299,7 +295,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
     if (!form.document.trim()) delete form.document;
     void run(async () => {
       const customer = await write('customers', { method: 'POST', data: form });
-      show(null); openRecord(customer); reload(); notify('Cliente cadastrado.');
+      show(null); openRecord(customer); reload(); notify(message('Customer added.'));
     });
   }
   function submitRefund(row, amount) {
@@ -311,8 +307,8 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
       const refund = await write(path, { method: 'POST', key, data: amount === undefined ? {} : { amount_cents: amount } });
       if (refund.status !== 'pending') retry.current.delete(fingerprint);
       show(null); reload();
-      notify(({ approved: 'Reembolso aprovado.', pending: 'Reembolso pendente no provedor. Não envie outra solicitação para a mesma operação.',
-        failed: 'O provedor recusou o reembolso.' })[refund.status]);
+      notify(({ approved: message('Refund approved.'), pending: message('Refund pending with the provider. Do not submit another request for this payment.'),
+        failed: message('The provider declined the refund.') })[refund.status]);
     });
   }
   function submitPayout(amount) {
@@ -322,7 +318,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
     void run(async () => {
       await write('payouts', { method: 'POST', key, data: { amount_cents: amount } });
       retry.current.delete(fingerprint);
-      reload(); notify('Saque sandbox registrado.');
+      reload(); notify(message('Sandbox payout recorded.'));
     });
   }
   function submitTeam(event) {
@@ -331,10 +327,10 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
     void run(async () => {
       if (modal.kind === 'invite-member') {
         const invite = await write('invites', { method: 'POST', data });
-        show({ kind: 'invite-url', title: 'Link de convite', invite });
+        show({ kind: 'invite-url', title: message('Invitation link'), invite });
       } else {
         await write(`members/${modal.row.id}`, { method: 'PATCH', data });
-        show(null); reload(); notify('Acesso atualizado.');
+        show(null); reload(); notify(message('Access updated.'));
         if (modal.row.id === merchant.user_id && data.role !== merchant.role) await refreshAccount();
       }
     });
@@ -343,7 +339,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
   const current = result?.screen === screen ? result : null;
   const data = current?.data;
   const selectedDetail = detail?.screen === screen && detail.selected === selected ? detail : null;
-  const activeModal = modal ?? (selected ? { kind: 'detail', title: screen === 'customers' ? 'Detalhes do cliente' : 'Detalhes da operação' } : null);
+  const activeModal = modal ?? (selected ? { kind: 'detail', title: screen === 'customers' ? message('Customer details') : message('Payment details') } : null);
   function closeModal() {
     if (selected && !modal) navigate((current) => ({ ...current, selected: '' }));
     show(null);
@@ -356,13 +352,13 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
   return <div className="app" onKeyDown={(event) => {
     if (event.key === 'Escape' && mobile) { setMobile(false); menu.current?.focus(); }
   }}>
-    <a className="skip-link" href="#painel">{en ? 'Skip to content' : 'Ir para o conteúdo'}</a>
+    <a className="skip-link" href="#painel">{en ? 'Skip to content' : message('Skip to content')}</a>
     <aside className={mobile ? 'sidebar sidebar-open' : 'sidebar'} id="navigation">
       <div className="brand"><span className="brand-icon" aria-hidden="true">O</span><div>Orquestrador<small>PAYMENT WORKSPACE</small></div></div>
-      <nav aria-label={en ? 'Dashboard sections' : 'Áreas do painel'}>{navigation.filter(([, entries]) => entries.some(([value]) => accessible(value))).map(([group, entries]) => <div className="nav-group" key={group}>
-        <p>{en ? enGroups[group] : group}</p>{entries.filter(([value]) => accessible(value)).map(([value, , symbol]) => <button className="secondary nav-button" key={value}
+      <nav aria-label={en ? 'Dashboard sections' : message('Dashboard sections')}>{navigation.filter(([, entries]) => entries.some(([value]) => accessible(value))).map(([group, entries]) => <div className="nav-group" key={group}>
+        <p>{group}</p>{entries.filter(([value]) => accessible(value)).map(([value, , symbol]) => <button className="secondary nav-button" key={value}
           aria-pressed={screen === value} onClick={() => go(value)}>{icon(symbol)}{screenLabels[value]}</button>)}</div>)}</nav>
-      <div className="sidebar-footer"><span className="badge">SANDBOX</span><p>{en ? 'Test operations only. No real transactions.' : 'Operações de teste, sem transações reais.'}</p></div>
+      <div className="sidebar-footer"><span className="badge">SANDBOX</span><p>{en ? 'Test operations only. No real transactions.' : message('Test operations only. No real transactions.')}</p></div>
     </aside>
     <div className="workspace">
       <header className="topbar">
@@ -376,15 +372,15 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
           <span className="avatar" aria-hidden="true">{merchant.email.slice(0, 2).toUpperCase()}</span>
           <span className="merchant" title={merchant.email}>{merchant.email}</span>
           {merchant.merchants.length > 1 && createElement(MerchantSelect, { merchant, busy, onSwitch: (id) => run(() => onSwitch(id)) })}
-          <button className="secondary" disabled={busy} onClick={() => run(async () => { await api('logout', { method: 'POST' }); onLogout(); })}>{en ? 'Sign out' : 'Sair'}</button></div>
+          <button className="secondary" disabled={busy} onClick={() => run(async () => { await api('logout', { method: 'POST' }); onLogout(); })}>{en ? 'Sign out' : message('Sign out')}</button></div>
       </header>
       <main id="painel" className="content" tabIndex="-1">
-        <div className="page-title"><div><p className="eyebrow">{en ? 'MERCHANT DASHBOARD' : 'PAINEL DO LOJISTA'}</p><h1 ref={heading} tabIndex="-1">{screenLabels[screen]}</h1></div>
-          {!['settings', 'quickstart'].includes(screen) && <button className="secondary" onClick={reload}>{en ? '↻ Refresh' : '↻ Atualizar'}</button>}</div>
+        <div className="page-title"><div><p className="eyebrow">{en ? 'MERCHANT DASHBOARD' : message('MERCHANT DASHBOARD')}</p><h1 ref={heading} tabIndex="-1">{screenLabels[screen]}</h1></div>
+          {!['settings', 'quickstart'].includes(screen) && <button className="secondary" onClick={reload}>{en ? '↻ Refresh' : message('↻ Refresh')}</button>}</div>
         {!activeModal && error && <p role="alert" className="notice error">{error}</p>}
-        {!accessible(screen) && <p className="notice error" role="alert">Você não tem acesso a esta área.</p>}
+        {!accessible(screen) && <p className="notice error" role="alert">{message('You do not have access to this section.')}</p>}
         {!current && accessible(screen) && createElement(Skeleton, { overview: screen === 'overview' })}
-        {current?.error && <p className="notice error" role="alert">Não foi possível carregar. {current.error} Tente atualizar.</p>}
+        {current?.error && <p className="notice error" role="alert">{message('Could not load this section.') + " "}{current.error}{" " + message('Try refreshing.')}</p>}
         {data && screen === 'overview' && createElement(Overview, { data, language, onCharges: () => go('charges'), onCreate: canWrite ? () => createPayment('charges') : null })}
         {data && screen === 'revenue' && createElement(Revenue, { data, language })}
         {data && ['charges', 'payment-links'].includes(screen) && createElement(Payments, { key: screen, data, screen, copy, open: openRecord, onCreate: canWrite ? () => createPayment(screen) : null,
@@ -395,50 +391,50 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
           onReset: () => navigate((current) => ({ ...current, filters: emptyFilters, page: 0 })),
         })}
         {data && ['api-keys', 'webhook-endpoints'].includes(screen) && createElement(Integrations, { data, screen,
-          onCreate: canWrite ? () => show({ kind: 'integration', title: keys ? 'Nova chave de API' : 'Novo endpoint' }) : null,
-          onRemove: canWrite ? (row) => show({ kind: 'confirm', title: keys ? 'Revogar chave?' : 'Desativar endpoint?', row }) : null, onDeliveries: () => go('webhook-deliveries') })}
-        {data && screen === 'webhook-deliveries' && createElement(Deliveries, { data, busy, open: (row) => show({ kind: 'payload', title: 'Payload da entrega', row }),
+          onCreate: canWrite ? () => show({ kind: 'integration', title: keys ? message('New API key') : message('New endpoint') }) : null,
+          onRemove: canWrite ? (row) => show({ kind: 'confirm', title: keys ? message('Revoke key?') : message('Disable endpoint?'), row }) : null, onDeliveries: () => go('webhook-deliveries') })}
+        {data && screen === 'webhook-deliveries' && createElement(Deliveries, { data, busy, open: (row) => show({ kind: 'payload', title: message('Delivery payload'), row }),
           resend: canWrite ? (row) => run(async () => {
             await write(`webhook-deliveries/${row.id}/resend`, { method: 'POST' });
-            reload(); notify('Reenvio agendado. O registro original foi mantido.');
+            reload(); notify(message('Retry scheduled. The original record was preserved.'));
           }) : null })}
-        {data && screen === 'customers' && createElement(Customers, { data, open: openRecord, onCreate: canWrite ? () => show({ kind: 'customer', title: 'Novo cliente' }) : null })}
+        {data && screen === 'customers' && createElement(Customers, { data, open: openRecord, onCreate: canWrite ? () => show({ kind: 'customer', title: message('New customer') }) : null })}
         {data && screen === 'coupons' && createElement(Coupons, { data,
-          create: canWrite ? () => show({ kind: 'coupon', title: 'Novo cupom' }) : null,
-          edit: canWrite ? (row) => show({ kind: 'coupon', title: 'Editar cupom', row }) : null })}
+          create: canWrite ? () => show({ kind: 'coupon', title: message('New coupon') }) : null,
+          edit: canWrite ? (row) => show({ kind: 'coupon', title: message('Edit coupon'), row }) : null })}
         {data && screen === 'ledger' && createElement(Ledger, { data, busy, onPayout: canWrite ? submitPayout : null,
           onReport: canWrite ? (cadence) => run(async () => {
-            await write('report-settings', { method: 'PUT', data: { cadence } }); reload(); notify('Frequência salva.');
+            await write('report-settings', { method: 'PUT', data: { cadence } }); reload(); notify(message('Schedule saved.'));
           }) : null })}
         {data && screen === 'recipients' && createElement(Recipients, { data, busy, onCreate: canWrite ? (name) => run(async () => {
-          await write('recipients', { method: 'POST', data: { name } }); reload(); notify('Recebedor cadastrado.');
+          await write('recipients', { method: 'POST', data: { name } }); reload(); notify(message('Recipient added.'));
         }) : null })}
         {data && screen === 'disputes' && createElement(Disputes, { data, busy,
           onCharge: (id) => navigate(() => ({ screen: 'charges', filters: emptyFilters, page: 0, selected: id }), true),
           onEvidence: canWrite ? (id, evidence) => run(async () => {
-            await write(`disputes/${id}/evidence`, { method: 'POST', data: { evidence } }); reload(); notify('Evidência enviada.');
+            await write(`disputes/${id}/evidence`, { method: 'POST', data: { evidence } }); reload(); notify(message('Evidence submitted.'));
           }) : null,
           onResolve: (id, outcome) => run(async () => {
-            await write(`disputes/${id}/resolve`, { method: 'POST', data: { outcome } }); reload(); notify('Contestação resolvida.');
+            await write(`disputes/${id}/resolve`, { method: 'POST', data: { outcome } }); reload(); notify(message('Dispute resolved.'));
           }) })}
         {data && screen === 'branding' && owner && createElement(Branding, { data, busy, onSave: (data) => run(async () => {
-          await write('branding', { method: 'PUT', data }); reload(); notify('Marca do checkout salva.');
+          await write('branding', { method: 'PUT', data }); reload(); notify(message('Checkout branding saved.'));
         }) })}
         {data && ['plans', 'subscriptions'].includes(screen) && createElement(Billing, { key: screen, screen, data, busy,
           onCharge: (id) => navigate(() => ({ screen: 'charges', filters: emptyFilters, page: 0, selected: id }), true),
-          onCreate: canWrite ? () => show({ kind: 'billing', title: screen === 'plans' ? 'Novo plano' : 'Nova assinatura' }) : null,
-          onCancel: canWrite ? (row) => show({ kind: 'cancel-subscription', title: 'Cancelar ao fim do período?', row }) : null })}
+          onCreate: canWrite ? () => show({ kind: 'billing', title: screen === 'plans' ? message('New plan') : message('New subscription') }) : null,
+          onCancel: canWrite ? (row) => show({ kind: 'cancel-subscription', title: message('Cancel at the end of the period?'), row }) : null })}
         {data && screen === 'members' && owner && createElement(Team, { data, busy,
-          onInvite: () => show({ kind: 'invite-member', title: 'Convidar membro' }),
-          onEdit: (row) => show({ kind: 'edit-member', title: 'Editar acesso', row }) })}
+          onInvite: () => show({ kind: 'invite-member', title: message('Invite member') }),
+          onEdit: (row) => show({ kind: 'edit-member', title: message('Edit access'), row }) })}
         {data && screen === 'audit-log' && canWrite && createElement(AuditLog, { revision })}
         {data && screen === 'risk-rules' && canWrite && createElement(RiskRules, { data, busy, onSave: (rules) => run(async () => {
-          await write('risk-rules', { method: 'PUT', data: { rules } }); reload(); notify('Regras de risco salvas.');
+          await write('risk-rules', { method: 'PUT', data: { rules } }); reload(); notify(message('Risk rules saved.'));
         }) })}
         {data && screen === 'api-reference' && createElement(ApiReference, { data })}
         {data && screen === 'quickstart' && createElement(Quickstart, { copy })}
         {data && screen === 'settings' && createElement(Settings, { merchant, theme, setTheme })}
-        <footer>ORQUESTRADOR <span>·</span> Ambiente de testes</footer>
+        <footer>ORQUESTRADOR <span>·</span>{" " + message('Test environment')}</footer>
       </main>
     </div>
     {searchOpen && createElement(Dialog, { title: searchLabels[language].title, onClose: () => setSearchOpen(false) },
@@ -463,67 +459,67 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
           merchantId: merchant.id, managePortal: canWrite })
         : createElement(PaymentDetails, { row: selectedDetail.row, copy,
           busy, onReview: canWrite ? (row, outcome) => run(async () => {
-            await write(`${screen}/${row.id}/review`, { method: 'POST', data: { outcome } }); reload(); notify('Análise registrada.');
+            await write(`${screen}/${row.id}/review`, { method: 'POST', data: { outcome } }); reload(); notify(message('Review decision recorded.'));
           }) : null,
-          onRefund: canWrite ? (row) => show({ kind: 'refund', row, title: 'Reembolsar cobrança' }) : null,
+          onRefund: canWrite ? (row) => show({ kind: 'refund', row, title: message('Refund payment') }) : null,
           onDispute: canWrite && screen === 'charges' ? (row) => run(async () => {
             const { status } = await write(`charges/${row.id}/disputes`, { method: 'POST', withStatus: true });
-            go('disputes'); reload(); notify(status === 201 ? 'Contestação sandbox aberta.' : 'Já existe uma contestação para esta cobrança.');
+            go('disputes'); reload(); notify(status === 201 ? message('Sandbox dispute opened.') : message('A dispute already exists for this payment.'));
           }) : null }))
         : selectedDetail?.error ? <p role="alert" className="notice error">{selectedDetail.error}</p> : createElement(Skeleton, { compact: true })),
       activeModal.kind === 'refund' && createElement(RefundForm, { row: modal.row, disabled: busy, onSubmit: submitRefund }),
       activeModal.kind === 'coupon' && createElement(CouponForm, { row: modal.row, busy, save: (data) => run(async () => {
         await write(modal.row ? `coupons/${modal.row.id}` : 'coupons', { method: modal.row ? 'PUT' : 'POST', data });
-        show(null); reload(); notify('Cupom salvo.');
+        show(null); reload(); notify(message('Coupon saved.'));
       }), archive: () => run(async () => {
-        await write(`coupons/${modal.row.id}`, { method: 'DELETE' }); show(null); reload(); notify('Cupom arquivado.');
+        await write(`coupons/${modal.row.id}`, { method: 'DELETE' }); show(null); reload(); notify(message('Coupon archived.'));
       }) }),
       activeModal.kind === 'billing' && createElement(BillingForm, { plans: screen === 'plans', data, busy, onSubmit: (data) => run(async () => {
-        await write(screen, { method: 'POST', data }); show(null); reload(); notify('Cadastro concluído.');
+        await write(screen, { method: 'POST', data }); show(null); reload(); notify(message('Record saved.'));
       }) }),
       activeModal.kind === 'cancel-subscription' && <>
-        <p>A assinatura permanece até o fim do período. Não será gerada uma nova cobrança depois do cancelamento.</p>
+        <p>{message('The subscription stays active until the end of the period. No new payment will be created after cancellation.')}</p>
         <button className="danger" disabled={busy} onClick={() => run(async () => {
           await write(`subscriptions/${modal.row.id}/cancel`, { method: 'POST' });
-          show(null); reload(); notify('Cancelamento agendado.');
-        })}>Agendar cancelamento</button></>,
+          show(null); reload(); notify(message('Cancellation scheduled.'));
+        })}>{message('Schedule cancellation')}</button></>,
       ['invite-member', 'edit-member'].includes(activeModal.kind) && <form className="stack" onSubmit={submitTeam}>
-        {modal.kind === 'invite-member' ? <label>E-mail<input name="email" type="email" required maxLength={254} /></label> : <p>{modal.row.email}</p>}
+        {modal.kind === 'invite-member' ? <label>{message('Email')}<input name="email" type="email" required maxLength={254} /></label> : <p>{modal.row.email}</p>}
         {createElement(RoleSelect, { key: modal.row?.id, initial: modal.row?.role })}
-        <button className="primary" disabled={busy}>{modal.kind === 'invite-member' ? 'Gerar convite' : 'Salvar função'}</button>
+        <button className="primary" disabled={busy}>{modal.kind === 'invite-member' ? message('Create invitation') : message('Save role')}</button>
         {modal.kind === 'edit-member' && <button type="button" className="danger" disabled={busy}
-          onClick={() => show({ kind: 'remove-member', title: 'Remover membro?', row: modal.row })}>Remover acesso</button>}
+          onClick={() => show({ kind: 'remove-member', title: message('Remove member?'), row: modal.row })}>{message('Remove access')}</button>}
       </form>,
-      activeModal.kind === 'remove-member' && <><p>{modal.row.email} perderá acesso a este lojista.</p>
+      activeModal.kind === 'remove-member' && <><p>{modal.row.email}{" " + message('will lose access to this merchant.')}</p>
         <button className="danger" disabled={busy} onClick={() => run(async () => {
-          await write(`members/${modal.row.id}`, { method: 'DELETE' }); show(null); reload(); notify('Acesso removido.');
+          await write(`members/${modal.row.id}`, { method: 'DELETE' }); show(null); reload(); notify(message('Access removed.'));
           if (modal.row.id === merchant.user_id) await refreshAccount();
-        })}>Confirmar remoção</button></>,
-      activeModal.kind === 'invite-url' && <><p>Copie agora. O link expira em 24 horas e só pode ser usado uma vez.</p>
-        <p><code className="secret">{modal.invite.url}</code></p><button className="primary" onClick={() => copy(modal.invite.url)}>Copiar link de convite</button></>,
+        })}>{message('Confirm removal')}</button></>,
+      activeModal.kind === 'invite-url' && <><p>{message('Copy now. The link expires in 24 hours and can only be used once.')}</p>
+        <p><code className="secret">{modal.invite.url}</code></p><button className="primary" onClick={() => copy(modal.invite.url)}>{message('Copy invitation link')}</button></>,
       activeModal.kind === 'customer' && <form className="stack" onSubmit={submitCustomer}>
-        <label>Nome<input name="name" required maxLength={120} /></label>
-        <label>E-mail<input name="email" type="email" required maxLength={254} /></label>
-        <label>Documento (opcional)<input name="document" maxLength={40} /></label>
-        <button className="primary" disabled={busy}>Cadastrar cliente</button></form>,
+        <label>{message('Name')}<input name="name" required maxLength={120} /></label>
+        <label>{message('Email')}<input name="email" type="email" required maxLength={254} /></label>
+        <label>{message('Document (optional)')}<input name="document" maxLength={40} /></label>
+        <button className="primary" disabled={busy}>{message('Add customer')}</button></form>,
       activeModal.kind === 'payload' && createElement(Payload, { row: modal.row, copy }),
       activeModal.kind === 'integration' && <form className="stack" onSubmit={submitIntegration}>
-        {keys ? <><label>Nome da chave<input name="name" required maxLength={80} /></label>
-          <fieldset><legend>Permissões</legend>{[['read', 'Leitura'], ['charges:write', 'Cobranças e links'], ['refunds:write', 'Reembolsos'],
-            ['customers:write', 'Clientes'], ['billing:write', 'Planos, assinaturas e cupons'], ['webhooks:read', 'Consultar webhooks'],
-            ['payouts:write', 'Saques sandbox'], ['disputes:write', 'Contestações sandbox'], ['recipients:write', 'Recebedores sandbox']].map(([scope, label]) =>
+        {keys ? <><label>{message('Key name')}<input name="name" required maxLength={80} /></label>
+          <fieldset><legend>{message('Permissions')}</legend>{[['read', message('Read')], ['charges:write', message('Payments and links')], ['refunds:write', message('Refunds')],
+            ['customers:write', message('Customers')], ['billing:write', message('Plans, subscriptions and coupons')], ['webhooks:read', message('View webhooks')],
+            ['payouts:write', message('Sandbox payouts')], ['disputes:write', message('Sandbox disputes')], ['recipients:write', message('Sandbox recipients')]].map(([scope, label]) =>
             <label key={scope}><input type="checkbox" name="scope" value={scope} defaultChecked={scope === 'read'} /> {label}</label>)}</fieldset>
-          <label>Expiração (opcional, hora local)<input type="datetime-local" name="expires_at" /></label></>
-          : <label>URL HTTPS do endpoint<input name="url" type="url" required maxLength={2048} /></label>}
-        <button className="primary" disabled={busy}>Criar {keys ? 'chave' : 'endpoint'}</button></form>,
-      activeModal.kind === 'secret' && <><p className="info">Salve este valor agora. Ele não poderá ser exibido novamente.</p>
-        <p><code className="secret">{modal.secret}</code></p><button className="primary" onClick={() => copy(modal.secret)}>Copiar segredo</button></>,
-      activeModal.kind === 'confirm' && <><p>Esta ação é definitiva. {keys ? 'A integração deixará de autenticar com esta chave.' : 'Este endpoint deixará de receber novos eventos.'}</p>
-        <div className="actions"><button className="secondary" disabled={busy} onClick={() => show(null)}>Cancelar</button>
+          <label>{message('Expiration (optional, local time)')}<input type="datetime-local" name="expires_at" /></label></>
+          : <label>{message('HTTPS endpoint URL')}<input name="url" type="url" required maxLength={2048} /></label>}
+        <button className="primary" disabled={busy}>{keys ? message('Create key') : message('Create endpoint')}</button></form>,
+      activeModal.kind === 'secret' && <><p className="info">{message('Save this value now. It cannot be displayed again.')}</p>
+        <p><code className="secret">{modal.secret}</code></p><button className="primary" onClick={() => copy(modal.secret)}>{message('Copy secret')}</button></>,
+      activeModal.kind === 'confirm' && <><p>{message('This action is permanent.') + " "}{keys ? message('The integration will no longer be able to authenticate with this key.') : message('This endpoint will stop receiving new events.')}</p>
+        <div className="actions"><button className="secondary" disabled={busy} onClick={() => show(null)}>{message('Cancel')}</button>
           <button className="danger" disabled={busy} onClick={() => run(async () => {
             await write(`${screen}/${modal.row.id}`, { method: 'DELETE' });
-            show(null); reload(); notify(keys ? 'Chave revogada.' : 'Endpoint desativado.');
-          })}>{keys ? 'Revogar chave' : 'Desativar endpoint'}</button></div></>,
+            show(null); reload(); notify(keys ? message('Key revoked.') : message('Endpoint disabled.'));
+          })}>{keys ? message('Revoke key') : message('Disable endpoint')}</button></div></>,
       createElement(ToastStack, { items: toasts, onDismiss: dismiss, inline: true }))}
     {!activeModal && createElement(ToastStack, { items: toasts, onDismiss: dismiss })}
   </div>;
@@ -544,7 +540,7 @@ function App() {
   }, [theme]);
   useEffect(() => {
     api('me').then(setMerchant).catch((failure) => {
-      if (failure.status !== 401) setError('Não foi possível verificar a sessão. Tente entrar novamente.');
+      if (failure.status !== 401) setError(message('Could not verify your session. Try signing in again.'));
       setMerchant(null);
     });
   }, []);
@@ -563,18 +559,18 @@ function App() {
     history.replaceState(null, '', '/app');
     setMerchant(await api('me'));
   }
-  if (merchant === undefined) return <p className="initial" role="status">Carregando painel…</p>;
+  if (merchant === undefined) return <p className="initial" role="status">{message('Loading dashboard…')}</p>;
   if (invite) return createElement(InviteAccess, { token: invite, signedIn: Boolean(merchant), onClose: closeInvite,
     onAccess: (account) => { closeInvite(); setError(''); setMerchant(account); } });
-  if (merchant && !merchant.id) return <main className="saas-shell"><section className="panel stack"><h1>Selecione um lojista</h1>
+  if (merchant && !merchant.id) return <main className="saas-shell"><section className="panel stack"><h1>{message('Select a merchant')}</h1>
     {merchant.merchants.length ? createElement(MerchantSelect, { merchant, busy: switching, onSwitch: async (id) => {
       setSwitching(true); setError('');
       try { await switchMerchant(id); } catch (failure) { setError(failure.message); } finally { setSwitching(false); }
-    } }) : <p>Esta conta não possui acesso a nenhum lojista.</p>}
+    } }) : <p>{message('This account does not have access to any merchant.')}</p>}
     {error && <p role="alert">{error}</p>}
     <button className="secondary" onClick={async () => {
       try { await api('logout', { method: 'POST' }); setMerchant(null); } catch (failure) { setError(failure.message); }
-    }}>Sair</button></section></main>;
+    }}>{message('Sign out')}</button></section></main>;
   return merchant ? createElement(Workspace, { key: `${merchant.id}:${merchant.role}`, merchant, onSwitch: switchMerchant, refreshAccount,
     onLogout: () => setMerchant(null), theme, setTheme, language })
     : <>{error && <p className="initial" role="alert">{error}</p>}{createElement(Access, { language, onAccess: (account) => { setError(''); setMerchant(account); } })}</>;

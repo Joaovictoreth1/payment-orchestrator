@@ -1,15 +1,16 @@
+import { dashboardLocale, message } from './dashboard-language.ts';
 import { collectPages } from './dashboard-data.ts';
 
 export async function api(path, { method = 'GET', data, key, signal, merchantId, withStatus } = {}) {
   const response = await fetch(`/dashboard/v1/${path}`, {
     method, signal,
-    headers: { ...(data ? { 'Content-Type': 'application/json' } : {}), ...(key ? { 'Idempotency-Key': key } : {}),
+    headers: { 'Accept-Language': dashboardLocale(), ...(data ? { 'Content-Type': 'application/json' } : {}), ...(key ? { 'Idempotency-Key': key } : {}),
       ...(merchantId ? { 'X-Merchant-Id': merchantId } : {}) },
     body: data ? JSON.stringify(data) : undefined,
   });
   if (response.status === 204) return null;
   const result = await response.json();
-  if (!response.ok) throw Object.assign(new Error(result.error ?? 'Não foi possível concluir a operação.'),
+  if (!response.ok) throw Object.assign(new Error(result.error ?? message('Could not complete the operation.')),
     { status: response.status, code: result.code });
   return withStatus ? { body: result, status: response.status } : result;
 }
@@ -35,7 +36,7 @@ export async function loadScreen(screen, signal) {
   }
   if (screen === 'api-reference') {
     const response = await fetch('/api/v1/openapi.json', { signal });
-    if (!response.ok) throw new Error('Não foi possível carregar a especificação.');
+    if (!response.ok) throw new Error(message('Could not load the specification.'));
     return response.json();
   }
   if (screen === 'charges' || screen === 'payment-links') {

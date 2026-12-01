@@ -1,17 +1,18 @@
+import { dashboardLocale, message } from './dashboard-language.ts';
 type PaymentRow = {
   id: string; method: string; status: string; provider: string;
   amount_cents: number; created_at: string;
 };
 
-export const money = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
+export const money = new Intl.NumberFormat(dashboardLocale(), { style: 'currency', currency: 'BRL' });
 export const currency = (cents: number) => money.format(cents / 100);
 export const statuses: Record<string, string> = {
-  processing: 'Processando', pending: 'Pendente', approved: 'Aprovada', declined: 'Recusada', unknown: 'Em reconciliação',
-  partially_refunded: 'Parcialmente reembolsada', refunded: 'Reembolsada', expired: 'Vencida',
-  requires_review: 'Em análise',
+  processing: message('Processing'), pending: message('Pending'), approved: message('Approved'), declined: message('Declined'), unknown: message('Reconciliation in progress'),
+  partially_refunded: message('Partially refunded'), refunded: message('Refunded'), expired: message('Expired'),
+  requires_review: message('Under review'),
 };
 export const paidStatuses = ['approved', 'partially_refunded', 'refunded'];
-export const methods: Record<string, string> = { PIX: 'Pix', CARD: 'Cartão', BOLETO: 'Boleto' };
+export const methods: Record<string, string> = { PIX: 'Pix', CARD: message('Card'), BOLETO: 'Boleto' };
 export const emptyFilters = { query: '', status: '', method: '', from: '', to: '', sort: 'newest' };
 
 const screens = ['overview', 'revenue', 'charges', 'payment-links', 'customers', 'plans', 'subscriptions', 'coupons', 'ledger', 'recipients', 'disputes', 'branding', 'risk-rules', 'quickstart',
@@ -74,14 +75,14 @@ export function emailError(value: string) {
   const labels = domain?.split('.') ?? [];
   const domainLabel = /^[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}-]*[\p{L}\p{N}\p{M}])?$/u;
   return value.length > 254 || !local || /\s/.test(local) || extra !== undefined
-    || labels.length < 2 || !labels.every((label) => domainLabel.test(label)) ? 'Digite um e-mail válido.' : '';
+    || labels.length < 2 || !labels.every((label) => domainLabel.test(label)) ? message('Enter a valid email address.') : '';
 }
 
 export function validateAccess(email: string, password: string, signup: boolean) {
   return {
-    email: signup ? emailError(email) : !email.trim() || email.length > 254 ? 'Digite seu e-mail.' : '',
+    email: signup ? emailError(email) : !email.trim() || email.length > 254 ? message('Enter your email.') : '',
     password: password.length < (signup ? 12 : 1) || password.length > 128 || password.includes('\0')
-      ? (signup ? 'Use de 12 a 128 caracteres.' : 'Digite sua senha (até 128 caracteres).') : '',
+      ? (signup ? message('Use 12 to 128 characters.') : message('Enter your password (up to 128 characters).')) : '',
   };
 }
 
@@ -89,7 +90,7 @@ export function validatePayment(amount: string, method: string, provider: string
   const cents = parseBrl(amount);
   return {
     cents, errors: {
-      amount: cents === null || cents < 1 || cents > 100_000_000 ? 'Informe um valor entre R$ 0,01 e R$ 1.000.000,00.' : '',
+      amount: cents === null || cents < 1 || cents > 100_000_000 ? message('Enter an amount between BRL 0.01 and BRL 1,000,000.00.') : '',
       payer_email: method === 'PIX' && provider === 'mercado_pago' ? emailError(payerEmail) : '',
     },
   };
@@ -132,7 +133,7 @@ export function filterPayments<T extends PaymentRow>(rows: T[], filters: typeof 
 export function paymentCsv(rows: PaymentRow[]) {
   const fields = (values: (string | number)[]) => values.map((value) => '"' + String(value).replaceAll('"', '""') + '"').join(';');
   return '\uFEFF' + [
-    fields(['ID', 'Método', 'Status', 'Provedor', 'Valor (centavos)', 'Criada em']),
+    fields(['ID', message('Method'), 'Status', message('Provider'), message('Amount (cents)'), message('Created at')]),
     ...rows.map((row) => fields([row.id, methods[row.method], statuses[row.status], row.provider, row.amount_cents, row.created_at])),
   ].join('\r\n');
 }

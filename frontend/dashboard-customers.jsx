@@ -1,3 +1,4 @@
+import { message } from './dashboard-language.ts';
 import { createElement, useEffect, useState } from 'react';
 import { api } from './dashboard-api.jsx';
 import { currency } from './dashboard-data.ts';
@@ -7,13 +8,13 @@ export function Customers({ data, open, onCreate }) {
   const [index, setIndex] = useState(0);
   const page = Math.min(index, Math.max(0, Math.ceil(data.items.length / 10) - 1));
   return <section className="panel records">
-    <div className="section-header"><div><h2>Cadastro de clientes</h2><p className="muted">Vincule cobranças e links para acompanhar o histórico por cliente.</p></div>
-      {onCreate && <button className="primary" onClick={onCreate}>+ Novo cliente</button>}</div>
-    {data.truncated && <p className="muted">Mostrando os mil cadastros mais recentes.</p>}
+    <div className="section-header"><div><h2>{message('Customer directory')}</h2><p className="muted">{message("Associate payments and links to view a customer's history.")}</p></div>
+      {onCreate && <button className="primary" onClick={onCreate}>{message('+ New customer')}</button>}</div>
+    {data.truncated && <p className="muted">{message('Showing the 1,000 most recent customers.')}</p>}
     {data.items.length ? <ul className="integration-list">{data.items.slice(page * 10, page * 10 + 10).map((row) => <li key={row.id}>
       <div><strong>{row.name}</strong><small>{row.email}</small></div>
-      <button className="secondary" onClick={() => open(row)}>Ver histórico</button>
-    </li>)}</ul> : <p className="empty">Nenhum cliente cadastrado.</p>}
+      <button className="secondary" onClick={() => open(row)}>{message('View history')}</button>
+    </li>)}</ul> : <p className="empty">{message('No customers yet.')}</p>}
     {createElement(Pager, { page, total: data.items.length, onPage: setIndex })}
   </section>;
 }
@@ -58,38 +59,38 @@ export function CustomerDetails({ row, merchantId, managePortal, copy, busy }) {
   return <>
     <h3>{row.name}</h3>
     {managePortal && <div className="stack">
-      <button className="secondary" disabled={busy || issuing} onClick={() => changeLink(portalPath, 'POST')}>Gerar link do portal</button>
+      <button className="secondary" disabled={busy || issuing} onClick={() => changeLink(portalPath, 'POST')}>{message('Create portal link')}</button>
       {portalError && <p role="alert" className="notice error">{portalError}</p>}
-      {portal && <><h4>Links ativos do portal</h4>
-        {portal.items.length ? <><p className="muted">Compartilhe apenas com este cliente.</p>
+      {portal && <><h4>{message('Active portal links')}</h4>
+        {portal.items.length ? <><p className="muted">{message('Share only with this customer.')}</p>
           <ul className="integration-list">{portal.items.map((link) => <li key={link.id}>
-            <span>Expira em {dateTime(link.expires_at)}</span>
-            <div className="actions"><button className="secondary" onClick={() => copy(link.url)}>Copiar link do portal</button>
-              <a href={link.url} target="_blank" rel="noreferrer">Abrir portal</a>
-              <button className="secondary" disabled={busy || issuing} onClick={() => changeLink(`${portalPath}/${link.id}`, 'DELETE')}>Revogar link</button>
-            </div></li>)}</ul></> : <p className="muted">Nenhum link ativo.</p>}
+            <span>{message('Expires at') + " "}{dateTime(link.expires_at)}</span>
+            <div className="actions"><button className="secondary" onClick={() => copy(link.url)}>{message('Copy portal link')}</button>
+              <a href={link.url} target="_blank" rel="noreferrer">{message('Open portal')}</a>
+              <button className="secondary" disabled={busy || issuing} onClick={() => changeLink(`${portalPath}/${link.id}`, 'DELETE')}>{message('Revoke link')}</button>
+            </div></li>)}</ul></> : <p className="muted">{message('No active links.')}</p>}
         {(portalOffset > 0 || portal.next_offset !== null) && <div className="actions">
-          <button className="secondary" disabled={!portalOffset} onClick={() => setPortalOffset(portalOffset - 10)}>Anterior</button>
-          <button className="secondary" disabled={portal.next_offset === null} onClick={() => setPortalOffset(portal.next_offset)}>Próxima</button>
+          <button className="secondary" disabled={!portalOffset} onClick={() => setPortalOffset(portalOffset - 10)}>{message('Previous')}</button>
+          <button className="secondary" disabled={portal.next_offset === null} onClick={() => setPortalOffset(portal.next_offset)}>{message('Next')}</button>
         </div>}</>}
     </div>}
     <dl className="detail-list">
-      <div><dt>E-mail</dt><dd>{row.email}</dd></div>
-      {row.document && <div><dt>Documento</dt><dd>{row.document}</dd></div>}
-      <div><dt>Total de operações</dt><dd>{row.totals.count}</dd></div>
-      <div><dt>Pago (bruto)</dt><dd>{currency(row.totals.paid_cents)}</dd></div>
-      <div><dt>Reembolsado</dt><dd>{currency(row.totals.refunded_cents)}</dd></div>
+      <div><dt>{message('Email')}</dt><dd>{row.email}</dd></div>
+      {row.document && <div><dt>{message('Document')}</dt><dd>{row.document}</dd></div>}
+      <div><dt>{message('Total operations')}</dt><dd>{row.totals.count}</dd></div>
+      <div><dt>{message('Gross paid')}</dt><dd>{currency(row.totals.paid_cents)}</dd></div>
+      <div><dt>{message('Refunded total')}</dt><dd>{currency(row.totals.refunded_cents)}</dd></div>
     </dl>
-    <h3>Histórico de cobranças e links</h3>
+    <h3>{message('Payment and link history')}</h3>
     {current?.error && <p role="alert" className="notice error">{current.error}</p>}
-    {!charges && !current?.error && <p role="status">Carregando histórico…</p>}
+    {!charges && !current?.error && <p role="status">{message('Loading history…')}</p>}
     {charges && (charges.items.length ? <ul className="integration-list">{charges.items.map((charge) => <li key={charge.id}>
-      <div><strong>{currency(charge.amount_cents)} · {charge.kind === 'charge' ? 'Cobrança' : 'Link'}</strong>
+      <div><strong>{currency(charge.amount_cents)} · {charge.kind === 'charge' ? message('Payment') : 'Link'}</strong>
         <small>{dateTime(charge.created_at)}</small></div>{createElement(Badge, { status: charge.status })}
-    </li>)}</ul> : <p className="empty">Nenhuma operação vinculada.</p>)}
+    </li>)}</ul> : <p className="empty">{message('No linked payments or links.')}</p>)}
     <div className="actions">
-      <button className="secondary" disabled={!offset} onClick={() => setOffset(Math.max(0, offset - 25))}>Anterior</button>
-      <button className="secondary" disabled={charges?.next_offset == null} onClick={() => setOffset(charges.next_offset)}>Próxima</button>
+      <button className="secondary" disabled={!offset} onClick={() => setOffset(Math.max(0, offset - 25))}>{message('Previous')}</button>
+      <button className="secondary" disabled={charges?.next_offset == null} onClick={() => setOffset(charges.next_offset)}>{message('Next')}</button>
     </div>
   </>;
 }
