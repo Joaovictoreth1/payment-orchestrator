@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { test } from 'node:test';
+import pg from 'pg';
 import { digest } from '../backend/auth.ts';
 import { reconcileOne } from '../backend/charges.ts';
 import { migrate, openDatabase } from '../backend/db.ts';
@@ -31,6 +32,32 @@ test('an unavailable database fails readiness but not liveness', async (t) => {
 });
 
 const connection = process.env.TEST_DATABASE_URL;
+test('readiness returns 503 before the container deadline when the pool is busy', { skip: !connection }, async (t) => {
+  const db = new pg.Pool({ connectionString: connection, max: 1, connectionTimeoutMillis: 5_000 });
+  t.after(() => db.end());
+  const client = await db.connect();
+  const baseUrl = 'http://127.0.0.1';
+  const server = createSaasServer({
+    db, baseUrl, encryptionKey: randomBytes(32), providers: { sandbox: sandbox(baseUrl) },
+  });
+  try {
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    const probe = () => fetch(`${baseUrl}:${address.port}/health`, { signal: AbortSignal.timeout(2_000) });
+    const results = await Promise.all([probe(), probe()]);
+    for (const response of results) {
+      assert.equal(response.status, 503);
+      assert.deepEqual(await response.json(), { status: 'not_ready' });
+    }
+    assert.equal(db.waitingCount, 1);
+  } finally {
+    client.release();
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+});
+
 test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhooks', { skip: !connection }, async (t) => {
   const db = openDatabase(connection!);
   const replicaDb = openDatabase(connection!);

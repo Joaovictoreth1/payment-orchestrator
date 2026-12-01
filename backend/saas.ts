@@ -22,7 +22,8 @@ class ApiError extends Error {
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const healthQuery = { text: 'SELECT 1', query_timeout: 1_500 };
+const healthTimeoutMs = 1_500;
+const healthQuery = { text: 'SELECT 1', query_timeout: healthTimeoutMs };
 const media = {
   json: 'application/json; charset=utf-8',
   html: 'text/html; charset=utf-8',
@@ -119,9 +120,18 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
   let healthCheck: Promise<boolean> | undefined;
 
   function databaseReady() {
-    healthCheck ??= db.query(healthQuery)
-      .then(() => true, () => false)
-      .finally(() => { healthCheck = undefined; });
+    if (!healthCheck) {
+      const { promise, resolve } = Promise.withResolvers<boolean>();
+      const timer = setTimeout(resolve, healthTimeoutMs, false);
+      healthCheck = promise;
+      // Keep one probe in the pool even if the HTTP deadline expires first.
+      void db.query(healthQuery)
+        .then(() => resolve(true), () => resolve(false))
+        .finally(() => {
+          clearTimeout(timer);
+          healthCheck = undefined;
+        });
+    }
     return healthCheck;
   }
 
