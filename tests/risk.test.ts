@@ -7,6 +7,7 @@ import { expireBoletoOne } from '../backend/charges.ts';
 import { migrate, openDatabase } from '../backend/db.ts';
 import { sandbox } from '../backend/providers.ts';
 import { createSaasServer } from '../backend/saas.ts';
+import { billSubscriptionOne, retrySubscriptionOne } from '../backend/subscriptions.ts';
 
 const connection = process.env.TEST_DATABASE_URL;
 test('risk rules are deterministic before provider submission, and dashboard review is audited', { skip: !connection }, async (t) => {
@@ -95,4 +96,53 @@ test('risk rules are deterministic before provider submission, and dashboard rev
   const current = await (await boleto(2)).json();
   assert.match(await (await pay(current.checkout_url)).text(), /Pagamento aprovado/);
   assert.equal((await db.query("SELECT count(*)::int AS total FROM webhook_deliveries WHERE payload::jsonb ->> 'type' = 'charge.expired'")).rows[0].total, 2);
+
+  const plan = await (await request('plans', { name: 'Risk test', amount_cents: 1500, interval: 'month' })).json();
+  const subscribe = async () => (await (await request('subscriptions', { plan_id: plan.id, customer_id: buyer.id })).json()).id;
+  const subscription = async (id: string) => (await db.query('SELECT * FROM subscriptions WHERE id = $1', [id])).rows[0];
+  const readCharge = async (id: string) => (await db.query('SELECT * FROM charges WHERE id = $1', [id])).rows[0];
+  const hold = [{ kind: 'amount', action: 'review', min_cents: 1000 }];
+  await rules(hold);
+  const sub = await subscribe();
+  assert.equal(await billSubscriptionOne(db, baseUrl, encryptionKey), true);
+  const initial = (await subscription(sub)).current_charge_id;
+  assert.equal((await readCharge(initial)).status, 'requires_review');
+  assert.equal((await readCharge(initial)).checkout_url, null);
+  assert.equal((await subscription(sub)).dunning_at, null);
+  assert.equal((await review(initial, 'decline')).status, 200);
+  assert.equal((await subscription(sub)).status, 'past_due');
+  await db.query('UPDATE subscriptions SET dunning_at = now() WHERE id = $1', [sub]);
+  assert.equal(await retrySubscriptionOne(db, baseUrl, encryptionKey), true);
+  const retry = (await subscription(sub)).current_charge_id;
+  assert.notEqual(initial, retry);
+  assert.equal((await readCharge(retry)).status, 'requires_review');
+  await db.query('UPDATE subscriptions SET dunning_at = now(), next_bill_at = now() WHERE id = $1', [sub]);
+  assert.equal(await retrySubscriptionOne(db, baseUrl, encryptionKey), false);
+  assert.equal(await billSubscriptionOne(db, baseUrl, encryptionKey), false);
+  const releasedRetry = await (await review(retry, 'approve')).json();
+  assert.equal(releasedRetry.status, 'pending');
+  assert.equal(await retrySubscriptionOne(db, baseUrl, encryptionKey), false);
+  assert.match(await (await pay(releasedRetry.checkout_url)).text(), /Pagamento aprovado/);
+  assert.equal((await subscription(sub)).status, 'active');
+  assert.equal((await subscription(sub)).dunning_at, null);
+
+  assert.equal(await billSubscriptionOne(db, baseUrl, encryptionKey), true);
+  const canceledHold = (await subscription(sub)).current_charge_id;
+  assert.equal((await readCharge(canceledHold)).status, 'requires_review');
+  await request('subscriptions/' + sub + '/cancel', {});
+  await db.query('UPDATE subscriptions SET next_bill_at = now() WHERE id = $1', [sub]);
+  assert.equal((await review(canceledHold, 'approve')).status, 409);
+  assert.equal(await billSubscriptionOne(db, baseUrl, encryptionKey), true);
+  assert.equal((await readCharge(canceledHold)).status, 'declined');
+  assert.equal((await subscription(sub)).status, 'canceled');
+  const auditTrail = (await db.query('SELECT actor_kind, action FROM audit_log WHERE target_id = $1 ORDER BY id', [canceledHold])).rows;
+  assert.deepEqual(auditTrail, [{ actor_kind: 'system', action: 'charge.requires_review' }, { actor_kind: 'system', action: 'charge.review_declined' }]);
+
+  await rules([{ kind: 'domain', action: 'block', domain: 'blocked.test' }]);
+  const blockedSub = await subscribe();
+  assert.equal(await billSubscriptionOne(db, baseUrl, encryptionKey), true);
+  const blockedInitial = await subscription(blockedSub);
+  assert.equal((await readCharge(blockedInitial.current_charge_id)).status, 'declined');
+  assert.equal(blockedInitial.status, 'past_due');
+  assert.ok(blockedInitial.dunning_at);
 });
