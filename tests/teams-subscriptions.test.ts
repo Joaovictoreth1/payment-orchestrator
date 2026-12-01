@@ -314,10 +314,33 @@ test('teams enforce roles, one-use invites, tenant switching and append-only aud
       'subscription.canceled', 'subscription.created', 'subscription.past_due', 'subscription.retry',
     ]);
 
-    const ending = await item('subscriptions', admin, { plan_id: plan.id, customer_id: customer.id });
     const cancel = (id: string) => req(`subscriptions/${id}/cancel`, { key: key.key, method: 'POST' });
     const loadSubscription = async (id: string) => (await req(`subscriptions/${id}`, { key: key.key })).json();
     const dueNow = (id: string) => db.query('UPDATE subscriptions SET next_bill_at = now() WHERE id = $1', [id]);
+    await t.test('canceling after a renewal starts preserves its charge when the worker is late', async () => {
+      const delayed = await item('subscriptions', admin, { plan_id: plan.id, customer_id: customer.id });
+      assert.equal(await runBill(), true);
+      const initial = await loadSubscription(delayed.id);
+      assert.ok(initial.current_charge_id);
+      assert.equal((await checkout(initial.current_charge_id, 'approved')).status, 200);
+      const { rows: [due] } = await db.query(`UPDATE subscriptions SET next_bill_at = now() - interval '1 minute',
+        billing_anchor = now() - interval '1 month' - interval '1 minute'
+        WHERE id = $1 RETURNING next_bill_at`, [delayed.id]);
+      assert.equal((await cancel(delayed.id)).status, 200);
+      assert.equal(await runBill(), true);
+      const renewedPeriod = await loadSubscription(delayed.id);
+      assert.equal(renewedPeriod.status, 'active');
+      assert.notEqual(renewedPeriod.current_charge_id, initial.current_charge_id);
+      const { rows: [period] } = await db.query('SELECT period_start, charge_id FROM subscription_periods WHERE subscription_id = $1 AND period_number = 1', [delayed.id]);
+      assert.deepEqual(period, { period_start: due.next_bill_at, charge_id: renewedPeriod.current_charge_id });
+      assert.equal((await checkout(renewedPeriod.current_charge_id, 'approved')).status, 200);
+      await dueNow(delayed.id);
+      assert.equal(await runBill(), true);
+      const canceled = await loadSubscription(delayed.id);
+      assert.equal(canceled.status, 'canceled');
+      assert.equal(canceled.current_charge_id, renewedPeriod.current_charge_id);
+    });
+    const ending = await item('subscriptions', admin, { plan_id: plan.id, customer_id: customer.id });
     assert.equal((await cancel(ending.id)).status, 200);
     assert.equal(await runBill(), true);
     const firstBill = await loadSubscription(ending.id);

@@ -44,7 +44,8 @@ export async function scheduleCancellation(db: Pool, merchant: string, id: strin
 
 export async function scheduleCancellationInTransaction(client: PoolClient, merchant: string, id: string, customer?: string) {
     const { rows: [subscription] } = await client.query<Subscription>(`
-      UPDATE subscriptions SET cancel_at_period_end = true WHERE merchant_id = $1 AND id = $2
+      UPDATE subscriptions SET cancel_at_period_end = true, cancel_requested_at = clock_timestamp()
+      WHERE merchant_id = $1 AND id = $2
         AND ($3::uuid IS NULL OR customer_id = $3) AND NOT cancel_at_period_end AND status <> 'canceled' RETURNING ${subscriptionFields}`, [merchant, id, customer ?? null]);
     if (!subscription) return (await client.query<Subscription>(
       `SELECT ${subscriptionFields} FROM subscriptions WHERE merchant_id = $1 AND id = $2
@@ -71,17 +72,21 @@ async function closeOpenCharge(client: PoolClient, merchant: string, chargeId: s
 export async function billSubscriptionOne(db: Pool, baseUrl: string, key: Buffer) {
   return transaction(db, async (client) => {
     const { rows: [job] } = await client.query<Subscription & {
-      merchant_id: string; amount_cents: number; interval: 'month' | 'year'; trial_days: number; period_number: number; charge_status: string | null;
+      merchant_id: string; amount_cents: number; interval: 'month' | 'year'; period_number: number; charge_status: string | null; cancel_due: boolean;
       discount_kind: string | null; discount_value: number | null; discount_periods: number | null;
     }>(`
-      SELECT s.*, p.amount_cents, p.interval, p.trial_days, c.status AS charge_status
+      SELECT s.*, p.amount_cents, p.interval, c.status AS charge_status, cancellation.due AS cancel_due
       FROM subscriptions s JOIN plans p ON p.merchant_id = s.merchant_id AND p.id = s.plan_id
       LEFT JOIN charges c ON c.merchant_id = s.merchant_id AND c.id = s.current_charge_id
+      CROSS JOIN LATERAL (
+        SELECT s.cancel_at_period_end AND (s.period_number > 0 OR p.trial_days > 0)
+          AND (s.cancel_requested_at IS NULL OR s.next_bill_at >= s.cancel_requested_at) AS due
+      ) cancellation
       WHERE s.next_bill_at <= now()
-        AND (s.cancel_at_period_end OR (s.dunning_at IS NULL AND c.status IS DISTINCT FROM 'requires_review'))
+        AND (cancellation.due OR (s.dunning_at IS NULL AND c.status IS DISTINCT FROM 'requires_review'))
       ORDER BY s.next_bill_at, s.id LIMIT 1 FOR UPDATE OF s SKIP LOCKED`);
     if (!job) return false;
-    if (job.cancel_at_period_end && (job.period_number > 0 || job.trial_days > 0)) {
+    if (job.cancel_due) {
       if (job.current_charge_id) await closeOpenCharge(client, job.merchant_id, job.current_charge_id);
       const { rows: [canceled] } = await client.query<Subscription>(`
         UPDATE subscriptions SET status = 'canceled', canceled_at = now(), next_bill_at = NULL, dunning_at = NULL
@@ -120,7 +125,7 @@ export async function retrySubscriptionOne(db: Pool, baseUrl: string, key: Buffe
       FROM subscriptions s JOIN charges c ON c.merchant_id = s.merchant_id AND c.id = s.current_charge_id
       JOIN customers customer ON customer.merchant_id = s.merchant_id AND customer.id = s.customer_id
       WHERE s.status = 'past_due' AND s.dunning_at <= now() AND c.status <> 'requires_review'
-        AND (NOT s.cancel_at_period_end OR s.next_bill_at > now())
+        AND (NOT s.cancel_at_period_end OR s.next_bill_at > now() OR s.next_bill_at < s.cancel_requested_at)
       ORDER BY s.dunning_at, s.id LIMIT 1 FOR UPDATE OF s SKIP LOCKED`);
     if (!job) return false;
     const attempt = job.dunning_attempt + 1;
