@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { digest, session as issueSession, signup } from '../backend/auth.ts';
@@ -11,7 +12,9 @@ import { createSaasServer } from '../backend/saas.ts';
 import { createInvite } from '../backend/teams.ts';
 import { validateAccess } from '../frontend/dashboard-data.ts';
 import { totp } from '../backend/totp.ts';
+import { parseTrustProxy } from '../backend/trusted-proxy.ts';
 import { deliverOne } from '../backend/webhooks.ts';
+import { startWorker } from '../backend/worker.ts';
 
 test('TOTP matches the RFC 6238 SHA-1 vectors', () => {
   const secret = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
@@ -26,7 +29,46 @@ test('SMTP rejects a previously queued recipient that is not a single mailbox', 
   await assert.rejects(send({ to: 'billing,team@example.test', subject: 'Fixture', text: 'Fixture', messageId: '<fixture@example.test>' }), /^Error: Invalid email recipient$/);
 });
 
+test('SMTP connects to an IPv6 literal', async (t) => {
+  const server = createServer((socket) => socket.end('554 Fixture reached\r\n'));
+  server.listen(0, '::1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const address = server.address();
+  assert(address && typeof address !== 'string');
+  const send = smtp(`smtp://[::1]:${address.port}`, 'sender@example.test')!;
+  await assert.rejects(send({ to: 'payer@example.test', subject: 'Fixture', text: 'Fixture', messageId: '<fixture@example.test>' }),
+    { responseCode: 554 });
+});
+
 const connection = process.env.TEST_DATABASE_URL;
+
+test('worker advances other jobs while SMTP is in flight and waits for mail at shutdown', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const mail = Promise.withResolvers<void>();
+  let ticks = 0;
+  let sends = 0;
+  const stop = startWorker(async () => { ticks++; }, async () => { sends++; await mail.promise; });
+  try {
+    t.mock.timers.tick(1_000);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(1_000);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(ticks, 2);
+    assert.equal(sends, 1);
+    let stopped = false;
+    const shutdown = stop().then(() => { stopped = true; });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(stopped, false);
+    mail.resolve();
+    await shutdown;
+    assert.equal(stopped, true);
+  } finally {
+    mail.resolve();
+    await stop();
+  }
+});
+
 test('launch routes, account step-up, delivery and health telemetry', { skip: !connection }, async (t) => {
   const schema = 'launch_test_' + randomUUID().replaceAll('-', '');
   const admin = openDatabase(connection!);
@@ -44,7 +86,8 @@ test('launch routes, account step-up, delivery and health telemetry', { skip: !c
   const logs: Record<string, unknown>[] = [];
   const baseUrl = 'https://example.test';
   const server = createSaasServer({ db, providers: { sandbox: sandbox(baseUrl, encryptedWith) }, baseUrl, encryptionKey: encryptedWith,
-    dashboardDir: join(import.meta.dirname, '../frontend'), metricsToken: token, log: (entry) => logs.push(entry) });
+    dashboardDir: join(import.meta.dirname, '../frontend'), trustProxy: parseTrustProxy('127.0.0.1/32'),
+    metricsToken: token, log: (entry) => logs.push(entry) });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => server.close());
@@ -176,9 +219,18 @@ test('launch routes, account step-up, delivery and health telemetry', { skip: !c
   assert.equal((await factor('disable', { password: auth.password, code: backups[1] })).status, 401);
   assert.equal((await factor('disable', { password: auth.password, code: totp(enrollment.secret, step + 1) })).status, 204);
   assert.equal((await login()).status, 200);
+  const factorAttempts = async (address: string) => request('/dashboard/v1/2fa/confirm', 'POST', { code: 'invalid' },
+    { cookie: 'payment_session=' + await issueSession(db, inviter), 'x-forwarded-for': address });
+  for (let i = 0; i < 10; i++) assert.equal((await factorAttempts('192.0.2.1')).status, 401);
+  const accountBlocked = await factorAttempts('192.0.2.2');
+  assert.equal(accountBlocked.status, 429);
+  assert(Number(accountBlocked.headers.get('retry-after')) >= 1);
+  assert.equal((await request('/dashboard/v1/2fa/confirm', 'POST', { code: 'invalid' },
+    { ...session, 'x-forwarded-for': '192.0.2.2' })).status, 401);
   let blocked: Response | undefined;
   for (let i = 0; i < 17; i++) {
-    const result = await request('/dashboard/v1/2fa/confirm', 'POST', { code: '000000' }, session);
+    const result = await request('/dashboard/v1/2fa/confirm', 'POST', { code: '000000' },
+      { ...session, 'x-forwarded-for': '192.0.2.1' });
     if (result.status === 429) { blocked = result; break; }
   }
   assert(blocked);
@@ -217,7 +269,7 @@ test('launch routes, account step-up, delivery and health telemetry', { skip: !c
   const remaining = Number((await request('/api/v1/openapi.json')).headers.get('ratelimit-remaining'));
   assert(remaining > 0);
   for (let i = 0; i < remaining; i++) assert.equal((await request('/api/v1/openapi.json')).status, 200);
-  const publicRate = await request('/api/v1/openapi.json', 'GET', undefined, { 'x-forwarded-for': '192.0.2.5' });
+  const publicRate = await request('/api/v1/openapi.json');
   assert.equal(publicRate.status, 429);
   assert.match(publicRate.headers.get('ratelimit')!, /r=0/);
   const queries = t.mock.method(db, 'query');
@@ -228,14 +280,15 @@ test('launch routes, account step-up, delivery and health telemetry', { skip: !c
 
   const sendInvite = (email: string) => request('/dashboard/v1/invites', 'POST', { email, role: 'viewer' }, merchant);
   const repeated = await Promise.all(Array.from({ length: 4 }, () => sendInvite('repeat@example.test')));
-  assert.deepEqual(repeated.map(({ status }) => status).sort(), [201, 201, 201, 429]);
-  for (let i = 0; i < 5; i++) assert.equal((await sendInvite(`invite-${i}@example.test`)).status, 201);
+  assert.deepEqual(repeated.map(({ status }) => status).sort(), [201, 201, 201, 201]);
+  for (let i = 0; i < 4; i++) assert.equal((await sendInvite(`invite-${i}@example.test`)).status, 201);
   assert.equal((await sendInvite('over-quota@example.test')).status, 429);
-  assert.equal((await db.query("SELECT id FROM email_outbox WHERE id LIKE 'invite:%'")).rowCount, 10);
+  assert.equal((await db.query("SELECT id FROM email_outbox WHERE id LIKE 'invite:%'")).rowCount, 9);
   const duplicateRecipient = await request('/dashboard/v1/invites', 'POST', { email: 'REPEAT@example.test', role: 'viewer' },
     { cookie: 'payment_session=' + await issueSession(db, inviter), 'x-merchant-id': inviter });
-  assert.equal(duplicateRecipient.status, 429);
-  assert(Number(duplicateRecipient.headers.get('retry-after')) > 0);
+  assert.equal(duplicateRecipient.status, 201);
+  assert.match((await duplicateRecipient.json()).url, /#invite=/);
+  assert.equal((await db.query("SELECT id FROM email_outbox WHERE id LIKE 'invite:%'")).rowCount, 9);
 });
 
 test('legacy account identifiers still work for login but not signup', { skip: !connection }, async (t) => {

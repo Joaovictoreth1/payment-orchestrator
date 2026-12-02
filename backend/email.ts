@@ -23,7 +23,7 @@ export function smtp(url: string | undefined, from: string | undefined): MailSen
   const config = new URL(url);
   const secure = config.protocol === 'smtps:';
   const transport = nodemailer.createTransport({
-    host: config.hostname,
+    host: config.hostname.replace(/^\[(.*)\]$/, '$1'),
     port: Number(config.port || (secure ? 465 : 587)),
     secure,
     requireTLS: !secure && config.hostname !== 'mailpit',

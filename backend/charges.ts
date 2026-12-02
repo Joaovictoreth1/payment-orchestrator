@@ -10,6 +10,7 @@ import { sandboxCheckoutUrl } from './providers.ts';
 import { evaluateRisk, recordRiskSignals, riskOperator } from './risk.ts';
 import { boletoDetails, pixCode } from './sandbox-payment.ts';
 import { allocateSplits, saveSplits, type validateSplits } from './splits.ts';
+import { heldCancellationDue } from './subscription-calendar.ts';
 import { audit, type Actor } from './teams.ts';
 import { queueEvent } from './webhooks.ts';
 
@@ -189,8 +190,11 @@ export async function reviewCharge(db: Pool, providers: Providers, merchant: str
   const result = await transaction(db, async (client) => {
     if (!await riskOperator(client, merchant, actor)) return { error: 'forbidden' as const };
     const { rows: [subscription] } = await client.query<{ canceled: boolean; cancel_due: boolean; email: string; dunning_attempt: number }>(`
-      SELECT s.status = 'canceled' AS canceled, s.cancel_at_period_end AND s.next_bill_at <= now() AS cancel_due, c.email, s.dunning_attempt
+      SELECT s.status = 'canceled' AS canceled, s.cancel_at_period_end AND s.next_bill_at <= now()
+        AND (s.cancel_requested_at IS NULL OR s.next_bill_at >= s.cancel_requested_at
+          OR (${heldCancellationDue})) AS cancel_due, c.email, s.dunning_attempt
       FROM subscriptions s JOIN customers c ON c.merchant_id = s.merchant_id AND c.id = s.customer_id
+      JOIN plans p ON p.merchant_id = s.merchant_id AND p.id = s.plan_id
       WHERE s.merchant_id = $1 AND s.current_charge_id = $2 FOR UPDATE OF s`, [merchant, id]);
     const charge = (await client.query<Charge>('SELECT * FROM charges WHERE merchant_id = $1 AND id = $2 FOR UPDATE', [merchant, id])).rows[0];
     if (!charge) return { error: 'missing' as const };

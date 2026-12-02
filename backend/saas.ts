@@ -136,6 +136,12 @@ function role(value: unknown): Role {
   throw new ApiError(400, 'Invalid role');
 }
 
+async function requireIntegrationWriter(client: PoolClient, merchant: string, user: string) {
+  const allowed = await client.query(`SELECT 1 FROM merchant_members
+    WHERE merchant_id = $1 AND user_id = $2 AND role IN ('owner', 'admin') FOR SHARE`, [merchant, user]);
+  if (!allowed.rowCount) throw new ApiError(403, 'Admin or owner role required');
+}
+
 function page(search: URLSearchParams) {
   const limit = Number(search.get('limit') ?? 25);
   const offset = Number(search.get('offset') ?? 0);
@@ -183,6 +189,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
   const cookie = (value: string, maxAge: number) => `payment_session=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure}`;
   const limit = (scope: string, quota: number) => rateLimitStore === 'postgres' ? databaseLimiter(db, scope, quota) : limiter(quota);
   const authLimit = limit('auth', 15);
+  const factorLimit = limit('totp-account', 10);
   const publicLimit = limit('public', 240);
   const apiLimit = limit('api', 120);
   const portalLimit = limit('portal', 30);
@@ -332,6 +339,9 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     }
     const factorError = () => new ApiError(401, 'A new authentication code is required or the code is invalid.', 'totp_required');
     if (authWrite) {
+      const checkFactorLimit = async (user: string) => {
+        if (!await factorLimit(user, res)) throw limited();
+      };
       if (activeAuth >= 4) {
         res.setHeader('Retry-After', 1);
         throw limited();
@@ -353,6 +363,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
             if (!enrollment) throw new ApiError(409, '2FA already enabled');
             return send(res, 200, enrollment);
           }
+          await checkFactorLimit(account.user_id);
           if (action === 'disable') {
             if (!await transaction(db, (client) => verifyTotp(client, account.user_id, code, encryptionKey, true))) throw factorError();
             return send(res, 204, null);
@@ -375,6 +386,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
                 [digest(authCookie(req)!)]);
               if (!active.rowCount) return false;
             }
+            if (code !== undefined) await checkFactorLimit(user);
             return verifyTotp(client, user, code, encryptionKey);
           });
           if (result.error === 'totp') throw factorError();
@@ -389,6 +401,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         const password = string(input.password, 'password', 128, creating ? 12 : 1);
         const code = input.code === undefined ? undefined : string(input.code, 'code', 24);
         const issue = async (client: PoolClient, user: string) => {
+          if (code !== undefined) await checkFactorLimit(user);
           if (!await verifyTotp(client, user, code, encryptionKey)) throw factorError();
           return { id: user, credential: await session(client, user) };
         };
@@ -446,16 +459,17 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     }
     const merchant = auth?.merchant_id ?? keyAuth?.merchant_id;
     if (!merchant) throw new ApiError(403, 'Select an accessible merchant');
+    const viewer = auth?.role === 'viewer';
     const chargeResponse = (row: Charge) => {
       const charge = publicCharge(row);
-      if (keyAuth?.scopes && !keyAuth.scopes.includes('charges:write')) charge.checkout_url = null;
+      if (viewer || (keyAuth?.scopes && !keyAuth.scopes.includes('charges:write'))) charge.checkout_url = null;
       else if (charge.provider === 'sandbox' && charge.checkout_url) charge.checkout_url = sandboxCheckoutUrl(baseUrl, charge.id, encryptionKey);
       return charge;
     };
     if (auth && method !== 'GET' && req.headers['x-merchant-id'] !== merchant) {
       throw new ApiError(409, 'Merchant context changed; reload the dashboard', 'merchant_context_changed');
     }
-    if (auth?.role === 'viewer' && method !== 'GET') throw new ApiError(403, 'Read-only role');
+    if (viewer && method !== 'GET') throw new ApiError(403, 'Read-only role');
     if (dashboard && resource === 'metrics' && method === 'GET') {
       const { rows } = await db.query(`
         SELECT status, count(*)::int AS count, sum(amount_cents)::text AS amount_cents
@@ -852,9 +866,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
           || scopes.some((item) => !apiScopes.includes(item)))) throw new ApiError(400, 'Invalid scopes');
         const expiry = optionalExpiry(input.expires_at);
         return send(res, 201, await transaction(db, async (client) => {
-          const allowed = await client.query(`SELECT 1 FROM merchant_members
-            WHERE merchant_id = $1 AND user_id = $2 AND role IN ('owner', 'admin') FOR SHARE`, [merchant, actor.id]);
-          if (!allowed.rowCount) throw new ApiError(403, 'Admin or owner role required');
+          await requireIntegrationWriter(client, merchant, actor.id);
           const key = await createApiKey(client, merchant, string(input.name, 'name', 80),
             scopes === null ? null : [...new Set(scopes as ApiScope[])], expiry);
           await audit(client, merchant, actor, 'key.created', key.id);
@@ -889,6 +901,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
           throw new ApiError(400, 'Use an HTTPS public hostname without credentials, port, or fragment');
         }
         return send(res, 201, await transaction(db, async (client) => {
+          await requireIntegrationWriter(client, merchant, actor.id);
           const endpoint = await registerEndpoint(client, merchant, url, encryptionKey);
           await audit(client, merchant, actor, 'webhook.created', endpoint.id);
           return endpoint;
@@ -907,10 +920,12 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     if (dashboard && collection === 'webhook-deliveries' && method === 'GET' && !id) {
       const paging = page(searchParams);
       const { rows } = await db.query(`
-        SELECT d.id, e.id AS endpoint_id, d.payload::jsonb AS event, d.attempts, d.next_attempt_at,
+        SELECT d.id, e.id AS endpoint_id,
+        CASE WHEN $4 THEN d.payload::jsonb #- '{data,checkout_url}' #- '{data,charge,checkout_url}'
+          ELSE d.payload::jsonb END AS event, d.attempts, d.next_attempt_at,
         d.delivered_at, d.last_error, d.last_status, d.created_at, d.replay_of, e.disabled_at
         FROM webhook_deliveries d JOIN webhook_endpoints e ON e.id = d.endpoint_id
-        WHERE e.merchant_id = $1 ORDER BY d.created_at DESC, d.id DESC LIMIT $2 OFFSET $3`, [merchant, paging.limit + 1, paging.offset]);
+        WHERE e.merchant_id = $1 ORDER BY d.created_at DESC, d.id DESC LIMIT $2 OFFSET $3`, [merchant, paging.limit + 1, paging.offset, viewer]);
       return send(res, 200, paginated(rows, paging));
     }
     throw new ApiError(404, 'Not found');
