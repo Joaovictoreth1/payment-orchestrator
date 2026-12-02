@@ -8,6 +8,7 @@ import { configureSandboxLedger, runScheduledPayout, scheduledPayoutMerchants } 
 import { createMetrics } from './metrics.ts';
 import { MercadoPago, sandbox } from './providers.ts';
 import { reconcileRefundOne } from './refunds.ts';
+import { configureReceiptLimits, pruneReceiptQuota } from './receipts.ts';
 import { queueScheduledReport } from './reports.ts';
 import { createSaasServer } from './saas.ts';
 import { billSubscriptionOne, retrySubscriptionOne } from './subscriptions.ts';
@@ -56,6 +57,7 @@ const db = openDatabase(databaseUrl);
 db.on('error', () => log({ event: 'database_idle_error' }));
 await migrate(db);
 await configureSandboxLedger(db, process.env.SANDBOX_FEE_BPS, process.env.SANDBOX_SETTLEMENT_SECONDS);
+await configureReceiptLimits(db, process.env.SANDBOX_RECEIPTS_PER_ACCOUNT, process.env.SANDBOX_RECEIPTS_PER_RECIPIENT);
 if (!mail) log({ event: 'email_queued_only' });
 const server = createSaasServer({ db, providers, baseUrl, encryptionKey, mercado, mercadoSecret, log, metrics, metricsToken, trustProxy, rateLimitStore,
   dashboardDir: join(import.meta.dirname, 'public') });
@@ -66,6 +68,12 @@ server.listen(Number(port), host, () => {
 let stopping = false;
 let lastPayoutSweep = 0;
 let lastRateLimitSweep = 0;
+let lastReceiptSweep = 0;
+async function sweepReceiptQuota() {
+  if (Date.now() - lastReceiptSweep < 60_000) return;
+  lastReceiptSweep = Date.now();
+  await pruneReceiptQuota(db);
+}
 async function sweepRateLimits() {
   if (rateLimitStore !== 'postgres' || Date.now() - lastRateLimitSweep < 60_000) return;
   lastRateLimitSweep = Date.now();
@@ -82,7 +90,7 @@ async function sweepPayouts() {
 const stopWorker = startWorker(async () => {
   const results = await Promise.allSettled([deliverOne(db, encryptionKey), reconcileOne(db, providers, encryptionKey, baseUrl), reconcileRefundOne(db, providers),
     billSubscriptionOne(db, baseUrl, encryptionKey), retrySubscriptionOne(db, baseUrl, encryptionKey),
-    sweepPayouts(), expireBoletoOne(db, encryptionKey, baseUrl), sweepRateLimits(), queueScheduledReport(db, encryptionKey)]);
+    sweepPayouts(), expireBoletoOne(db, encryptionKey, baseUrl), sweepRateLimits(), sweepReceiptQuota(), queueScheduledReport(db, encryptionKey)]);
   if (results.some(({ status }) => status === 'rejected')) log({ event: 'worker_error' });
   else metrics.tick();
 }, async () => {

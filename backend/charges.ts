@@ -7,6 +7,7 @@ import { queueMail } from './email.ts';
 import { invoiceLink } from './invoices.ts';
 import type { Payment, Provider, ProviderResult, Status } from './providers.ts';
 import { sandboxCheckoutUrl } from './providers.ts';
+import { queueReceipt } from './receipts.ts';
 import { evaluateRisk, recordRiskSignals, riskOperator } from './risk.ts';
 import { boletoDetails, pixCode } from './sandbox-payment.ts';
 import { allocateSplits, saveSplits, type validateSplits } from './splits.ts';
@@ -84,7 +85,7 @@ export async function applyResult(db: Pool, charge: Charge, result: ProviderResu
         const to = old.payer_email ?? (old.customer_id && (await client.query<{ email: string }>(
           'SELECT email FROM customers WHERE merchant_id = $1 AND id = $2', [old.merchant_id, old.customer_id])).rows[0]?.email);
         const amount = (old.amount_cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
-        if (to) await queueMail(client, encryptionKey, old.merchant_id, 'receipt:' + old.id, {
+        if (to) await queueReceipt(client, encryptionKey, old, {
           to, subject: 'Comprovante de teste · Orquestrador',
           text: `Pagamento sandbox aprovado: ${amount}.\nCobrança: ${old.id}\nFatura PDF: ${invoiceLink(baseUrl, encryptionKey, old.id)}\nEste comprovante não representa dinheiro real.`,
         });
@@ -121,7 +122,7 @@ async function recordBillingResult(client: PoolClient, charge: Charge, baseUrl: 
     await recordEvent(client, charge.merchant_id, charge.id, 'pending');
   } else if (charge.status === 'approved') {
     await recordEvent(client, charge.merchant_id, charge.id, 'paid');
-    if (email) await queueMail(client, key, charge.merchant_id, 'receipt:' + charge.id, {
+    if (email) await queueReceipt(client, key, charge, {
       to: email, subject: 'Comprovante de teste · Orquestrador',
       text: `Período sandbox de valor zero.\nFatura PDF: ${invoiceLink(baseUrl, key, charge.id)}\nEste comprovante não representa dinheiro real.`,
     });
