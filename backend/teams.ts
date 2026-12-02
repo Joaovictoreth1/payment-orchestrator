@@ -26,15 +26,12 @@ export async function createInvite(db: Pool, merchant: string, actor: Actor, ema
     const recipient = digest(email);
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', ['invite-actor:' + actor.id]);
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', ['invite-recipient:' + recipient]);
-    const { rows: [{ retry_after: retryAfter }] } = await client.query<{ retry_after: number | null }>(`
-      SELECT ceil(extract(epoch FROM max(oldest) + interval '24 hours' - statement_timestamp()))::int AS retry_after
-      FROM (
-        SELECT min(queued_at) AS oldest FROM invite_mail_quota
-        WHERE actor_id = $1 AND queued_at > statement_timestamp() - interval '24 hours' HAVING count(*) >= 10
-        UNION ALL
-        SELECT min(queued_at) FROM invite_mail_quota
-        WHERE recipient_hash = $2 AND queued_at > statement_timestamp() - interval '24 hours' HAVING count(*) >= 3
-      ) limits`, [actor.id, recipient]);
+    const { rows: [{ retry_after: retryAfter, can_email: canEmail }] } = await client.query<{ retry_after: number | null; can_email: boolean }>(`
+      SELECT CASE WHEN count(*) >= 10 THEN
+        ceil(extract(epoch FROM min(queued_at) + interval '24 hours' - statement_timestamp()))::int END AS retry_after,
+        (SELECT count(*) < 3 FROM invite_mail_quota WHERE recipient_hash = $2 AND emailed
+         AND queued_at > statement_timestamp() - interval '24 hours') AS can_email
+      FROM invite_mail_quota WHERE actor_id = $1 AND queued_at > statement_timestamp() - interval '24 hours'`, [actor.id, recipient]);
     if (retryAfter !== null) return { retryAfter };
     await client.query("DELETE FROM invite_mail_quota WHERE queued_at <= statement_timestamp() - interval '24 hours'");
     const secret = token();
@@ -44,10 +41,10 @@ export async function createInvite(db: Pool, merchant: string, actor: Actor, ema
     [randomUUID(), merchant, email, role, digest(secret)]);
     await audit(client, merchant, actor, 'member.invited', invite.id);
     const url = new URL(`/app#invite=${secret}`, baseUrl).href;
-    await queueMail(client, key, merchant, 'invite:' + invite.id, {
+    if (canEmail) await queueMail(client, key, merchant, 'invite:' + invite.id, {
       to: email, subject: 'Convite da equipe · Orquestrador', text: `Aceite seu convite sandbox em até 24 horas:\n${url}`,
     }, invite.expires_at);
-    await client.query('INSERT INTO invite_mail_quota (actor_id, recipient_hash) VALUES ($1, $2)', [actor.id, recipient]);
+    await client.query('INSERT INTO invite_mail_quota (actor_id, recipient_hash, emailed) VALUES ($1, $2, $3)', [actor.id, recipient, canEmail]);
     return { ...invite, url };
   });
 }

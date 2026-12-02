@@ -14,6 +14,7 @@ import { billSubscriptionOne, retrySubscriptionOne } from './subscriptions.ts';
 import { parseTrustProxy } from './trusted-proxy.ts';
 import { pruneRateLimitWindows } from './rate-limit.ts';
 import { deliverOne } from './webhooks.ts';
+import { startWorker } from './worker.ts';
 
 const host = process.env.HOST ?? '127.0.0.1';
 const port = process.env.PORT ?? '3000';
@@ -63,7 +64,6 @@ server.listen(Number(port), host, () => {
 });
 
 let stopping = false;
-let working: Promise<unknown> | undefined;
 let lastPayoutSweep = 0;
 let lastRateLimitSweep = 0;
 async function sweepRateLimits() {
@@ -79,27 +79,30 @@ async function sweepPayouts() {
     catch { log({ event: 'payout_worker_error' }); }
   }
 }
-const worker = setInterval(() => {
-  if (working) return;
-  working = Promise.allSettled([deliverOne(db, encryptionKey), reconcileOne(db, providers, encryptionKey, baseUrl), reconcileRefundOne(db, providers),
-    billSubscriptionOne(db, baseUrl, encryptionKey), sendMailOne(db, encryptionKey, mail), retrySubscriptionOne(db, baseUrl, encryptionKey),
-    sweepPayouts(), expireBoletoOne(db, encryptionKey, baseUrl), sweepRateLimits(), queueScheduledReport(db, encryptionKey)])
-    .then((results) => {
-      if (results.some(({ status }) => status === 'rejected')) log({ event: 'worker_error' });
-      else metrics.tick();
-      if (results[4].status === 'fulfilled' && results[4].value === 'retry') log({ event: 'email_retry_scheduled' });
-      if (results[4].status === 'fulfilled' && results[4].value === 'held') log({ event: 'email_held_for_review' });
-    }).finally(() => { working = undefined; });
-}, 1_000);
+const stopWorker = startWorker(async () => {
+  const results = await Promise.allSettled([deliverOne(db, encryptionKey), reconcileOne(db, providers, encryptionKey, baseUrl), reconcileRefundOne(db, providers),
+    billSubscriptionOne(db, baseUrl, encryptionKey), retrySubscriptionOne(db, baseUrl, encryptionKey),
+    sweepPayouts(), expireBoletoOne(db, encryptionKey, baseUrl), sweepRateLimits(), queueScheduledReport(db, encryptionKey)]);
+  if (results.some(({ status }) => status === 'rejected')) log({ event: 'worker_error' });
+  else metrics.tick();
+}, async () => {
+  try {
+    const result = await sendMailOne(db, encryptionKey, mail);
+    if (result === 'retry') log({ event: 'email_retry_scheduled' });
+    if (result === 'held') log({ event: 'email_held_for_review' });
+  } catch {
+    log({ event: 'email_worker_error' });
+  }
+});
 
 function stop(signal: NodeJS.Signals) {
   if (stopping) return;
   stopping = true;
   console.info(JSON.stringify({ event: 'shutdown', signal }));
-  clearInterval(worker);
+  const drained = stopWorker();
   server.close((error) => {
     if (error) process.exitCode = 1;
-    void Promise.resolve(working).then(() => db.end()).catch(() => { process.exitCode = 1; });
+    void drained.then(() => db.end()).catch(() => { process.exitCode = 1; });
   });
 }
 

@@ -73,7 +73,10 @@ test('the served OpenAPI 3.1 document covers every registered public method and 
   }
 });
 
-test('API-key issuance requires membership at the time of the write', { skip: !connection, timeout: 10_000 }, async (t) => {
+for (const [resource, body, table] of [
+  ['api-keys', { name: 'Integration' }, 'api_keys'],
+  ['webhook-endpoints', { url: 'https://example.com/events' }, 'webhook_endpoints'],
+] as const) test(`${resource} creation requires membership at the time of the write`, { skip: !connection, timeout: 10_000 }, async (t) => {
   const db = openDatabase(connection!);
   await migrate(db);
   const app = await serve(db);
@@ -90,29 +93,30 @@ test('API-key issuance requires membership at the time of the write', { skip: !c
       }
       return result;
     }) as typeof db.query);
-    const response = await fetch(app.url + '/dashboard/v1/api-keys', {
+    const response = await fetch(app.url + '/dashboard/v1/' + resource, {
       method: 'POST', headers: { Cookie: `payment_session=${credential}`, 'Content-Type': 'application/json', 'X-Merchant-Id': owner },
-      body: JSON.stringify({ name: 'Integration' }),
+      body: JSON.stringify(body),
     });
     assert.equal(response.status, 403);
-    assert.equal((await db.query('SELECT 1 FROM api_keys WHERE merchant_id = $1', [owner])).rowCount, 0);
+    assert.equal((await db.query(`SELECT 1 FROM ${table} WHERE merchant_id = $1`, [owner])).rowCount, 0);
   } finally {
     await app.close();
     await db.end();
   }
 });
 
-test('teams enforce roles, one-use invites, tenant switching and append-only audit; subscription periods bill once', { skip: !connection }, async () => {
+test('teams enforce roles, one-use invites, tenant switching and append-only audit; subscription periods bill once', { skip: !connection }, async (t) => {
   const db = openDatabase(connection!);
   await migrate(db);
   const app = await serve(db);
   const merchants = new Map<string, string>();
-  const req = (resource: string, { cookie, data, method = data ? 'POST' : 'GET', key,
+  const req = (resource: string, { cookie, data, method = data ? 'POST' : 'GET', key, idempotency,
     merchant = cookie ? merchants.get(cookie) : undefined }: {
-    cookie?: string; data?: object; method?: string; key?: string; merchant?: string | null;
+    cookie?: string; data?: object; method?: string; key?: string; idempotency?: string; merchant?: string | null;
   } = {}) => fetch(app.url + (key ? '/api/v1/' : '/dashboard/v1/') + resource, {
     method, headers: { ...(cookie ? { Cookie: cookie } : {}), ...(data ? { 'Content-Type': 'application/json' } : {}),
-      ...(key ? { Authorization: `Bearer ${key}` } : {}), ...(merchant ? { 'X-Merchant-Id': merchant } : {}) }, body: data ? JSON.stringify(data) : undefined,
+      ...(key ? { Authorization: `Bearer ${key}` } : {}), ...(merchant ? { 'X-Merchant-Id': merchant } : {}),
+      ...(idempotency ? { 'Idempotency-Key': idempotency } : {}) }, body: data ? JSON.stringify(data) : undefined,
   });
   const cookieOf = (response: Response) => response.headers.get('set-cookie')!.split(';')[0];
   async function signup() {
@@ -247,6 +251,35 @@ test('teams enforce roles, one-use invites, tenant switching and append-only aud
     const billedCharge = await (await req(`charges/${initialPeriod.current_charge_id}`, { key: key.key })).json();
     assert.equal(billedCharge.amount_cents, 2500);
     assert.equal(new URL(billedCharge.checkout_url).pathname.split('.').at(0), `/checkout/${billedCharge.id}`);
+    await t.test('dashboard viewers receive payment details, but not checkout credentials', async () => {
+      const viewer = guest;
+      assert.equal((await req('switch-merchant', { cookie: viewer, data: { merchant_id: a.id } })).status, 204);
+      const read = async (resource: string, cookie = viewer) => {
+        const response = await req(resource, { cookie });
+        assert.equal(response.status, 200, resource);
+        return response.json();
+      };
+      const details = await read(`charges/${billedCharge.id}`);
+      assert.equal(details.id, billedCharge.id);
+      assert.ok(details.checkout_url === null, 'Viewer received a checkout credential');
+      assert.equal((await read('charges')).items.find((row: { id: string }) => row.id === billedCharge.id).checkout_url, null);
+      assert.equal((await read(`customers/${customer.id}`)).charges.items[0].checkout_url, null);
+      const createdLink = await req('payment-links', { cookie: admin, idempotency: randomUUID(),
+        data: { provider: 'sandbox', method: 'PIX', amount_cents: 2500 } });
+      assert.equal(createdLink.status, 201);
+      const link = await createdLink.json();
+      assert.equal((await read(`payment-links/${link.id}`)).checkout_url, null);
+      assert.equal((await read('payment-links')).items[0].checkout_url, null);
+      const deliveries = (cookie?: string) => read('webhook-deliveries?limit=100', cookie);
+      const billed = async (cookie?: string) => (await deliveries(cookie)).items.find(
+        (row: { event: { type: string } }) => row.event.type === 'subscription.billed').event.data.charge;
+      assert.equal((await billed()).id, billedCharge.id);
+      assert.equal((await billed()).checkout_url, undefined);
+      assert.ok((await billed(admin)).checkout_url);
+      const created = (await deliveries()).items.find((row: { event: { type: string; data: { id: string } } }) =>
+        row.event.type === 'charge.created' && row.event.data.id === billedCharge.id).event.data;
+      assert.equal(created.checkout_url, undefined);
+    });
     const checkout = async (id: string, outcome: string) => {
       const { checkout_url } = await (await req(`charges/${id}`, { key: key.key })).json();
       return fetch(app.url + new URL(checkout_url).pathname, {
@@ -281,10 +314,33 @@ test('teams enforce roles, one-use invites, tenant switching and append-only aud
       'subscription.canceled', 'subscription.created', 'subscription.past_due', 'subscription.retry',
     ]);
 
-    const ending = await item('subscriptions', admin, { plan_id: plan.id, customer_id: customer.id });
     const cancel = (id: string) => req(`subscriptions/${id}/cancel`, { key: key.key, method: 'POST' });
     const loadSubscription = async (id: string) => (await req(`subscriptions/${id}`, { key: key.key })).json();
     const dueNow = (id: string) => db.query('UPDATE subscriptions SET next_bill_at = now() WHERE id = $1', [id]);
+    await t.test('canceling after a renewal starts preserves its charge when the worker is late', async () => {
+      const delayed = await item('subscriptions', admin, { plan_id: plan.id, customer_id: customer.id });
+      assert.equal(await runBill(), true);
+      const initial = await loadSubscription(delayed.id);
+      assert.ok(initial.current_charge_id);
+      assert.equal((await checkout(initial.current_charge_id, 'approved')).status, 200);
+      const { rows: [due] } = await db.query(`UPDATE subscriptions SET next_bill_at = now() - interval '1 minute',
+        billing_anchor = now() - interval '1 month' - interval '1 minute'
+        WHERE id = $1 RETURNING next_bill_at`, [delayed.id]);
+      assert.equal((await cancel(delayed.id)).status, 200);
+      assert.equal(await runBill(), true);
+      const renewedPeriod = await loadSubscription(delayed.id);
+      assert.equal(renewedPeriod.status, 'active');
+      assert.notEqual(renewedPeriod.current_charge_id, initial.current_charge_id);
+      const { rows: [period] } = await db.query('SELECT period_start, charge_id FROM subscription_periods WHERE subscription_id = $1 AND period_number = 1', [delayed.id]);
+      assert.deepEqual(period, { period_start: due.next_bill_at, charge_id: renewedPeriod.current_charge_id });
+      assert.equal((await checkout(renewedPeriod.current_charge_id, 'approved')).status, 200);
+      await dueNow(delayed.id);
+      assert.equal(await runBill(), true);
+      const canceled = await loadSubscription(delayed.id);
+      assert.equal(canceled.status, 'canceled');
+      assert.equal(canceled.current_charge_id, renewedPeriod.current_charge_id);
+    });
+    const ending = await item('subscriptions', admin, { plan_id: plan.id, customer_id: customer.id });
     assert.equal((await cancel(ending.id)).status, 200);
     assert.equal(await runBill(), true);
     const firstBill = await loadSubscription(ending.id);

@@ -143,6 +143,33 @@ test('risk rules are deterministic before provider submission, and dashboard rev
   const auditTrail = (await db.query('SELECT actor_kind, action FROM audit_log WHERE target_id = $1 ORDER BY id', [canceledHold])).rows;
   assert.deepEqual(auditTrail, [{ actor_kind: 'system', action: 'charge.requires_review' }, { actor_kind: 'system', action: 'charge.review_declined' }]);
 
+  await t.test('a held charge cannot stall cancellation after an unbilled renewal', async () => {
+    const delayed = await subscribe();
+    assert.equal(await billSubscriptionOne(db, baseUrl, encryptionKey), true);
+    const heldCharge = (await subscription(delayed)).current_charge_id;
+    assert.equal((await readCharge(heldCharge)).status, 'requires_review');
+    await db.query(`UPDATE subscriptions SET billing_anchor = anchor AT TIME ZONE 'UTC',
+      next_bill_at = (anchor + interval '1 month') AT TIME ZONE 'UTC'
+      FROM (SELECT (statement_timestamp() AT TIME ZONE 'UTC') - interval '1 month 2 days' AS anchor) dates
+      WHERE id = $1`, [delayed]);
+    assert.equal((await request('subscriptions/' + delayed + '/cancel', {})).status, 200);
+    assert.equal(await billSubscriptionOne(db, baseUrl, encryptionKey), false, 'Do not cancel before the period ends');
+    assert.equal((await readCharge(heldCharge)).status, 'requires_review');
+
+    await db.query(`UPDATE subscriptions SET billing_anchor = '2024-01-31 12:00:00+00',
+      next_bill_at = '2024-02-29 12:00:00+00', cancel_requested_at = '2024-03-01 12:00:00+00'
+      WHERE id = $1`, [delayed]);
+    assert.equal((await review(heldCharge, 'approve')).status, 409);
+    assert.equal(await billSubscriptionOne(db, baseUrl, encryptionKey), true, 'Cancel even though the held charge prevented renewal');
+    const ended = await subscription(delayed);
+    assert.equal(ended.status, 'canceled');
+    assert.equal(ended.next_bill_at, null);
+    assert.equal(ended.current_charge_id, heldCharge);
+    assert.equal(ended.period_number, 1);
+    assert.equal((await readCharge(heldCharge)).status, 'declined');
+    assert.equal(await billSubscriptionOne(db, baseUrl, encryptionKey), false);
+  });
+
   await rules([{ kind: 'domain', action: 'block', domain: 'blocked.test' }]);
   const blockedSub = await subscribe();
   assert.equal(await billSubscriptionOne(db, baseUrl, encryptionKey), true);

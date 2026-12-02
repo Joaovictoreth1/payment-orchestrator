@@ -48,7 +48,7 @@ export function Quickstart({ copy }) {
   return <>
     <section className="panel records stack">
       <h2>{message('1. Create a Pix payment')}</h2>
-      <p>{message('Generate a test key under API keys. Use it only on your server; this example uses a placeholder.')}</p>
+      <p>{message('Under API keys, keep Read selected and select Payments and links to create a test key for this example. Use it only on your server; this example uses a placeholder.')}</p>
       <div className="actions" role="group" aria-label={message('Sample language')}>{Object.keys(examples).map((option) => <button className="secondary"
         key={option} aria-pressed={language === option} onClick={() => setLanguage(option)}>{option}</button>)}</div>
       <pre tabIndex="0"><code>{examples[language]}</code></pre>

@@ -246,6 +246,7 @@ export const migrations = [
   CREATE INDEX invite_mail_quota_queued ON invite_mail_quota (queued_at);
   ` },
   { version: 1001, sql: `
+  LOCK TABLE charges IN EXCLUSIVE MODE;
   ALTER TABLE api_keys DROP CONSTRAINT api_keys_scopes,
     ADD CONSTRAINT api_keys_scopes CHECK (scopes IS NULL OR (cardinality(scopes) > 0
       AND scopes <@ ARRAY['read','charges:write','refunds:write','customers:write','billing:write','webhooks:read','payouts:write']::text[]));
@@ -540,5 +541,11 @@ export const migrations = [
     cadence text NOT NULL CHECK (cadence IN ('weekly','monthly')), next_at timestamptz NOT NULL
   );
   CREATE INDEX merchant_reports_due ON merchant_reports (next_at, merchant_id);
+  ` },
+  { version: 1014, sql: `
+  ALTER TABLE subscriptions ADD COLUMN cancel_requested_at timestamptz;
+  ` },
+  { version: 1015, sql: `
+  ALTER TABLE invite_mail_quota ADD COLUMN emailed boolean NOT NULL DEFAULT true;
   ` },
 ];
