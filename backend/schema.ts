@@ -548,4 +548,20 @@ export const migrations = [
   { version: 1015, sql: `
   ALTER TABLE invite_mail_quota ADD COLUMN emailed boolean NOT NULL DEFAULT true;
   ` },
+  { version: 1016, sql: `
+  CREATE TABLE sandbox_receipt_limits (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    per_account integer NOT NULL DEFAULT 30 CHECK (per_account > 0),
+    per_recipient integer NOT NULL DEFAULT 3 CHECK (per_recipient > 0)
+  );
+  INSERT INTO sandbox_receipt_limits DEFAULT VALUES;
+  CREATE TABLE sandbox_receipt_quota (
+    merchant_id uuid NOT NULL REFERENCES merchants ON DELETE CASCADE,
+    recipient_hash text NOT NULL,
+    queued_at timestamptz NOT NULL DEFAULT statement_timestamp()
+  );
+  CREATE INDEX sandbox_receipt_quota_account ON sandbox_receipt_quota (merchant_id, queued_at);
+  CREATE INDEX sandbox_receipt_quota_recipient ON sandbox_receipt_quota (recipient_hash, queued_at);
+  CREATE INDEX sandbox_receipt_quota_queued ON sandbox_receipt_quota (queued_at);
+  ` },
 ];
