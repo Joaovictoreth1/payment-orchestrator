@@ -1,5 +1,5 @@
 import { dashboardLocale, message } from './dashboard-language.ts';
-import { collectPages } from './dashboard-data.ts';
+import { collectionPageSize, collectPages } from './dashboard-data.ts';
 
 export async function api(path, { method = 'GET', data, key, signal, merchantId, withStatus } = {}) {
   const response = await fetch(`/dashboard/v1/${path}`, {
@@ -16,7 +16,7 @@ export async function api(path, { method = 'GET', data, key, signal, merchantId,
 }
 
 async function collect(path, signal) {
-  return collectPages((offset) => api(`${path}?limit=100&offset=${offset}`, { signal }));
+  return collectPages((offset) => api(`${path}?limit=${collectionPageSize}&offset=${offset}`, { signal }));
 }
 
 export async function loadScreen(screen, signal) {

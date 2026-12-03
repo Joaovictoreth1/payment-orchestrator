@@ -71,6 +71,9 @@ test('page collection limits concurrency, preserves order, and stops at the disp
   assert.deepEqual(offsets, [0, 100, 200, 300, 400, 500, 600, 700, 800, 900]);
   const partial = await fetchPages(145);
   assert.deepEqual(partial, { items: Array.from({ length: 145 }, (_, index) => index), truncated: false });
+  const exact = await fetchPages(1000);
+  assert.equal(exact.items.length, 1000);
+  assert.equal(exact.truncated, false);
 });
 
 test('dashboard URLs restore valid payment state but sanitize invalid filters and selections', () => {
