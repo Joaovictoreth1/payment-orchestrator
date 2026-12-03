@@ -10,11 +10,12 @@ export class PaymentApiError extends Error {
   readonly code?: string;
   readonly retryAfter: string | null;
 
-  constructor(response: Response, payload?: { error?: string; code?: string }) {
-    super(payload?.error ?? `Payment API returned HTTP ${response.status}`);
+  constructor(response: Response, payload?: unknown) {
+    const fields = payload !== null && typeof payload === 'object' ? payload as Record<string, unknown> : {};
+    super(typeof fields.error === 'string' ? fields.error : `Payment API returned HTTP ${response.status}`);
     this.name = 'PaymentApiError';
     this.status = response.status;
-    this.code = payload?.code;
+    this.code = typeof fields.code === 'string' ? fields.code : undefined;
     this.retryAfter = response.headers.get('retry-after');
   }
 }
