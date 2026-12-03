@@ -43,6 +43,30 @@ test('SDK opens a sandbox dispute using the charge ID and no request body', asyn
   assert.deepEqual(await sdk.disputes.open(chargeId), dispute);
 });
 
+test('SDK creates, lists and retrieves payment links independently of charges', async () => {
+  const id = 'e0fcabb5-09b3-45c6-a2a2-302e2532fa8c';
+  const body = { amount_cents: 2990, method: 'PIX' } as const;
+  const calls: [string, string | undefined][] = [];
+  const sdk = createPaymentClient({ baseUrl: 'http://127.0.0.1:3000', apiKey: 'sk_test_fixture',
+    fetch: async (input, init) => {
+      const url = new URL(String(input));
+      calls.push([url.pathname + url.search, init?.method]);
+      if (init?.method === 'POST') {
+        assert.deepEqual(JSON.parse(String(init.body)), body);
+        assert.equal(new Headers(init.headers).get('Idempotency-Key'), 'link-1');
+      }
+      return Response.json(url.search ? { items: [{ id }], next_offset: null } : { id });
+    } });
+  assert.equal((await sdk.paymentLinks.create(body, 'link-1')).id, id);
+  assert.equal((await sdk.paymentLinks.list({ limit: 10, offset: 0 })).items[0].id, id);
+  assert.equal((await sdk.paymentLinks.get(id)).id, id);
+  assert.deepEqual(calls, [
+    ['/api/v1/payment-links', 'POST'],
+    ['/api/v1/payment-links?limit=10&offset=0', 'GET'],
+    [`/api/v1/payment-links/${id}`, 'GET'],
+  ]);
+});
+
 test('SDK verifies the server webhook format on the original bytes with a timestamp window', async () => {
   const secret = 'whsec_fixture';
   const now = 1_800_000_000;

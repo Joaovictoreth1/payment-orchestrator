@@ -7,6 +7,7 @@ import { createPaymentClient, verifyWebhookSignature } from './sdk/index.ts';
 
 const sdk = createPaymentClient({ baseUrl: 'http://127.0.0.1:3000', apiKey });
 const charge = await sdk.charges.create({ amount_cents: 2990, method: 'PIX', provider: 'sandbox' }, orderId);
+const link = await sdk.paymentLinks.create({ amount_cents: 2990, method: 'PIX', provider: 'sandbox' }, linkRequestId);
 const refund = await sdk.refunds.create(charge.id, { amount_cents: 990 }, refundId);
 
 // No recebimento do webhook, antes de interpretar o JSON:
