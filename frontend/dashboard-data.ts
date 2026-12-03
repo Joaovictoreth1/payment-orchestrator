@@ -6,6 +6,8 @@ type PaymentRow = {
 
 export const money = new Intl.NumberFormat(dashboardLocale(), { style: 'currency', currency: 'BRL' });
 export const currency = (cents: number) => money.format(cents / 100);
+const brlInput = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
+export const formatBrlInput = (cents: number) => brlInput.format(cents / 100);
 export const statuses: Record<string, string> = {
   processing: message('Processing'), pending: message('Pending'), approved: message('Approved'), declined: message('Declined'), unknown: message('Reconciliation in progress'),
   partially_refunded: message('Partially refunded'), refunded: message('Refunded'), expired: message('Expired'),
