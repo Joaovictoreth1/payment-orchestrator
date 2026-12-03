@@ -189,11 +189,23 @@ Este MVP não é indicado para produção: ainda não tem onboarding de contas M
 
 ## Verificação
 
+Na raiz do repositório, use Node.js 24 e instale as versões do lockfile:
+
 ```sh
+npm ci
+npm audit --audit-level=low
 npm run lint
 npm run typecheck
-TEST_DATABASE_URL='postgresql://…/payments_test' npm test
+npm run sdk:check
+npm test
 npm run build
 ```
 
-Sem `TEST_DATABASE_URL`, rodam os testes unitários e a integração é ignorada. O GitHub Actions audita as dependências, inicia PostgreSQL 17 para rodar a integração e verifica a imagem via Docker Compose.
+Sem `TEST_DATABASE_URL`, rodam os testes unitários e a integração é ignorada.
+Para executar a integração, exporte `TEST_DATABASE_URL` com a URL de um banco
+PostgreSQL 17 descartável e rode `npm test` novamente. Não use o banco do
+painel nem um banco com dados que precise preservar.
+
+Com o app local em execução, instale o Chromium com
+`npx playwright install chromium` e rode `npm run test:e2e`. Se o servidor
+não estiver na porta 3000, defina `E2E_BASE_URL` com a origem correta.
