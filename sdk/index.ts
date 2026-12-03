@@ -51,6 +51,9 @@ export function createPaymentClient({ baseUrl, apiKey, fetch: send = globalThis.
     refunds: {
       create: (id: string, body: Body<'POST charges/{id}/refunds'>, key: string) => request('POST charges/{id}/refunds', { id, body, key }),
     },
+    disputes: {
+      open: (chargeId: string) => request('POST charges/{id}/disputes', { id: chargeId }),
+    },
     customers: {
       list: (page?: Page) => request('GET customers', { page }),
       get: (id: string, page?: Page) => request('GET customers/{id}', { id, page }),
