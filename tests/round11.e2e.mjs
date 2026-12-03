@@ -2,6 +2,23 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
 
+test('English dashboard submits a charge after formatting the amount on blur', async ({ page }) => {
+  await page.goto('/app?signup=1&lang=en');
+  await page.getByLabel('Email', { exact: true }).fill(`amount-${randomUUID()}@example.test`);
+  await page.getByLabel('Password', { exact: true }).fill('sandbox-password-123');
+  await page.getByRole('button', { name: 'Create account', exact: true }).click();
+  await page.getByRole('button', { name: 'Payments', exact: true }).click();
+  await page.getByRole('button', { name: '+ New payment', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  const amount = dialog.getByLabel('Amount in Brazilian reais');
+  await amount.fill('25,90');
+  await amount.press('Tab');
+  await expect(amount).toHaveValue(/R\$\s*25,90/);
+  await dialog.getByRole('button', { name: 'Create in sandbox' }).click();
+  await expect(page.getByText('Sandbox operation created.', { exact: true })).toBeVisible();
+  await expect(page.getByRole('dialog')).toContainText('R$25.90');
+});
+
 test('English dashboard search, customer portal revocation and report schedule', async ({ page, request }) => {
   const capture = async (name) => {
     if (process.env.ROUND11_SCREENSHOTS) await page.screenshot({ path: join(process.env.ROUND11_SCREENSHOTS, `round11-${name}.png`) });
