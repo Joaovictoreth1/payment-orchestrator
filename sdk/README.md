@@ -15,6 +15,10 @@ const valid = await verifyWebhookSignature(secret, signatureHeader, rawRequestBo
 
 O cliente cobre cobranças, reembolsos, clientes, planos, assinaturas e cupons. Listagens aceitam `limit` e `offset`. Erros HTTP retornam `PaymentApiError` com status, código da API e `Retry-After` quando disponível. O SDK não repete operações automaticamente; reutilize a mesma chave de idempotência ao repetir uma criação de cobrança ou um reembolso.
 
+Use `sdk.disputes.open(chargeId)` para simular uma contestação de uma cobrança
+sandbox elegível. A chave precisa do escopo `disputes:write`. Se a cobrança já
+tiver uma contestação, a operação retorna a existente.
+
 Use o cabeçalho `X-Payment-Signature` e o corpo original, sem reformatar o JSON. A janela padrão é de cinco minutos (passado ou futuro); deduplique os eventos no seu próprio armazenamento. A verificação não substitui essa deduplicação.
 
 Os tipos de entrada e saída são gerados da especificação em `backend/openapi.ts`. Para atualizar, rode `node scripts/generate-sdk.mjs`; o CI confere a atualização com `npm run sdk:check` e roda os testes via `npm test`.

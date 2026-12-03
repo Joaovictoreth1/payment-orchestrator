@@ -30,6 +30,19 @@ test('SDK sends typed requests, forwards idempotency, and exposes API errors', a
   await assert.rejects(() => sdk.charges.get('../customers'), /Expected a UUID/);
 });
 
+test('SDK opens a sandbox dispute using the charge ID and no request body', async () => {
+  const chargeId = 'e0fcabb5-09b3-45c6-a2a2-302e2532fa8c';
+  const dispute = { charge_id: chargeId, status: 'open', amount_cents: 990 };
+  const sdk = createPaymentClient({ baseUrl: 'http://127.0.0.1:3000', apiKey: 'sk_test_fixture',
+    fetch: async (input, init) => {
+      assert.equal(String(input), `http://127.0.0.1:3000/api/v1/charges/${chargeId}/disputes`);
+      assert.equal(init?.method, 'POST');
+      assert.equal(init?.body, undefined);
+      return Response.json(dispute, { status: 201 });
+    } });
+  assert.deepEqual(await sdk.disputes.open(chargeId), dispute);
+});
+
 test('SDK verifies the server webhook format on the original bytes with a timestamp window', async () => {
   const secret = 'whsec_fixture';
   const now = 1_800_000_000;
