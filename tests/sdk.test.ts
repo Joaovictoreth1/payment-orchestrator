@@ -43,6 +43,15 @@ test('SDK opens a sandbox dispute using the charge ID and no request body', asyn
   assert.deepEqual(await sdk.disputes.open(chargeId), dispute);
 });
 
+test('SDK keeps HTTP error metadata when an upstream response has a different error shape', async () => {
+  const sdk = createPaymentClient({ baseUrl: 'http://127.0.0.1:3000', apiKey: 'sk_test_fixture',
+    fetch: async () => Response.json({ error: { reason: 'maintenance' }, code: 42 },
+      { status: 503, headers: { 'Retry-After': '30' } }) });
+  await assert.rejects(() => sdk.charges.list(), (error) => error instanceof PaymentApiError
+    && error.message === 'Payment API returned HTTP 503' && error.code === undefined
+    && error.status === 503 && error.retryAfter === '30');
+});
+
 test('SDK creates, lists and retrieves payment links independently of charges', async () => {
   const id = 'e0fcabb5-09b3-45c6-a2a2-302e2532fa8c';
   const body = { amount_cents: 2990, method: 'PIX' } as const;
