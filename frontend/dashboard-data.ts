@@ -6,11 +6,13 @@ type PaymentRow = {
 
 export const money = new Intl.NumberFormat(dashboardLocale(), { style: 'currency', currency: 'BRL' });
 export const currency = (cents: number) => money.format(cents / 100);
+const integerFormats = { en: new Intl.NumberFormat('en'), 'pt-BR': new Intl.NumberFormat('pt-BR') };
+
 export function exactCurrency(cents: string, language = dashboardLocale()) {
   const amount = BigInt(cents);
   const absolute = amount < 0n ? -amount : amount;
   const sign = amount < 0n ? '−' : '';
-  const whole = new Intl.NumberFormat(language).format(absolute / 100n);
+  const whole = (language === 'en' ? integerFormats.en : integerFormats['pt-BR']).format(absolute / 100n);
   const fraction = String(absolute % 100n).padStart(2, '0');
   return language === 'en' ? `${sign}BRL ${whole}.${fraction}` : `${sign}R$ ${whole},${fraction}`;
 }
