@@ -16,6 +16,8 @@ export const statuses: Record<string, string> = {
 export const paidStatuses = ['approved', 'partially_refunded', 'refunded'];
 export const methods: Record<string, string> = { PIX: 'Pix', CARD: message('Card'), BOLETO: 'Boleto' };
 export const emptyFilters = { query: '', status: '', method: '', from: '', to: '', sort: 'newest' };
+export const collectionPageSize = 100;
+const collectionLimit = 1000;
 
 const screens = ['overview', 'revenue', 'charges', 'payment-links', 'customers', 'plans', 'subscriptions', 'coupons', 'ledger', 'recipients', 'disputes', 'branding', 'risk-rules', 'quickstart',
   'api-reference', 'api-keys', 'webhook-endpoints', 'webhook-deliveries', 'members', 'audit-log', 'settings'];
@@ -102,8 +104,9 @@ export async function collectPages<T>(fetchPage: (offset: number) => Promise<{ i
   const first = await fetchPage(0);
   const items = [...first.items];
   let offset = first.next_offset;
-  while (offset !== null && offset < 1000) {
-    const offsets = [offset, offset + 100, offset + 200].filter((start) => start < 1000);
+  while (offset !== null && offset < collectionLimit) {
+    const offsets = [offset, offset + collectionPageSize, offset + 2 * collectionPageSize]
+      .filter((start) => start < collectionLimit);
     const batch = await Promise.all(offsets.map(fetchPage));
     for (const page of batch) {
       items.push(...page.items);
