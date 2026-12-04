@@ -29,6 +29,7 @@ export interface Operations {
   'GET balance-entries': { body: never; result: { items: Array<Schemas["BalanceEntry"]>; next_offset: number | null } };
   'POST payouts': { body: { amount_cents: number }; result: Schemas["Payout"] };
   'GET disputes': { body: never; result: { items: Array<Schemas["Dispute"]>; next_offset: number | null } };
+  'GET invoices/{id}': { body: never; result: ArrayBuffer };
   'POST charges/{id}/disputes': { body: never; result: Schemas["Dispute"] };
   'POST disputes/{id}/evidence': { body: { evidence: string }; result: Schemas["Dispute"] };
   'POST disputes/{id}/resolve': { body: { outcome: "won" | "lost" }; result: Schemas["Dispute"] };

@@ -41,6 +41,7 @@ export function createPaymentClient({ baseUrl, apiKey, fetch: send = globalThis.
       ...(key === undefined ? {} : { 'Idempotency-Key': key }),
     }, body: body === undefined ? undefined : JSON.stringify(body) });
     if (!response.ok) throw new PaymentApiError(response, await response.json().catch(() => undefined));
+    if (operation === 'GET invoices/{id}') return await response.arrayBuffer() as Result<K>;
     return (response.status === 204 ? undefined : await response.json()) as Result<K>;
   }
   return {
@@ -50,6 +51,9 @@ export function createPaymentClient({ baseUrl, apiKey, fetch: send = globalThis.
     },
     payouts: {
       create: (body: Body<'POST payouts'>, key: string) => request('POST payouts', { body, key }),
+    },
+    invoices: {
+      download: (chargeId: string) => request('GET invoices/{id}', { id: chargeId }),
     },
     charges: {
       list: (page?: Page) => request('GET charges', { page }),

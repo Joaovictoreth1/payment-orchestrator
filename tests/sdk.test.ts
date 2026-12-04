@@ -3,6 +3,23 @@ import { test } from 'node:test';
 import { signDelivery } from '../backend/webhooks.ts';
 import { createPaymentClient, PaymentApiError, verifyWebhookSignature } from '../sdk/index.ts';
 
+test('SDK downloads invoice bytes and still reports JSON API errors', async () => {
+  const id = 'e0fcabb5-09b3-45c6-a2a2-302e2532fa8c';
+  let missing = false;
+  const pdf = new TextEncoder().encode('%PDF-1.4\n');
+  const sdk = createPaymentClient({ baseUrl: 'https://payments.example.test', apiKey: 'sk_test_fixture',
+    fetch: async (input, init) => {
+      assert.equal(new URL(String(input)).pathname, `/api/v1/invoices/${id}`);
+      assert.equal(init?.method, 'GET');
+      if (missing) return Response.json({ error: 'Not found' }, { status: 404 });
+      return new Response(pdf, { headers: { 'Content-Type': 'application/pdf' } });
+    } });
+  assert.deepEqual(new Uint8Array(await sdk.invoices.download(id)), pdf);
+  missing = true;
+  await assert.rejects(sdk.invoices.download(id), (error) =>
+    error instanceof PaymentApiError && error.status === 404 && error.message === 'Not found');
+});
+
 test('SDK lists disputes and sends evidence and outcomes by dispute ID', async () => {
   const id = 'e0fcabb5-09b3-45c6-a2a2-302e2532fa8c';
   const calls: [string | undefined, string, unknown][] = [];

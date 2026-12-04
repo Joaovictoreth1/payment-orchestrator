@@ -24,6 +24,10 @@ do saldo vêm em strings de centavos. Para simular um saque, use
 `sdk.payouts.create({ amount_cents: 990 }, payoutRequestId)` com o escopo
 `payouts:write`. Em uma nova tentativa do mesmo saque, mantenha a chave e o valor.
 
+Com o escopo `read`, `sdk.invoices.download(charge.id)` devolve o PDF da fatura
+sandbox como `ArrayBuffer`. Use o ID da cobrança aprovada; a fatura não tem
+valor fiscal.
+
 As listagens retornam `items` e `next_offset`. Use o deslocamento retornado
 em vez de calculá-lo e encerre quando ele for `null`:
 
