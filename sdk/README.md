@@ -18,6 +18,12 @@ O cliente cobre cobranças, links de pagamento, reembolsos, clientes, planos,
 assinaturas e cupons. Use a URL retornada em `link.checkout_url` para abrir o
 checkout quando ela estiver disponível.
 
+No sandbox, use `sdk.balance.get()` para consultar o saldo e
+`sdk.balance.listEntries({ limit, offset })` para paginar o extrato. Os totais
+do saldo vêm em strings de centavos. Para simular um saque, use
+`sdk.payouts.create({ amount_cents: 990 }, payoutRequestId)` com o escopo
+`payouts:write`. Em uma nova tentativa do mesmo saque, mantenha a chave e o valor.
+
 As listagens retornam `items` e `next_offset`. Use o deslocamento retornado
 em vez de calculá-lo e encerre quando ele for `null`:
 

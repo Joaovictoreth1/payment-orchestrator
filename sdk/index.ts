@@ -44,6 +44,13 @@ export function createPaymentClient({ baseUrl, apiKey, fetch: send = globalThis.
     return (response.status === 204 ? undefined : await response.json()) as Result<K>;
   }
   return {
+    balance: {
+      get: () => request('GET balance'),
+      listEntries: (page?: Page) => request('GET balance-entries', { page }),
+    },
+    payouts: {
+      create: (body: Body<'POST payouts'>, key: string) => request('POST payouts', { body, key }),
+    },
     charges: {
       list: (page?: Page) => request('GET charges', { page }),
       get: (id: string) => request('GET charges/{id}', { id }),

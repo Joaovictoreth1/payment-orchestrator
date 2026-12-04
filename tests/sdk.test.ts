@@ -76,6 +76,26 @@ test('SDK creates, lists and retrieves payment links independently of charges', 
   ]);
 });
 
+test('SDK preserves exact balances, pages the statement, and sends idempotent payouts', async () => {
+  const balance = { available_cents: '9007199254740993', pending_cents: '250', currency: 'BRL' };
+  const id = 'e0fcabb5-09b3-45c6-a2a2-302e2532fa8c';
+  const calls: string[] = [];
+  const sdk = createPaymentClient({ baseUrl: 'http://127.0.0.1:3000', apiKey: 'sk_test_fixture',
+    fetch: async (input, init) => {
+      const url = new URL(String(input));
+      calls.push(`${init?.method} ${url.pathname}${url.search}`);
+      if (url.pathname.endsWith('/balance')) return Response.json(balance);
+      if (url.pathname.endsWith('/balance-entries')) return Response.json({ items: [], next_offset: null });
+      assert.equal(new Headers(init?.headers).get('Idempotency-Key'), 'payout-1');
+      assert.deepEqual(JSON.parse(String(init?.body)), { amount_cents: 990 });
+      return Response.json({ id, amount_cents: 990 }, { status: 201 });
+    } });
+  assert.deepEqual(await sdk.balance.get(), balance);
+  assert.deepEqual(await sdk.balance.listEntries({ limit: 5, offset: 10 }), { items: [], next_offset: null });
+  assert.equal((await sdk.payouts.create({ amount_cents: 990 }, 'payout-1')).id, id);
+  assert.deepEqual(calls, ['GET /api/v1/balance', 'GET /api/v1/balance-entries?limit=5&offset=10', 'POST /api/v1/payouts']);
+});
+
 test('SDK verifies the server webhook format on the original bytes with a timestamp window', async () => {
   const secret = 'whsec_fixture';
   const now = 1_800_000_000;
