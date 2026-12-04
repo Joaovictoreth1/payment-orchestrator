@@ -3,6 +3,27 @@ import { test } from 'node:test';
 import { signDelivery } from '../backend/webhooks.ts';
 import { createPaymentClient, PaymentApiError, verifyWebhookSignature } from '../sdk/index.ts';
 
+test('SDK lists disputes and sends evidence and outcomes by dispute ID', async () => {
+  const id = 'e0fcabb5-09b3-45c6-a2a2-302e2532fa8c';
+  const calls: [string | undefined, string, unknown][] = [];
+  const sdk = createPaymentClient({ baseUrl: 'https://payments.example.test', apiKey: 'sk_test_fixture',
+    fetch: async (input, init) => {
+      const { pathname, search } = new URL(String(input));
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      calls.push([init?.method, pathname + search, body]);
+      if (init?.method === 'GET') return Response.json({ items: [{ id }], next_offset: null });
+      return Response.json({ id, ...body });
+    } });
+  assert.equal((await sdk.disputes.list({ limit: 2, offset: 4 })).next_offset, null);
+  assert.equal((await sdk.disputes.submitEvidence(id, { evidence: 'Delivery receipt' })).evidence, 'Delivery receipt');
+  assert.equal((await sdk.disputes.resolve(id, { outcome: 'won' })).id, id);
+  assert.deepEqual(calls, [
+    ['GET', '/api/v1/disputes?limit=2&offset=4', undefined],
+    ['POST', `/api/v1/disputes/${id}/evidence`, { evidence: 'Delivery receipt' }],
+    ['POST', `/api/v1/disputes/${id}/resolve`, { outcome: 'won' }],
+  ]);
+});
+
 test('SDK sends typed requests, forwards idempotency, and exposes API errors', async () => {
   const id = 'e0fcabb5-09b3-45c6-a2a2-302e2532fa8c';
   const sdk = createPaymentClient({ baseUrl: 'https://payments.example.test', apiKey: 'sk_test_fixture',
