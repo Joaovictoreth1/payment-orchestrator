@@ -37,4 +37,7 @@ test('language selection prioritizes selector, then cookie, then a weighted Acce
   assert.equal(selectLanguage(null, 'payment_language=en; other=1', 'pt-BR'), 'en');
   assert.equal(selectLanguage(null, undefined, 'es,en-GB;q=0.8,pt;q=0.5'), 'en');
   assert.equal(selectLanguage(null, undefined, 'en;q=0,es'), 'pt-BR');
+  assert.equal(selectLanguage(null, undefined, 'pt;q=0, *;q=0.8'), 'en');
+  assert.equal(selectLanguage(null, undefined, 'en;q=0, *;q=0.8'), 'pt-BR');
+  assert.equal(selectLanguage(null, undefined, 'en-GB ;q=0.9, pt;q=0.8'), 'en');
 });
