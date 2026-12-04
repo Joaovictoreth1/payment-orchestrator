@@ -41,9 +41,20 @@ export function createPaymentClient({ baseUrl, apiKey, fetch: send = globalThis.
       ...(key === undefined ? {} : { 'Idempotency-Key': key }),
     }, body: body === undefined ? undefined : JSON.stringify(body) });
     if (!response.ok) throw new PaymentApiError(response, await response.json().catch(() => undefined));
+    if (operation === 'GET invoices/{id}') return await response.arrayBuffer() as Result<K>;
     return (response.status === 204 ? undefined : await response.json()) as Result<K>;
   }
   return {
+    balance: {
+      get: () => request('GET balance'),
+      listEntries: (page?: Page) => request('GET balance-entries', { page }),
+    },
+    payouts: {
+      create: (body: Body<'POST payouts'>, key: string) => request('POST payouts', { body, key }),
+    },
+    invoices: {
+      download: (chargeId: string) => request('GET invoices/{id}', { id: chargeId }),
+    },
     charges: {
       list: (page?: Page) => request('GET charges', { page }),
       get: (id: string) => request('GET charges/{id}', { id }),
@@ -59,6 +70,9 @@ export function createPaymentClient({ baseUrl, apiKey, fetch: send = globalThis.
     },
     disputes: {
       open: (chargeId: string) => request('POST charges/{id}/disputes', { id: chargeId }),
+      list: (page?: Page) => request('GET disputes', { page }),
+      submitEvidence: (id: string, body: Body<'POST disputes/{id}/evidence'>) => request('POST disputes/{id}/evidence', { id, body }),
+      resolve: (id: string, body: Body<'POST disputes/{id}/resolve'>) => request('POST disputes/{id}/resolve', { id, body }),
     },
     customers: {
       list: (page?: Page) => request('GET customers', { page }),

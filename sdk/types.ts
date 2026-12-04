@@ -25,7 +25,14 @@ export interface Schemas {
 }
 
 export interface Operations {
+  'GET balance': { body: never; result: Schemas["Balance"] };
+  'GET balance-entries': { body: never; result: { items: Array<Schemas["BalanceEntry"]>; next_offset: number | null } };
+  'POST payouts': { body: { amount_cents: number }; result: Schemas["Payout"] };
+  'GET disputes': { body: never; result: { items: Array<Schemas["Dispute"]>; next_offset: number | null } };
+  'GET invoices/{id}': { body: never; result: ArrayBuffer };
   'POST charges/{id}/disputes': { body: never; result: Schemas["Dispute"] };
+  'POST disputes/{id}/evidence': { body: { evidence: string }; result: Schemas["Dispute"] };
+  'POST disputes/{id}/resolve': { body: { outcome: "won" | "lost" }; result: Schemas["Dispute"] };
   'GET charges': { body: never; result: { items: Array<Schemas["Charge"]>; next_offset: number | null } };
   'POST charges': { body: { amount_cents: number; method: "PIX" | "CARD" | "BOLETO"; provider?: "sandbox" | "mercado_pago" | null; customer_id?: string; boleto_due_days?: number; payer_email?: string; splits?: Array<{ recipient_id: string; kind: "fixed" | "percent"; value: number }> } & (({ provider: "mercado_pago"; method: "PIX" } & { payer_email: string }) | (({ provider?: Exclude<"sandbox" | "mercado_pago" | null, "mercado_pago"> } | { method: Exclude<"PIX" | "CARD" | "BOLETO", "PIX"> }) & { payer_email?: never })); result: Schemas["Charge"] };
   'GET charges/{id}': { body: never; result: Schemas["Charge"] };

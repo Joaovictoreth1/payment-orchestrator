@@ -31,12 +31,13 @@ for (const [name, schema] of Object.entries(spec.components.schemas)) {
 }
 lines.push('}', '', 'export interface Operations {');
 for (const [path, operations] of Object.entries(spec.paths)) {
-  if (!/^\/api\/v1\/(charges|payment-links|refunds|customers|plans|subscriptions|coupons)(\/|$)/.test(path)) continue;
+  if (!/^\/api\/v1\/(balance|balance-entries|payouts|charges|payment-links|refunds|disputes|invoices|customers|plans|subscriptions|coupons)(\/|$)/.test(path)) continue;
   for (const [method, operation] of Object.entries(operations)) {
     const input = operation.requestBody?.content['application/json'].schema;
     const response = Object.entries(operation.responses).find(([status]) => status.startsWith('2'))[1];
-    const output = response.content?.['application/json'].schema;
-    lines.push(`  '${method.toUpperCase()} ${path.slice('/api/v1/'.length)}': { body: ${input ? type(input) : 'never'}; result: ${output ? type(output) : 'void'} };`);
+    const output = response.content?.['application/json']?.schema;
+    const result = output ? type(output) : response.content?.['application/pdf']?.schema?.format === 'binary' ? 'ArrayBuffer' : 'void';
+    lines.push(`  '${method.toUpperCase()} ${path.slice('/api/v1/'.length)}': { body: ${input ? type(input) : 'never'}; result: ${result} };`);
   }
 }
 lines.push('}', '');
