@@ -1,19 +1,11 @@
-import { dashboardLocale, message } from './dashboard-language.ts';
+import { message } from './dashboard-language.ts';
 import { useState } from 'react';
-import { currency, parseBrl } from './dashboard-data.ts';
+import { currency, exactCurrency, parseBrl } from './dashboard-data.ts';
 import { dateTime, Pager } from './dashboard-payments.jsx';
 
 const kinds = { capture: message('Capture'), fee: message('Fee'), refund: message('Refund'), dispute: message('Dispute'), dispute_reversal: message('Dispute reversal'), payout: message('Payout'),
   split: message('Transfer'), split_refund: message('Transfer refund'), split_dispute: message('Disputed transfer'), split_dispute_reversal: message('Disputed transfer reversal') };
 const statuses = { open: message('Open'), won: message('Won'), lost: message('Lost') };
-const amountFormatter = new Intl.NumberFormat(dashboardLocale(), { maximumFractionDigits: 0 });
-
-function exactMoney(cents) {
-  const amount = BigInt(cents);
-  const absolute = amount < 0n ? -amount : amount;
-  const en = dashboardLocale() === 'en';
-  return `${amount < 0n ? '−' : ''}${en ? 'BRL' : 'R$'} ${amountFormatter.format(absolute / 100n)}${en ? '.' : ','}${String(absolute % 100n).padStart(2, '0')}`;
-}
 
 function exportStatement(items) {
   const fields = ['id', 'kind', 'source_id', 'charge_id', 'amount_cents', 'counter_account', 'counter_cents', 'available_at', 'created_at'];
@@ -43,8 +35,8 @@ export function Ledger({ data, busy, onPayout, onReport }) {
     </form>}
     <section className="panel records"><h2>{message('Sandbox balance')}</h2>
       <dl className="detail-list">
-        <div><dt>{message('Available')}</dt><dd><strong>{exactMoney(data.balance.available_cents)}</strong></dd></div>
-        <div><dt>{message('Pending settlement')}</dt><dd><strong>{exactMoney(data.balance.pending_cents)}</strong></dd></div>
+        <div><dt>{message('Available')}</dt><dd><strong>{exactCurrency(data.balance.available_cents)}</strong></dd></div>
+        <div><dt>{message('Pending settlement')}</dt><dd><strong>{exactCurrency(data.balance.pending_cents)}</strong></dd></div>
       </dl>
       {onPayout && <form className="stack" onSubmit={(event) => {
         event.preventDefault();
@@ -126,7 +118,7 @@ export function Recipients({ data, busy, onCreate }) {
     </form>}
     {data.items.length ? <ul className="integration-list">{data.items.slice(page * 10, page * 10 + 10).map((row) =>
       <li key={row.id}><div><strong>{row.name}</strong><small>{row.id}</small></div>
-        <div>{message('Available:')} {exactMoney(row.available_cents)}<small>{message('Pending:')} {exactMoney(row.pending_cents)}</small></div></li>)}</ul>
+        <div>{message('Available:')} {exactCurrency(row.available_cents)}<small>{message('Pending:')} {exactCurrency(row.pending_cents)}</small></div></li>)}</ul>
       : <p className="empty">{message('No recipients yet.')}</p>}
     <Pager page={page} total={data.items.length} onPage={setPage} />
   </section>;

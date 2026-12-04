@@ -29,6 +29,7 @@ test('scheduled reports queue one tenant-scoped statement and revenue summary pe
   assert.equal(schedule.cadence, 'monthly');
   assert.ok(schedule.next_at);
   assert.equal(schedule.next_at.getUTCDate(), 1);
+  assert.equal(schedule.next_at.getUTCHours(), 0);
   const key = randomBytes(32);
   assert.equal(await queueScheduledReport(db, key), false);
   const ends = new Date(schedule.next_at);
@@ -36,6 +37,8 @@ test('scheduled reports queue one tenant-scoped statement and revenue summary pe
   const starts = new Date(ends);
   starts.setUTCMonth(starts.getUTCMonth() - 1);
   await db.query('UPDATE merchant_reports SET next_at = $2 WHERE merchant_id = $1', [merchant, ends]);
+  assert.equal(await saveReportSettings(db, merchant, actor, 'monthly'), true);
+  assert.deepEqual((await reportSettings(db, merchant)).next_at, ends);
   const { rows: charges } = await db.query<{ id: string; merchant_id: string }>(`
     INSERT INTO charges (id, merchant_id, method, provider, kind, status, amount_cents)
     VALUES (gen_random_uuid(), $1, 'PIX', 'sandbox', 'charge', 'pending', 1234),
@@ -56,6 +59,11 @@ test('scheduled reports queue one tenant-scoped statement and revenue summary pe
     assert.match(text, /PIX: 1234/);
     assert.doesNotMatch(text, /9999/);
   }), 'sent');
+  assert.equal(await saveReportSettings(db, merchant, actor, 'weekly'), true);
+  const weekly = await reportSettings(db, merchant);
+  assert.equal(weekly.cadence, 'weekly');
+  assert.equal(weekly.next_at?.getUTCDay(), 1);
+  assert.equal(weekly.next_at?.getUTCHours(), 0);
   assert.equal(await saveReportSettings(db, merchant, actor, null), true);
   assert.deepEqual(await reportSettings(db, merchant), { cadence: null, next_at: null });
 });

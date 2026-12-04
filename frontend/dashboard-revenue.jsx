@@ -1,6 +1,8 @@
+import { exactCurrency } from './dashboard-data.ts';
+
 export function Revenue({ data, language }) {
   const en = language === 'en';
-  const money = (value) => new Intl.NumberFormat(language, { style: 'currency', currency: 'BRL' }).format(Number(value) / 100);
+  const money = (value) => exactCurrency(value, language);
   const percent = new Intl.NumberFormat(language, { style: 'percent', maximumFractionDigits: 1 });
   const date = new Intl.DateTimeFormat(language, { month: 'short', day: 'numeric', timeZone: 'UTC' });
   const methods = [['pix_cents', 'Pix'], ['card_cents', en ? 'Card' : 'Cartão'], ['boleto_cents', 'Boleto']];
@@ -19,7 +21,7 @@ export function Revenue({ data, language }) {
         <div className="bars revenue-bars">{data.days.map((day) => {
           const value = Number(day[key]);
           const size = 50 * Math.abs(value) / peak;
-          const title = date.format(new Date(day.day)) + ': ' + money(value);
+          const title = date.format(new Date(day.day)) + ': ' + money(day[key]);
           return <div className="bar-column" key={day.day} title={title}>
             <svg className="bar-track" viewBox="0 0 32 100" preserveAspectRatio="none" role="img" aria-label={title}>
               <path className="mix-card" d="M0 49h32v2H0z" />

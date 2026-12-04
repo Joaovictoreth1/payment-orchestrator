@@ -29,6 +29,9 @@ export interface Operations {
   'GET charges': { body: never; result: { items: Array<Schemas["Charge"]>; next_offset: number | null } };
   'POST charges': { body: { amount_cents: number; method: "PIX" | "CARD" | "BOLETO"; provider?: "sandbox" | "mercado_pago" | null; customer_id?: string; boleto_due_days?: number; payer_email?: string; splits?: Array<{ recipient_id: string; kind: "fixed" | "percent"; value: number }> } & (({ provider: "mercado_pago"; method: "PIX" } & { payer_email: string }) | (({ provider?: Exclude<"sandbox" | "mercado_pago" | null, "mercado_pago"> } | { method: Exclude<"PIX" | "CARD" | "BOLETO", "PIX"> }) & { payer_email?: never })); result: Schemas["Charge"] };
   'GET charges/{id}': { body: never; result: Schemas["Charge"] };
+  'GET payment-links': { body: never; result: { items: Array<Schemas["Charge"]>; next_offset: number | null } };
+  'POST payment-links': { body: { amount_cents: number; method: "PIX" | "CARD" | "BOLETO"; provider?: "sandbox" | "mercado_pago" | null; customer_id?: string; boleto_due_days?: number; payer_email?: string } & (({ provider: "mercado_pago"; method: "PIX" } & { payer_email: string }) | (({ provider?: Exclude<"sandbox" | "mercado_pago" | null, "mercado_pago"> } | { method: Exclude<"PIX" | "CARD" | "BOLETO", "PIX"> }) & { payer_email?: never })); result: Schemas["Charge"] };
+  'GET payment-links/{id}': { body: never; result: Schemas["Charge"] };
   'POST charges/{id}/refunds': { body: { amount_cents?: number }; result: Schemas["Refund"] };
   'GET customers': { body: never; result: { items: Array<Schemas["Customer"]>; next_offset: number | null } };
   'POST customers': { body: { name: string; email: string; document?: string | null }; result: Schemas["Customer"] };

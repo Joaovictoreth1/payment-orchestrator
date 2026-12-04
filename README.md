@@ -48,6 +48,8 @@ Em **Configurações → Autenticação em dois fatores**, digite a senha atual,
 
 ## API v1
 
+Para consumir a API a partir de Node.js, veja o [SDK TypeScript](sdk/README.md).
+
 ### Saldo e saques sandbox
 
 `GET /api/v1/balance` retorna centavos disponíveis e pendentes como strings inteiras; `GET /api/v1/balance-entries` lista o extrato paginado. Cada lançamento tem uma contrapartida de mesmo valor e sinal oposto. Capturas, tarifas e reembolsos aprovados são lançados na própria transação da cobrança. Cobranças do provedor integrado não entram no saldo sandbox.
@@ -57,8 +59,6 @@ Em **Configurações → Autenticação em dois fatores**, digite a senha atual,
 No painel, **Saldo e extrato** permite simular um saque e exportar os mil lançamentos mais recentes em CSV. Para habilitar saques automáticos de teste, informe os UUIDs dos lojistas em `SANDBOX_DAILY_PAYOUT_MERCHANTS`, separados por vírgulas (desativado por padrão). O worker verifica a lista a cada minuto e realiza no máximo um saque por lojista por dia UTC, quando houver saldo disponível, limitado a R$ 1.000.000,00. Usa o mesmo extrato e evento de webhook do saque manual.
 
 Em **Saldo e extrato → Relatórios por e-mail**, proprietários e administradores podem habilitar um resumo semanal (segunda-feira) ou mensal, à meia-noite UTC. O e-mail contém totais do extrato por tipo e receita líquida de reembolsos por método do período calendário encerrado, sem dados de pagadores. O destinatário é o e-mail do cadastro do lojista. O outbox recebe no máximo um relatório por lojista, frequência e período; após indisponibilidade o worker retoma períodos atrasados. É desativado por padrão e depende da configuração SMTP para entrega.
-
-O [SDK TypeScript](sdk/README.md) cobre as operações centrais da API. Com a aplicação local em execução, rode `npx playwright install chromium` e `npm run test:e2e`; a suíte usa o sandbox e cria uma conta descartável. Defina `E2E_BASE_URL` para outra porta.
 
 ### Contestações, faturas e marca
 
@@ -189,11 +189,24 @@ Este MVP não é indicado para produção: ainda não tem onboarding de contas M
 
 ## Verificação
 
+Na raiz do repositório, use Node.js 24 e instale as versões do lockfile:
+
 ```sh
+npm ci
+npm audit --audit-level=low
 npm run lint
 npm run typecheck
-TEST_DATABASE_URL='postgresql://…/payments_test' npm test
+npm run sdk:check
+npm test
 npm run build
 ```
 
-Sem `TEST_DATABASE_URL`, rodam os testes unitários e a integração é ignorada. O GitHub Actions audita as dependências, inicia PostgreSQL 17 para rodar a integração e verifica a imagem via Docker Compose.
+Sem `TEST_DATABASE_URL`, rodam os testes unitários e a integração é ignorada.
+Para executar a integração, exporte `TEST_DATABASE_URL` com a URL de um banco
+PostgreSQL 17 descartável e rode `npm test` novamente. Não use o banco do
+painel nem um banco com dados que precise preservar.
+
+Com o app local em execução, instale o Chromium com
+`npx playwright install chromium` e rode `npm run test:e2e`. Se o servidor
+não estiver na porta 3000, defina `E2E_BASE_URL` com a origem correta.
+A suíte cria contas descartáveis no sandbox.
