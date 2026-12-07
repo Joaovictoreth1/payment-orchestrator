@@ -1,5 +1,6 @@
 import type { ApiScope } from './auth.ts';
 import { catalogCurrencies } from './catalog.ts';
+import { challengeStates } from './checkout-challenge.ts';
 import { teamGrants } from './custom-team-roles.ts';
 import { onboardingSteps } from './onboarding.ts';
 import { cardFixtures } from './saved-cards.ts';
@@ -131,6 +132,7 @@ const schemas = {
   ['mrr_cents', 'active_subscriptions', 'starting_subscriptions', 'churned_subscriptions', 'churn_rate', 'days']),
   Charge: shape({ id, ...paymentFields, amount_cents: { ...amount, minimum: 0 }, customer_id: nullable(id), currency: { const: 'BRL' },
     kind: { enum: ['charge', 'payment_link'] }, status: { enum: statuses },
+    checkout_challenge: { enum: challengeStates, description: 'Estado do desafio simulado, quando escolhido no checkout de cartão sandbox.' },
     checkout_url: { ...nullable(text), description: 'Omitido como null para chaves com escopos sem charges:write.' },
     refunded_cents: { type: 'integer' }, credit_cents: taxCents, created_at: timestamp, updated_at: timestamp, pix_code: text, boleto: ref('Boleto') },
   ['id', 'amount_cents', 'method', 'provider', 'customer_id', 'currency', 'kind', 'status', 'checkout_url', 'refunded_cents', 'created_at', 'updated_at']),

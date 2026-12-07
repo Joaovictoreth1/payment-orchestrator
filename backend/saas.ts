@@ -10,6 +10,7 @@ import { archiveCatalogLink, catalogLinkResponse, createCatalogLink, listCatalog
   redeemCatalogLink, validCatalogLink } from './catalog-links.ts';
 import { applyResult, createCharge, publicCharge, reviewCharge, type Charge, type Providers } from './charges.ts';
 import { cartTax, checkoutCart, checkoutInput, checkoutResponse, createCheckoutSession, listCheckoutSessions, readCheckoutSession } from './checkout-sessions.ts';
+import { checkoutAction } from './checkout-challenge.ts';
 import { couponCode, couponFields, saveCoupon } from './coupons.ts';
 import { canManage, customRoles, grantFor, saveCustomRole, validTeamGrants } from './custom-team-roles.ts';
 import { anonymizeCustomer, customerFields, exportCustomer } from './customer-privacy.ts';
@@ -191,9 +192,17 @@ function checkout(res: ServerResponse, charge: Charge, brand: Awaited<ReturnType
   const title = en ? 'Sandbox checkout' : 'Checkout de teste';
   const pay = en ? { PIX: 'Simulate Pix payment', BOLETO: 'Simulate Boleto payment', CARD: 'Simulate approval' }
     : { PIX: 'Simular Pix pago', BOLETO: 'Simular boleto pago', CARD: 'Simular aprovação' };
-  const buttons = charge.status === 'pending' ? `<form method="post">
+  const buttons = charge.status !== 'pending' ? '' : charge.checkout_challenge === 'pending' ? `<form method="post" aria-labelledby="challenge-title">
+    <h2 id="challenge-title">${en ? 'Sandbox 3-D Secure challenge' : 'Desafio 3-D Secure sandbox'}</h2>
+    <p>${en ? 'Simulate the issuer response. Do not enter real card details or security codes.'
+      : 'Simule a resposta do emissor. Não informe dados reais de cartão ou códigos de segurança.'}</p>
+    <button name="outcome" value="pass_3ds">${en ? 'Pass challenge' : 'Concluir desafio'}</button>
+    <button name="outcome" value="fail_3ds">${en ? 'Fail challenge' : 'Reprovar desafio'}</button>
+    <button name="outcome" value="abandon_3ds">${en ? 'Abandon challenge' : 'Abandonar desafio'}</button></form>` : `<form method="post">
     <button name="outcome" value="approved">${pay[charge.method]}</button>
-    <button name="outcome" value="declined">${en ? 'Simulate decline' : 'Simular recusa'}</button></form>` : '';
+    <button name="outcome" value="declined">${en ? 'Simulate decline' : 'Simular recusa'}</button>
+    ${charge.method === 'CARD' ? `<button name="outcome" value="start_3ds">${en ? 'Use 3-D Secure test card' : 'Usar cartão de teste com 3-D Secure'}</button>` : ''}
+    </form>`;
   const pix = charge.status === 'pending' && charge.method === 'PIX' ? pixCode(charge.id, charge.amount_cents) : null;
   const boleto = charge.status === 'pending' && charge.boleto_expires_at ? boletoDetails(charge.id, charge.amount_cents, charge.boleto_expires_at) : null;
   const details = pix ? `<div class="stack checkout-payment">${pixSvg(pix)}<label>${en ? 'Pix copy and paste' : 'Pix copia e cola'}<textarea readonly rows="4">${pix}</textarea></label></div>`
@@ -408,9 +417,10 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         return checkout(res, display, brand, language, order);
       }
       const result = new URLSearchParams(await read(req, 'application/x-www-form-urlencoded')).get('outcome');
-      if (result !== 'approved' && result !== 'declined') throw new ApiError(400, 'Invalid outcome');
-      if (charge.status !== 'processing') await applyResult(db, charge, { status: result }, encryptionKey, baseUrl);
-      return checkout(res, (await db.query<Charge>('SELECT * FROM charges WHERE id = $1', [checkoutId])).rows[0], brand, language, order);
+      if (!checkoutAction(result)) throw new ApiError(400, 'Invalid outcome');
+      const updated = await applyResult(db, charge, { checkout: result }, encryptionKey, baseUrl);
+      if (!updated) throw new ApiError(404, 'Not found');
+      return checkout(res, updated, brand, language, order);
     }
 
     const dashboard = path.startsWith('/dashboard/v1/');

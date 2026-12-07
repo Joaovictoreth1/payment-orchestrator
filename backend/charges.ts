@@ -3,6 +3,7 @@ import type { Pool, PoolClient } from 'pg';
 import { digest } from './auth.ts';
 import { allocateChargeCredits, reserveChargeCredits } from './charge-credits.ts';
 import { recordEvent } from './charge-events.ts';
+import { challengeTransition, type ChallengeState, type CheckoutAction } from './checkout-challenge.ts';
 import { transaction } from './db.ts';
 import { queueMail } from './email.ts';
 import { invoiceLink } from './invoices.ts';
@@ -20,6 +21,7 @@ export type Charge = Payment & {
   status: Status | 'partially_refunded' | 'refunded' | 'requires_review' | 'expired'; checkout_url: string | null; provider_id: string | null;
   customer_id: string | null; refunded_cents: number; credit_cents: number;
   boleto_expires_at: Date | null;
+  checkout_challenge?: ChallengeState | null;
   created_at: Date; updated_at: Date;
 };
 export type ChargeInput = Pick<Charge, 'kind' | 'provider' | 'method' | 'amount_cents' | 'payer_email'> & {
@@ -30,6 +32,7 @@ export type Providers = { sandbox: Provider; mercado_pago?: Provider };
 export function publicCharge(row: Charge) {
   const { id, amount_cents, method, kind, provider, status, checkout_url, created_at, updated_at, customer_id, refunded_cents } = row;
   return { id, amount_cents, currency: 'BRL', method, kind, provider, status, checkout_url, created_at, updated_at, customer_id, refunded_cents,
+    ...(row.checkout_challenge ? { checkout_challenge: row.checkout_challenge } : {}),
     ...(row.credit_cents ? { credit_cents: row.credit_cents } : {}),
     ...(provider === 'sandbox' && method === 'PIX' && status === 'pending' ? { pix_code: pixCode(id, amount_cents) } : {}),
     ...(row.boleto_expires_at ? { boleto: boletoDetails(id, amount_cents, row.boleto_expires_at) } : {}),
@@ -58,7 +61,8 @@ export async function updateSubscriptionPayment(client: PoolClient, charge: Char
   }
 }
 
-export async function applyResult(db: Pool, charge: Charge, result: ProviderResult | { status: 'expired' }, encryptionKey: Buffer, baseUrl: string) {
+export async function applyResult(db: Pool, charge: Charge, incoming: ProviderResult | { status: 'expired' } | { checkout: CheckoutAction },
+  encryptionKey: Buffer, baseUrl: string) {
   return await transaction(db, async (client) => {
     await client.query('SELECT id FROM subscriptions WHERE merchant_id = $1 AND current_charge_id = $2 FOR UPDATE', [charge.merchant_id, charge.id]);
     const locked = await client.query<Charge>('SELECT * FROM charges WHERE id = $1 AND merchant_id = $2 FOR UPDATE', [charge.id, charge.merchant_id]);
@@ -75,6 +79,23 @@ export async function applyResult(db: Pool, charge: Charge, result: ProviderResu
       await queueEvent(client, old.merchant_id, 'charge.expired', publicCharge(expired));
       return expired;
     }
+    let result: ProviderResult | { status: 'expired' };
+    if ('checkout' in incoming) {
+      if (old.provider !== 'sandbox' || old.status !== 'pending') return old;
+      const transition = challengeTransition(old.method, old.checkout_challenge ?? null, incoming.checkout);
+      if (!transition) return old;
+      if (transition.state) {
+        const { rows: [updated] } = await client.query<Charge>(`UPDATE charges SET checkout_challenge = $3, updated_at = now()
+          WHERE merchant_id = $1 AND id = $2 RETURNING *`, [old.merchant_id, old.id, transition.state]);
+        await recordEvent(client, old.merchant_id, old.id, 'checkout.challenge.' + transition.state);
+        if (!transition.payment) {
+          await queueEvent(client, old.merchant_id, 'charge.updated', publicCharge(updated));
+          return updated;
+        }
+      }
+      if (!transition.payment) return old;
+      result = { status: transition.payment };
+    } else result = incoming;
     if (result.status === 'expired' || old.status === 'requires_review'
       || (result.status === 'unknown' && old.status !== 'processing')) return old;
     const { rows } = await client.query<Charge>(`

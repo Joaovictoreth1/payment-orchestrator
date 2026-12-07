@@ -1000,4 +1000,9 @@ export const migrations = [
     FOREIGN KEY (merchant_id, user_id) REFERENCES merchant_members ON DELETE CASCADE
   );
   ` },
+  { version: 1042, sql: `
+  ALTER TABLE charges ADD COLUMN checkout_challenge text,
+    ADD CHECK (checkout_challenge IS NULL OR
+      (provider = 'sandbox' AND method = 'CARD' AND checkout_challenge IN ('pending', 'succeeded', 'failed', 'abandoned')));
+  ` },
 ];

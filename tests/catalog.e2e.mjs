@@ -46,7 +46,10 @@ test('dashboard builds a two-item cart and approves its hosted sandbox checkout'
   await expect(page.getByText(/2 × Tote/)).toBeVisible();
   await expect(page.getByText(/1 × Pin/)).toBeVisible();
   await expect(page.getByText(/R\$30\.00/)).toBeVisible();
-  await page.getByRole('button', { name: 'Simulate approval' }).click();
+  await page.getByRole('button', { name: 'Use 3-D Secure test card' }).click();
+  await expect(page.getByRole('heading', { name: 'Sandbox 3-D Secure challenge' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Simulate approval' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Pass challenge' }).click();
   await expect(page.getByRole('status')).toHaveText('Payment approved');
 
   await page.goto('/app?lang=en');

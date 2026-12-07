@@ -224,6 +224,19 @@ exigem proprietário e são auditadas. O SDK permite saques manuais com
 
 Em **Saldo e extrato → Relatórios por e-mail**, proprietários e administradores podem habilitar um resumo semanal (segunda-feira) ou mensal, à meia-noite UTC. O e-mail contém totais do extrato por tipo e receita líquida de reembolsos por método do período calendário encerrado, sem dados de pagadores. O destinatário é o e-mail do cadastro do lojista. O outbox recebe no máximo um relatório por lojista, frequência e período; após indisponibilidade o worker retoma períodos atrasados. É desativado por padrão e depende da configuração SMTP para entrega.
 
+### 3-D Secure no checkout sandbox
+
+Em um checkout hospedado de cartão, clique em **Usar cartão de teste com 3-D Secure**
+para simular a autenticação com o emissor. Não informe números de cartão nem
+códigos reais. Concluir o desafio aprova o pagamento; reprovar ou abandonar
+recusa o pagamento. O desafio permanece ativo se a página for fechada sem
+escolher um resultado, até ser concluído ou o checkout expirar. As opções
+diretas de aprovação e recusa continuam disponíveis para simulações sem desafio.
+
+O campo opcional `checkout_challenge` no objeto `Charge` (API e SDK) indica
+`pending`, `succeeded`, `failed` ou `abandoned`. A transição aparece nos
+eventos da cobrança; os webhooks `charge.updated` incluem o estado.
+
 ### Visualizações pessoais do painel
 
 Em **Cobranças** ou **Clientes**, escolha os filtros, dê um nome e salve.
