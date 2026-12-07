@@ -1,4 +1,5 @@
 import { useRef } from 'react';
+import { currency, methods, statuses } from './dashboard-data.ts';
 import { dashboardLocale, message } from './dashboard-language.ts';
 
 const currencies = ['BRL', 'USD', 'EUR'];
@@ -24,6 +25,8 @@ function useCreate(onCreate, resource, fields) {
 export function Catalog({ data, busy, canWrite, onCreate, onArchive }) {
   const productById = new Map(data.products.map((product) => [product.id, product]));
   const active = data.products.filter((product) => !product.archived_at);
+  const checkoutPrices = data.prices.filter((price) =>
+    price.currency === 'BRL' && !price.archived_at && productById.get(price.product_id)?.archived_at === null);
   const submitProduct = useCreate(onCreate, 'catalog-products', (form) => ({
     name: form.get('name').trim(),
     description: form.get('description').trim(),
@@ -32,6 +35,13 @@ export function Catalog({ data, busy, canWrite, onCreate, onArchive }) {
     product_id: form.get('product_id'),
     amount_cents: Number(form.get('amount_cents')),
     currency: form.get('currency'),
+  }));
+  const submitCheckout = useCreate(onCreate, 'checkout-sessions', (form) => ({
+    method: form.get('method'),
+    line_items: checkoutPrices.flatMap((price) => {
+      const quantity = Number(form.get(price.id));
+      return quantity ? [{ price_id: price.id, quantity }] : [];
+    }),
   }));
   return <>
     {data.truncated && <p className="info">{message('Only the most recent catalog items are shown.')}</p>}
@@ -49,6 +59,25 @@ export function Catalog({ data, busy, canWrite, onCreate, onArchive }) {
             onClick={() => onArchive('catalog-products', product.id)}>{message('Archive product')}</button>
         )}
       </li>)}</ul> : <p>{message('No products yet.')}</p>}
+    </section>
+    <section className="panel stack">
+      <h2>{message('Checkout sessions')}</h2>
+      {canWrite && checkoutPrices.length > 0 && <form className="stack" onSubmit={submitCheckout}>
+        <p>{message('Set a quantity for at least one price.')}</p>
+        {checkoutPrices.map((price) => <label key={price.id}>
+          {message('Quantity')}: {productById.get(price.product_id).name} · {currency(price.amount_cents)}
+          <input name={price.id} type="number" min="0" max="100" step="1" />
+        </label>)}
+        <label>{message('Payment method')}<select name="method">
+          <option value="PIX">{methods.PIX}</option><option value="CARD">{methods.CARD}</option>
+        </select></label>
+        <button className="primary" disabled={busy}>{message('Create checkout')}</button>
+      </form>}
+      {data.sessions.length ? <ul>{data.sessions.map((session) => <li key={session.id}>
+        <strong>{currency(session.amount_cents)}</strong>{' · ' + statuses[session.status]}
+        <ul>{session.line_items.map((line) => <li key={line.price_id}>{line.quantity} × {line.name}</li>)}</ul>
+        {session.checkout_url && <a href={session.checkout_url} rel="noreferrer">{message('Open checkout')}</a>}
+      </li>)}</ul> : <p>{message('No checkout sessions yet.')}</p>}
     </section>
     <section className="panel stack">
       <h2>{message('Prices')}</h2>

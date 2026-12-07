@@ -56,6 +56,11 @@ export function createPaymentClient({ baseUrl, apiKey, fetch: send = globalThis.
       create: (body: Body<'POST catalog-prices'>, key: string) => request('POST catalog-prices', { body, key }),
       archive: (id: string) => request('DELETE catalog-prices/{id}', { id }),
     },
+    checkoutSessions: {
+      list: (page?: Page) => request('GET checkout-sessions', { page }),
+      get: (id: string) => request('GET checkout-sessions/{id}', { id }),
+      create: (body: Body<'POST checkout-sessions'>, key: string) => request('POST checkout-sessions', { body, key }),
+    },
     charges: {
       list: (page?: Page) => request('GET charges', { page }),
       get: (id: string) => request('GET charges/{id}', { id }),

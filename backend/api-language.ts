@@ -2,6 +2,9 @@ import type { Language } from './language.ts';
 
 export const apiPortuguese: Readonly<Record<string, string>> = {
   'Active product not found': 'Produto ativo não encontrado.',
+  'Active price not found': 'Preço ativo não encontrado.',
+  'Checkout requires BRL prices': 'O checkout requer preços em BRL.',
+  'Invalid cart': 'Carrinho inválido.',
   'Invalid currency': 'Moeda inválida.',
   'Invalid description': 'Descrição inválida.',
   'Invalid product_id': 'ID do produto inválido (product_id).',

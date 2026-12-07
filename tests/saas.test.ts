@@ -439,6 +439,49 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
       `, [endpoint.id, product.id]);
       assert.deepEqual(deliveries.map(({ type }) => type), ['catalog.product.archived', 'catalog.product.created']);
     });
+    await t.test('checkout snapshots multiple active prices and creates one sandbox charge', async () => {
+      const createLine = async (name: string, amount_cents: number, currency = 'BRL') => {
+        const productResponse = await request('/api/v1/catalog-products', {
+          key: aKey.key, idempotency: randomUUID(), body: { name },
+        });
+        assert.equal(productResponse.status, 201);
+        const product = await productResponse.json();
+        const response = await request('/api/v1/catalog-prices', {
+          key: aKey.key, idempotency: randomUUID(), body: { product_id: product.id, amount_cents, currency },
+        });
+        assert.equal(response.status, 201);
+        return { price: await response.json(), product };
+      };
+      const [first, second, foreign] = await Promise.all([createLine('<Tote>', 1250), createLine('Pin', 500), createLine('USD price', 100, 'USD')]);
+      const line_items = [{ price_id: first.price.id, quantity: 2 }, { price_id: second.price.id, quantity: 1 }];
+      const createCart = (key = aKey.key, items = line_items, idempotency = 'cart') => request('/api/v1/checkout-sessions', {
+        key, idempotency, body: { method: 'CARD', line_items: items },
+      });
+      assert.equal((await createCart(bKey.key)).status, 404);
+      assert.equal((await createCart(readKey.key)).status, 403);
+      assert.equal((await createCart(aKey.key, [line_items[0], line_items[0]])).status, 400);
+      assert.equal((await createCart(aKey.key, [{ price_id: foreign.price.id, quantity: 1 }])).status, 400);
+      const responses = await Promise.all([createCart(), createCart()]);
+      assert.deepEqual(responses.map(({ status }) => status).sort(), [200, 201]);
+      const [cart, replay] = await Promise.all(responses.map((response) => response.json()));
+      assert.deepEqual(cart, replay);
+      assert.equal(cart.amount_cents, 3000);
+      assert.equal(cart.line_items.length, 2);
+      assert.equal((await createCart(aKey.key, line_items.slice(1))).status, 409);
+      const cartPath = `/api/v1/checkout-sessions/${cart.id}`;
+      assert.equal((await request(cartPath, { key: bKey.key })).status, 404);
+      assert.equal((await (await request(cartPath, { key: readKey.key })).json()).checkout_url, null);
+      assert.equal((await request(`/api/v1/catalog-products/${first.product.id}`, { key: aKey.key, method: 'DELETE' })).status, 204);
+      assert.equal((await createCart(aKey.key, line_items, 'archived-cart')).status, 404);
+      const checkoutPath = new URL(cart.checkout_url).pathname;
+      const checkout = await request(checkoutPath);
+      assert.equal(checkout.status, 200);
+      assert.match(await checkout.text(), /2 × &lt;Tote&gt;.*1 × Pin/);
+      await getCheckout(cart.checkout_url, 'approved');
+      const paid = await (await request(cartPath, { key: aKey.key })).json();
+      assert.equal(paid.status, 'approved');
+      assert.equal(paid.checkout_url, null);
+    });
     assert.equal((await request(`/dashboard/v1/webhook-endpoints/${endpoint.id}`, { cookie: a.cookie, method: 'DELETE' })).status, 204);
     assert.equal((await request(resendPath, { cookie: a.cookie, method: 'POST' })).status, 409);
     assert.equal((await request(`/dashboard/v1/api-keys/${aKey.id}`, { cookie: a.cookie, method: 'DELETE' })).status, 204);

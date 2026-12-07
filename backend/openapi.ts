@@ -36,7 +36,17 @@ const plan = shape({ name: { type: 'string', maxLength: 120 }, amount_cents: amo
 const catalogProduct = shape({ name: { ...text, minLength: 1, maxLength: 120 }, description: { ...text, maxLength: 1000 } }, ['name']);
 const catalogPrice = shape({ product_id: id, amount_cents: amount, currency: { enum: catalogCurrencies } }, ['product_id', 'amount_cents', 'currency']);
 const catalogLifecycle = { id, created_at: timestamp, archived_at: nullable(timestamp) };
+const cartFields = { price_id: id, quantity: { type: 'integer', minimum: 1, maximum: 100 } };
+const cartItem = shape(cartFields, ['price_id', 'quantity']);
+const checkoutMethod = { enum: ['PIX', 'CARD'] };
+const checkoutInput = shape({ method: checkoutMethod, line_items: { type: 'array', items: cartItem, minItems: 1, maxItems: 20 } },
+  ['method', 'line_items']);
 const schemas = {
+  CheckoutSession: shape({ id, charge_id: id, created_at: timestamp, method: checkoutMethod, status: { enum: statuses },
+    amount_cents: amount, currency: { const: 'BRL' }, checkout_url: nullable(text),
+    line_items: { type: 'array', items: shape({ ...cartFields, name: text, unit_amount_cents: amount },
+      ['price_id', 'quantity', 'name', 'unit_amount_cents']) } },
+  ['id', 'charge_id', 'created_at', 'method', 'status', 'amount_cents', 'currency', 'checkout_url', 'line_items']),
   CatalogProduct: shape({ ...catalogLifecycle, ...catalogProduct.properties }, ['id', 'name', 'description', 'created_at', 'archived_at']),
   CatalogPrice: shape({ ...catalogLifecycle, ...catalogPrice.properties }, ['id', 'product_id', 'amount_cents', 'currency', 'created_at', 'archived_at']),
   Balance: shape({ available_cents: text, pending_cents: text, currency: { const: 'BRL' } }, ['available_cents', 'pending_cents', 'currency']),
@@ -90,6 +100,10 @@ const coupon = shape({ code: { ...text, pattern: '^[A-Za-z0-9_-]{1,40}$' }, kind
   expires_at: nullable(timestamp) }, ['code', 'kind', 'value']);
 export const publicRoutes: Route[] = [
   { method: 'GET', resource: 'openapi.json', summary: 'Consultar a especificação', output: { type: 'object' }, anonymous: true },
+  { method: 'GET', resource: 'checkout-sessions', summary: 'Listar sessões de checkout sandbox', output: paged(ref('CheckoutSession')), paging: true },
+  { method: 'GET', resource: 'checkout-sessions/{id}', summary: 'Consultar sessão de checkout sandbox', output: ref('CheckoutSession') },
+  { method: 'POST', resource: 'checkout-sessions', summary: 'Criar checkout sandbox com carrinho', input: checkoutInput,
+    output: ref('CheckoutSession'), codes: [200, 201], idempotency: true },
   ...([
     ['catalog-products', 'CatalogProduct', catalogProduct],
     ['catalog-prices', 'CatalogPrice', catalogPrice],
@@ -160,7 +174,7 @@ export function scopeFor(route: Route): ApiScope {
   const resource = route.resource.split('/')[0];
   if (resource === 'catalog-products' || resource === 'catalog-prices') return 'catalog:write';
   if (resource === 'disputes' || route.resource.endsWith('/disputes')) return 'disputes:write';
-  if (resource === 'charges' || resource === 'payment-links') return 'charges:write';
+  if (resource === 'charges' || resource === 'payment-links' || resource === 'checkout-sessions') return 'charges:write';
   if (resource === 'customers') return 'customers:write';
   return 'billing:write';
 }

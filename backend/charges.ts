@@ -97,15 +97,16 @@ export async function applyResult(db: Pool, charge: Charge, result: ProviderResu
   });
 }
 
-export async function createSandboxBillingCharge(client: PoolClient, baseUrl: string, merchant: string, customer: string, amount: number, key: Buffer) {
+export async function createSandboxBillingCharge(client: PoolClient, baseUrl: string, merchant: string, customer: string | null, amount: number, key: Buffer,
+  method: 'PIX' | 'CARD' = 'PIX') {
   const id = randomUUID();
   const { rows: [person] } = await client.query<{ email: string }>('SELECT email FROM customers WHERE merchant_id = $1 AND id = $2', [merchant, customer]);
-  const risk = await evaluateRisk(client, merchant, key, { amount, email: person?.email ?? null, ip: null, customer });
+  const risk = await evaluateRisk(client, merchant, key, { amount, email: person?.email ?? null, ip: null, customer: customer ?? undefined });
   const status = risk.decision === 'block' ? 'declined' : risk.decision === 'review' ? 'requires_review' : amount === 0 ? 'approved' : 'pending';
   const { rows: [charge] } = await client.query<Charge>(`
     INSERT INTO charges (id, merchant_id, amount_cents, method, provider, kind, status, checkout_url, customer_id)
-    VALUES ($1, $2, $3, 'PIX', 'sandbox', 'charge', $4, $5, $6) RETURNING *`,
-  [id, merchant, amount, status, status === 'pending' ? sandboxCheckoutUrl(baseUrl, id, key) : null, customer]);
+    VALUES ($1, $2, $3, $7, 'sandbox', 'charge', $4, $5, $6) RETURNING *`,
+  [id, merchant, amount, status, status === 'pending' ? sandboxCheckoutUrl(baseUrl, id, key) : null, customer, method]);
   await recordRiskSignals(client, merchant, id, risk);
   await recordEvent(client, merchant, id, 'created');
   await recordBillingResult(client, charge, baseUrl, key, person?.email);

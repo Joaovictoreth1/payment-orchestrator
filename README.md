@@ -60,6 +60,19 @@ Gerencie produtos e preços na área **Catálogo** do painel ou nos recursos
 Arquivar preserva o histórico e impede cadastrar novos preços no produto
 arquivado. As moedas do catálogo não alteram a moeda das cobranças.
 
+Crie um checkout hospedado via `POST /api/v1/checkout-sessions` com
+`Idempotency-Key` e o escopo `charges:write`:
+
+```json
+{"method":"CARD","line_items":[{"price_id":"f318bf6f-3a1f-4fb3-b764-e72937642241","quantity":2}]}
+```
+
+O carrinho aceita até 20 preços ativos em BRL, sem repetição, e de 1 a 100
+unidades por preço. O checkout guarda uma cópia dos itens e o total é calculado
+no servidor. Abra a `checkout_url` retornada para simular o pagamento com
+cartão ou Pix. Trate essa URL como privada: quem a tiver pode simular o
+pagamento. Chaves somente de leitura não recebem a URL.
+
 ### Saldo e saques sandbox
 
 `GET /api/v1/balance` retorna centavos disponíveis e pendentes como strings inteiras; `GET /api/v1/balance-entries` lista o extrato paginado. Cada lançamento tem uma contrapartida de mesmo valor e sinal oposto. Capturas, tarifas e reembolsos aprovados são lançados na própria transação da cobrança. Cobranças do provedor integrado não entram no saldo sandbox.

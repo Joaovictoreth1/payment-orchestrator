@@ -579,4 +579,15 @@ export const migrations = [
     PRIMARY KEY (merchant_id, resource, request_key)
   );
   ` },
+  { version: 1017, sql: `
+  CREATE TABLE checkout_sessions (
+    id uuid PRIMARY KEY, merchant_id uuid NOT NULL REFERENCES merchants ON DELETE CASCADE,
+    charge_id uuid NOT NULL UNIQUE,
+    request_key text NOT NULL, request_hash text NOT NULL,
+    line_items jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now(),
+    FOREIGN KEY (merchant_id, charge_id) REFERENCES charges (merchant_id, id) ON DELETE CASCADE,
+    UNIQUE (merchant_id, request_key)
+  );
+  CREATE INDEX checkout_sessions_merchant_created ON checkout_sessions (merchant_id, created_at DESC, id DESC);
+  ` },
 ];
