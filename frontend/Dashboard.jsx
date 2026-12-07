@@ -20,7 +20,7 @@ import { Quickstart } from './dashboard-quickstart.jsx';
 import { QuoteBilling } from './dashboard-quote-billing.jsx';
 import { RiskRules } from './dashboard-risk.jsx';
 import { SearchPalette, searchLabels } from './dashboard-search.jsx';
-import { Billing, BillingForm } from './dashboard-subscriptions.jsx';
+import { Billing, BillingForm, UsageRecords } from './dashboard-subscriptions.jsx';
 import { AuditLog, InviteAccess, RoleSelect, roles, Team, TeamActivity } from './dashboard-team.jsx';
 import './dashboard.css';
 
@@ -463,6 +463,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
           })}
           onCharge={(id) => navigate(() => ({ screen: 'charges', filters: emptyFilters, page: 0, selected: id }), true)} />}
         {data && ['plans', 'subscriptions'].includes(screen) && createElement(Billing, { key: screen, screen, data, busy,
+          onUsage: (row) => show({ kind: 'usage-records', title: message('Usage records'), row }),
           onCharge: (id) => navigate(() => ({ screen: 'charges', filters: emptyFilters, page: 0, selected: id }), true),
           onCreate: canWrite ? () => show({ kind: 'billing', title: screen === 'plans' ? message('New plan') : message('New subscription') }) : null,
           onCancel: canWrite ? (row) => show({ kind: 'cancel-subscription', title: message('Cancel at the end of the period?'), row }) : null })}
@@ -544,6 +545,11 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
           await write(`subscriptions/${modal.row.id}/cancel`, { method: 'POST' });
           show(null); reload(); notify(message('Cancellation scheduled.'));
         })}>{message('Schedule cancellation')}</button></>,
+      activeModal.kind === 'usage-records' && <UsageRecords key={modal.row.id} row={modal.row} busy={busy}
+        save={canWrite ? (path, quantity, key) => run(async () => {
+          await write(path, { method: 'POST', data: { quantity }, key });
+          return true;
+        }) : null} />,
       ['invite-member', 'edit-member'].includes(activeModal.kind) && <form className="stack" onSubmit={submitTeam}>
         {modal.kind === 'invite-member' ? <label>{message('Email')}<input name="email" type="email" required maxLength={254} /></label> : <p>{modal.row.email}</p>}
         {createElement(RoleSelect, { key: modal.row?.id, initial: modal.row?.role })}

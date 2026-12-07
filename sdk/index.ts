@@ -120,6 +120,9 @@ export function createPaymentClient({ baseUrl, apiKey, fetch: send = globalThis.
       get: (id: string) => request('GET subscriptions/{id}', { id }),
       create: (body: Body<'POST subscriptions'>) => request('POST subscriptions', { body }),
       cancel: (id: string) => request('POST subscriptions/{id}/cancel', { id }),
+      listUsage: (id: string, page?: Page) => request('GET subscriptions/{id}/usage-records', { id, page }),
+      recordUsage: (id: string, body: Body<'POST subscriptions/{id}/usage-records'>, key: string) =>
+        request('POST subscriptions/{id}/usage-records', { id, body, key }),
     },
     coupons: {
       list: (page?: Page) => request('GET coupons', { page }),

@@ -851,4 +851,23 @@ export const migrations = [
     WHEN (NEW.status IN ('declined', 'expired') AND OLD.status IS DISTINCT FROM NEW.status)
     EXECUTE FUNCTION release_promotion_redemption();
   ` },
+  { version: 1032, sql: `
+  ALTER TABLE plans ADD COLUMN billing_mode text NOT NULL DEFAULT 'fixed' CHECK (billing_mode IN ('fixed','metered'));
+  ALTER TABLE subscription_periods ADD COLUMN period_end timestamptz, ADD COLUMN usage_quantity integer;
+  CREATE TABLE subscription_usage (
+    id uuid PRIMARY KEY, merchant_id uuid NOT NULL, subscription_id uuid NOT NULL,
+    period_number integer NOT NULL CHECK (period_number >= 0), quantity integer NOT NULL CHECK (quantity > 0),
+    request_key text NOT NULL, recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    FOREIGN KEY (merchant_id, subscription_id) REFERENCES subscriptions (merchant_id, id) ON DELETE CASCADE,
+    UNIQUE (merchant_id, subscription_id, request_key)
+  );
+  CREATE INDEX subscription_usage_period ON subscription_usage (merchant_id, subscription_id, period_number, recorded_at DESC, id DESC);
+  CREATE TABLE metered_invoice_details (
+    merchant_id uuid NOT NULL, charge_id uuid NOT NULL, quantity integer NOT NULL CHECK (quantity >= 0),
+    unit_amount_cents integer NOT NULL CHECK (unit_amount_cents > 0),
+    period_start timestamptz NOT NULL, period_end timestamptz NOT NULL CHECK (period_end > period_start),
+    PRIMARY KEY (merchant_id, charge_id),
+    FOREIGN KEY (merchant_id, charge_id) REFERENCES charges (merchant_id, id)
+  );
+  ` },
 ];

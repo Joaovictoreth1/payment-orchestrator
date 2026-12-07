@@ -25,7 +25,8 @@ export interface Schemas {
   Refund: { id: string; charge_id: string; amount_cents: number; currency: "BRL"; status: "approved" | "pending" | "failed"; created_at: string };
   Customer: { id: string; name: string; email: string; document: string | null; created_at: string };
   CustomerDetail: { id: string; name: string; email: string; document: string | null; created_at: string; totals: { count?: number; paid_cents?: string; refunded_cents?: string }; charges: { items: Array<Schemas["Charge"]>; next_offset: number | null } };
-  Plan: { id: string; name: string; amount_cents: number; interval: "month" | "year"; trial_days: number; created_at: string };
+  Plan: { id: string; name: string; amount_cents: number; interval: "month" | "year"; trial_days: number; billing_mode: "fixed" | "metered"; created_at: string };
+  UsageRecord: { id: string; subscription_id: string; period_number: number; quantity: number; recorded_at: string };
   Coupon: { id: string; code: string; kind: "percent" | "fixed"; value: number; periods: number | null; max_redemptions: number | null; redeemed: number; expires_at: string | null; archived_at: string | null; created_at: string };
   Subscription: { id: string; plan_id: string; customer_id: string; current_charge_id: string | null; created_at: string; coupon_code: string | null; dunning_at: string | null; apply_credit: boolean; next_bill_at: string | null; status: "active" | "past_due" | "canceled"; cancel_at_period_end: boolean };
   Error: { error: string; code?: string };
@@ -73,12 +74,14 @@ export interface Operations {
   'POST customers': { body: { name: string; email: string; document?: string | null }; result: Schemas["Customer"] };
   'GET customers/{id}': { body: never; result: Schemas["CustomerDetail"] };
   'GET plans': { body: never; result: { items: Array<Schemas["Plan"]>; next_offset: number | null } };
-  'POST plans': { body: { name: string; amount_cents: number; interval: "month" | "year"; trial_days?: number }; result: Schemas["Plan"] };
+  'POST plans': { body: { name: string; amount_cents: number; interval: "month" | "year"; trial_days?: number; billing_mode?: "fixed" | "metered" }; result: Schemas["Plan"] };
   'GET plans/{id}': { body: never; result: Schemas["Plan"] };
   'GET subscriptions': { body: never; result: { items: Array<Schemas["Subscription"]>; next_offset: number | null } };
   'POST subscriptions': { body: { plan_id: string; customer_id: string; coupon_code?: string | null; apply_credit?: boolean }; result: Schemas["Subscription"] };
   'GET subscriptions/{id}': { body: never; result: Schemas["Subscription"] };
   'POST subscriptions/{id}/cancel': { body: never; result: Schemas["Subscription"] };
+  'GET subscriptions/{id}/usage-records': { body: never; result: { items: Array<Schemas["UsageRecord"]>; next_offset: number | null } };
+  'POST subscriptions/{id}/usage-records': { body: { quantity: number }; result: Schemas["UsageRecord"] };
   'GET coupons': { body: never; result: { items: Array<Schemas["Coupon"]>; next_offset: number | null } };
   'POST coupons': { body: { code: string; kind: "fixed" | "percent"; value: number; periods?: number | null; max_redemptions?: number | null; expires_at?: string | null }; result: Schemas["Coupon"] };
   'GET coupons/{id}': { body: never; result: Schemas["Coupon"] };

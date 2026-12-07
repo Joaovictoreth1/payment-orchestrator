@@ -1,14 +1,15 @@
 import { message } from './dashboard-language.ts';
-import { createElement, useState } from 'react';
+import { createElement, useEffect, useRef, useState } from 'react';
+import { api } from './dashboard-api.jsx';
 import { currency, parseBrl } from './dashboard-data.ts';
 import { dateTime, Pager } from './dashboard-payments.jsx';
 
-export function Billing({ screen, data, onCreate, onCancel, onCharge, busy }) {
+export function Billing({ screen, data, onCreate, onCancel, onCharge, onUsage, busy }) {
   const plans = screen === 'plans';
   const [index, setIndex] = useState(0);
   const page = Math.min(index, Math.max(0, Math.ceil(data.items.length / 10) - 1));
   const status = { active: message('Active'), past_due: message('Past due'), canceled: message('Canceled') };
-  const names = new Map((plans ? [] : data.plans).map((row) => [row.id, row.name]));
+  const byPlan = new Map((plans ? [] : data.plans).map((row) => [row.id, row]));
   const customers = new Map((plans ? [] : data.customers).map((row) => [row.id, row.name]));
   return <section className="panel records">
     <div className="section-header"><div><h2>{plans ? message('Plan catalog') : message('Sandbox recurring billing')}</h2>
@@ -16,14 +17,17 @@ export function Billing({ screen, data, onCreate, onCancel, onCharge, busy }) {
       {onCreate && <button className="primary" disabled={busy} onClick={onCreate}>{plans ? message('+ New plan') : message('+ New subscription')}</button>}</div>
     {data.truncated && <p className="muted">{message('Showing the 1,000 most recent records.')}</p>}
     {data.items.length ? <ul className="integration-list">{data.items.slice(page * 10, page * 10 + 10).map((row) => <li key={row.id}>
-      <div><strong>{plans ? row.name : names.get(row.plan_id) ?? row.plan_id}</strong>
+      <div><strong>{plans ? row.name : byPlan.get(row.plan_id)?.name ?? row.plan_id}</strong>
         <small>{plans ? `${currency(row.amount_cents)} / ${row.interval === 'month' ? message('month') : message('year')} · ${row.trial_days} ${message('trial day(s)')}`
           : `${customers.get(row.customer_id) ?? row.customer_id} · ${row.next_bill_at ? dateTime(row.next_bill_at) : message('No next payment')}`}</small>
         {!plans && row.cancel_at_period_end && row.status !== 'canceled' && <small>{message('Cancellation scheduled')}</small>}
         {!plans && row.coupon_code && <small>{message('Coupon:')} {row.coupon_code}</small>}
         {!plans && row.apply_credit && <small>{message('Applies available customer credit')}</small>}
         {!plans && row.dunning_at && <small>{message('Next attempt:') + " "}{dateTime(row.dunning_at)}</small>}</div>
+      {plans && row.billing_mode === 'metered' && <span className="pill">{message('Metered billing')}</span>}
       {!plans && <><span className="pill">{status[row.status]}</span><div className="actions">
+        {byPlan.get(row.plan_id)?.billing_mode === 'metered' &&
+          <button className="secondary" onClick={() => onUsage(row)}>{message('Usage records')}</button>}
         {row.current_charge_id && <button className="secondary" onClick={() => onCharge(row.current_charge_id)}>{message('View payment')}</button>}
         {onCancel && row.status !== 'canceled' && !row.cancel_at_period_end && <button className="secondary" disabled={busy} onClick={() => onCancel(row)}>{message('Cancel at the end of the period')}</button>}
       </div></>}
@@ -46,11 +50,15 @@ export function BillingForm({ plans, data, onSubmit, busy }) {
     }
     const amount = parseBrl(form.amount);
     if (!amount || amount > 100_000_000) { setError(message('Enter a positive amount up to BRL 1,000,000.00.')); return; }
-    onSubmit({ name: form.name, amount_cents: amount, interval: form.interval, trial_days: Number(form.trial_days) });
+    onSubmit({ name: form.name, amount_cents: amount, interval: form.interval, trial_days: Number(form.trial_days), billing_mode: form.billing_mode });
   }}>
     {plans ? <>
       <label>{message('Name')}<input name="name" required maxLength={120} /></label>
+      <label>{message('Billing mode')}<select name="billing_mode">
+        <option value="fixed">{message('Fixed per period')}</option><option value="metered">{message('Metered billing')}</option>
+      </select></label>
       <label>{message('Amount in Brazilian reais')}<input name="amount" required inputMode="decimal" placeholder="R$ 25,90" maxLength={24} /></label>
+      <small>{message('For metered plans, enter the price per unit.')}</small>
       <label>{message('Interval')}<select name="interval"><option value="month">{message('Monthly')}</option><option value="year">{message('Yearly')}</option></select></label>
       <label>{message('Trial days')}<input name="trial_days" type="number" defaultValue={0} min={0} max={365} required /></label>
     </> : <>
@@ -62,4 +70,43 @@ export function BillingForm({ plans, data, onSubmit, busy }) {
     {error && <p className="notice error" role="alert">{error}</p>}
     <button className="primary" disabled={busy}>{plans ? message('Create plan') : message('Create subscription')}</button>
   </form>;
+}
+
+export function UsageRecords({ row, busy, save }) {
+  const path = `subscriptions/${row.id}/usage-records`;
+  const attempt = useRef(null);
+  const [revision, refresh] = useState(0);
+  const [offset, setOffset] = useState(0);
+  const [records, setRecords] = useState(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    const controller = new AbortController();
+    api(`${path}?limit=10&offset=${offset}`, { signal: controller.signal }).then(setRecords, (failure) => {
+      if (!controller.signal.aborted) setError(failure.message);
+    });
+    return () => controller.abort();
+  }, [path, offset, revision]);
+  return <div className="stack">
+    {save && row.status !== 'canceled' && <form className="stack" onSubmit={async (event) => {
+      event.preventDefault();
+      const form = event.currentTarget;
+      const quantity = Number(new FormData(form).get('quantity'));
+      if (attempt.current?.quantity !== quantity) attempt.current = { quantity, key: crypto.randomUUID() };
+      if (await save(path, quantity, attempt.current.key)) {
+        attempt.current = null;
+        form.reset();
+        setOffset(0);
+        refresh((value) => value + 1);
+      }
+    }}>
+      <label>{message('Units consumed')}<input name="quantity" type="number" min="1" max="100000000" required /></label>
+      <button className="primary" disabled={busy}>{message('Record usage')}</button>
+    </form>}
+    {error && <p role="alert">{error}</p>}
+    {records && (records.items.length ? <ul>{records.items.map((record) =>
+      <li key={record.id}>{message('Units consumed')}: {record.quantity} · {message('Billing period')}: {record.period_number + 1} · {dateTime(record.recorded_at)}</li>
+    )}</ul> : <p>{message('No usage records yet.')}</p>)}
+    {records && <Pager page={offset / 10} total={offset + records.items.length + Number(records.next_offset !== null)}
+      onPage={(next) => setOffset(next * 10)} />}
+  </div>;
 }

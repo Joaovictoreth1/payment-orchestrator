@@ -34,6 +34,7 @@ import { convertQuote, createQuoteBilling, listQuoteBilling } from './quote-bill
 import { isTaxRate, taxAmounts } from './tax.ts';
 import { createRecipient, listRecipients, validateSplits } from './splits.ts';
 import { createSubscription, planFields, scheduleCancellation, scheduleCancellationInTransaction, subscriptionFields } from './subscriptions.ts';
+import { listUsage, recordUsage } from './subscription-usage.ts';
 import { acceptInvite, audit, changeMember, createInvite, type Actor } from './teams.ts';
 import { confirmTotp, startTotp, verifyTotp } from './totp.ts';
 import { clientIp, type parseTrustProxy } from './trusted-proxy.ts';
@@ -342,7 +343,11 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       const pay = invoice.can_pay ? `<a class="primary" href="${escapeHtml(sandboxCheckoutUrl(baseUrl, invoice.charge_id, encryptionKey))}?lang=${language}">${en ? 'Pay in sandbox' : 'Pagar no sandbox'}</a>` : '';
       const taxes = invoice.tax_currency ? `<p>${en ? 'Tax' : 'Imposto'}: ${((invoice.tax_cents ?? 0) / 100).toLocaleString(language,
         { style: 'currency', currency: invoice.tax_currency })}</p>` : '';
-      return send(res, 200, `<!doctype html><html lang="${language}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title><link rel="stylesheet" href="/assets/dashboard.css"><main class="saas-shell"><section class="panel stack">${languageLinks(language)}<h1>${title}</h1><p>${en ? 'No real money will move.' : 'Nenhum dinheiro será movimentado.'}</p><p>${amount}</p>${taxes}<p>${en ? 'Due date (UTC)' : 'Vencimento (UTC)'}: ${date}</p><p role="status">${status}</p><div class="actions">${pay}<a class="secondary" href="${path}/pdf">${en ? 'Download invoice PDF' : 'Baixar fatura PDF'}</a></div></section></main></html>`, media.html);
+      const usage = invoice.period_start && invoice.period_end
+        ? `<p>${en ? 'Usage' : 'Consumo'}: ${invoice.quantity} × ${((invoice.unit_amount_cents ?? 0) / 100).toLocaleString(language,
+          { style: 'currency', currency: 'BRL' })}</p><p>${en ? 'Billing period (UTC)' : 'Período de faturamento (UTC)'}:
+          ${invoice.period_start.toISOString()} — ${invoice.period_end.toISOString()}</p>` : '';
+      return send(res, 200, `<!doctype html><html lang="${language}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title><link rel="stylesheet" href="/assets/dashboard.css"><main class="saas-shell"><section class="panel stack">${languageLinks(language)}<h1>${title}</h1><p>${en ? 'No real money will move.' : 'Nenhum dinheiro será movimentado.'}</p><p>${amount}</p>${taxes}${usage}<p>${en ? 'Due date (UTC)' : 'Vencimento (UTC)'}: ${date}</p><p role="status">${status}</p><div class="actions">${pay}<a class="secondary" href="${path}/pdf">${en ? 'Download invoice PDF' : 'Baixar fatura PDF'}</a></div></section></main></html>`, media.html);
     }
     if (path.startsWith('/invoice/') && method === 'GET') {
       const charge = verifyInvoiceLink(encryptionKey, path.slice('/invoice/'.length));
@@ -956,6 +961,31 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       if (!result.job) throw new ApiError(404, 'Not found');
       return send(res, result.created ? 201 : 200, result.job);
     }
+    if (collection === 'subscriptions' && id && rest.length === 1 && rest[0] === 'usage-records') {
+      if (method === 'GET') {
+        const paging = page(searchParams);
+        const result = await listUsage(db, merchant, id, paging.limit + 1, paging.offset);
+        if (!result) throw new ApiError(404, 'Not found');
+        return send(res, 200, paginated(result.rows, paging));
+      }
+      if (method === 'POST') {
+        const key = req.headers['idempotency-key'];
+        if (typeof key !== 'string' || !/^[\w.:-]{1,128}$/.test(key)) throw new ApiError(400, 'Valid Idempotency-Key required');
+        const { quantity } = await json(req, ['quantity']);
+        if (typeof quantity !== 'number' || !Number.isInteger(quantity) || quantity < 1 || quantity > 100_000_000) {
+          throw new ApiError(400, 'Invalid usage quantity');
+        }
+        const result = await recordUsage(db, merchant, id, key, quantity, actor, async (client) => {
+          if (auth) await requireIntegrationWriter(client, merchant, auth.user_id);
+        });
+        if (result.error === 'missing') throw new ApiError(404, 'Not found');
+        if (result.error === 'conflict') throw new ApiError(409, 'Idempotency key already used with another request');
+        if (result.error === 'fixed') throw new ApiError(409, 'Subscription does not use metered billing');
+        if (result.error === 'closed') throw new ApiError(409, 'No open usage period');
+        if (result.error === 'limit') throw new ApiError(409, 'Usage amount exceeds the billing limit');
+        return send(res, result.created ? 201 : 200, result.item);
+      }
+    }
     if (collection === 'subscriptions' && id && rest.length === 1 && rest[0] === 'cancel' && method === 'POST') {
       const subscription = await scheduleCancellation(db, merchant, id);
       if (!subscription) throw new ApiError(404, 'Not found');
@@ -1044,15 +1074,16 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         return send(res, 200, paginated(rows, paging));
       }
       if (method === 'POST' && !id && collection === 'plans') {
-        const input = await json(req, ['name', 'amount_cents', 'interval', 'trial_days']);
+        const input = await json(req, ['name', 'amount_cents', 'interval', 'trial_days', 'billing_mode']);
         const name = string(string(input.name, 'name', 120).trim(), 'name', 120);
-        const { amount_cents: amount, interval, trial_days: days = 0 } = input;
+        const { amount_cents: amount, interval, trial_days: days = 0, billing_mode: billing = 'fixed' } = input;
+        if (billing !== 'fixed' && billing !== 'metered') throw new ApiError(400, 'Invalid billing mode');
         if (typeof amount !== 'number' || !Number.isInteger(amount) || amount < 1 || amount > 100_000_000) throw new ApiError(400, 'Invalid amount_cents');
         if (interval !== 'month' && interval !== 'year') throw new ApiError(400, 'Invalid interval');
         if (typeof days !== 'number' || !Number.isInteger(days) || days < 0 || days > 365) throw new ApiError(400, 'Invalid trial_days');
         const { rows: [plan] } = await db.query(`
-          INSERT INTO plans (id, merchant_id, name, amount_cents, interval, trial_days) VALUES ($1, $2, $3, $4, $5, $6)
-          RETURNING ${planFields}`, [randomUUID(), merchant, name, amount, interval, days]);
+          INSERT INTO plans (id, merchant_id, name, amount_cents, interval, trial_days, billing_mode) VALUES ($1, $2, $3, $4, $5, $6, $7)
+          RETURNING ${planFields}`, [randomUUID(), merchant, name, amount, interval, days, billing]);
         return send(res, 201, plan);
       }
       if (method === 'POST' && !id && collection === 'subscriptions') {

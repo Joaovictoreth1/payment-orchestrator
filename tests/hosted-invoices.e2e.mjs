@@ -27,4 +27,27 @@ test('dashboard shares an invoice with a PDF and a sandbox payment link', async 
   await invoice.goto(hostedUrl);
   await expect(invoice.getByRole('status')).toHaveText('Payment approved');
   await expect(invoice.getByRole('link', { name: 'Pay in sandbox' })).toHaveCount(0);
+
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Customers', exact: true }).click();
+  await page.getByRole('button', { name: 'New customer' }).click();
+  await dialog.getByLabel('Name').fill('Usage customer');
+  await dialog.getByLabel('Email').fill('usage-customer@example.test');
+  await dialog.getByRole('button', { name: 'Add customer' }).click();
+  await expect(dialog.getByRole('heading', { name: 'Usage customer' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Plans', exact: true }).click();
+  await page.getByRole('button', { name: '+ New plan' }).click();
+  await dialog.getByLabel('Name').fill('Sandbox API usage');
+  await dialog.getByLabel('Billing mode').selectOption('metered');
+  await dialog.getByLabel('Amount in Brazilian reais').fill('1,25');
+  await dialog.getByRole('button', { name: 'Create plan' }).click();
+  await expect(page.getByText('Metered billing', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Subscriptions', exact: true }).click();
+  await page.getByRole('button', { name: '+ New subscription' }).click();
+  await dialog.getByRole('button', { name: 'Create subscription' }).click();
+  await page.getByRole('button', { name: 'Usage records' }).click();
+  await dialog.getByLabel('Units consumed').fill('7');
+  await dialog.getByRole('button', { name: 'Record usage' }).click();
+  await expect(dialog.getByText(/Units consumed: 7 · Billing period: 1/)).toBeVisible();
 });

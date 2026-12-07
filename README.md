@@ -109,7 +109,6 @@ simular. As notas mais antigas são aplicadas primeiro; saldos não utilizados
 ficam disponíveis para o próximo orçamento convertido do mesmo cliente.
 Se o pagamento restante for recusado, inclusive após análise de risco, o
 crédito volta ao saldo do cliente; a cobrança recusada permanece no histórico.
-Créditos não se aplicam a cobranças avulsas nem assinaturas.
 
 ### Crédito em cobranças e assinaturas
 
@@ -310,6 +309,23 @@ Em **Comece aqui**, copie exemplos de criação de cobrança com curl, Node.js e
 O worker gera uma cobrança Pix no sandbox no início de cada período, após a avaliação quando configurada. Use `GET /api/v1/charges/:id` para obter o checkout hospedado e simular o pagamento. Não há débito automático ou cartão armazenado. Se a cobrança do período atual for recusada, ou ficar em aberto até o próximo período, a assinatura passa de `active` para `past_due`; pagar a cobrança atual reativa a assinatura. O cancelamento programado impede novas cobranças a partir do próximo vencimento e muda o estado para `canceled`. Cada período, cobrança e avanço do calendário são registrados na mesma transação, com unicidade por assinatura e número do período. As datas mensais e anuais usam o calendário UTC ancorado no primeiro vencimento.
 
 Eventos disponíveis: `subscription.created`, `subscription.billed`, `subscription.past_due`, `subscription.active`, `subscription.cancel_scheduled` e `subscription.canceled`. O evento de faturamento inclui a cobrança gerada.
+
+#### Faturamento por consumo
+
+Use `billing_mode: "metered"` em um plano ou selecione **Faturamento por consumo**
+no painel. `amount_cents` passa a ser o preço unitário em BRL. O período de consumo
+começa após a avaliação e a primeira cobrança só é criada no fim do período.
+Envie `POST /api/v1/subscriptions/:id/usage-records` com `{"quantity":3}`,
+`Idempotency-Key` e escopo `billing:write`. O registro entra no período aberto
+no momento da gravação, sem data retroativa; o limite de cobrança por período é
+100 milhões de centavos. Consulte o histórico com `GET` no mesmo caminho e
+escopo `read`, ou em **Assinaturas → Registros de consumo**.
+
+O worker fecha o período uma vez, multiplica as unidades pelo preço e aplica
+o cupom e o crédito configurados. A fatura hospedada e o PDF preservam a
+quantidade, o preço unitário e as datas UTC. Um período sem consumo não exige
+pagamento. O cancelamento no fim do período ainda fatura o consumo já registrado.
+As assinaturas por consumo não entram na projeção de MRR fixo.
 
 ## Equipes e auditoria
 

@@ -38,7 +38,9 @@ const chargeInput = { ...payment, properties: { ...payment.properties,
 const customer = shape({ name: { type: 'string', maxLength: 120 }, email: { type: 'string', format: 'email' },
   document: nullable({ type: 'string', maxLength: 40 }) }, ['name', 'email']);
 const plan = shape({ name: { type: 'string', maxLength: 120 }, amount_cents: amount, interval: { enum: ['month', 'year'] },
-  trial_days: { type: 'integer', minimum: 0, maximum: 365, default: 0 } }, ['name', 'amount_cents', 'interval']);
+  trial_days: { type: 'integer', minimum: 0, maximum: 365, default: 0 },
+  billing_mode: { enum: ['fixed', 'metered'], default: 'fixed' } }, ['name', 'amount_cents', 'interval']);
+const usageQuantity = { type: 'integer', minimum: 1, maximum: 100_000_000 };
 const catalogProduct = shape({ name: { ...text, minLength: 1, maxLength: 120 }, description: { ...text, maxLength: 1000 } }, ['name']);
 const taxRate = shape({ mode: { enum: ['inclusive', 'exclusive'] }, basis_points: { type: 'integer', minimum: 1, maximum: 10000 } },
   ['mode', 'basis_points']);
@@ -112,6 +114,8 @@ const schemas = {
   CustomerDetail: shape({ id, ...customer.properties, created_at: timestamp,
     totals: shape({ count: { type: 'integer' }, paid_cents: text, refunded_cents: text }), charges: paged(ref('Charge')) }),
   Plan: shape({ id, ...plan.properties, created_at: timestamp }),
+  UsageRecord: shape({ id, subscription_id: id, period_number: { type: 'integer', minimum: 0 }, quantity: usageQuantity, recorded_at: timestamp },
+    ['id', 'subscription_id', 'period_number', 'quantity', 'recorded_at']),
   Coupon: shape({ id, code: text, kind: { enum: ['percent', 'fixed'] }, value: amount, periods: nullable({ type: 'integer' }),
     max_redemptions: nullable({ type: 'integer' }), redeemed: { type: 'integer' }, expires_at: nullable(timestamp),
     archived_at: nullable(timestamp), created_at: timestamp }),
@@ -205,6 +209,9 @@ export const publicRoutes: Route[] = [
     input: shape({ plan_id: id, customer_id: id, coupon_code: nullable(text), apply_credit: applyCredit }, ['plan_id', 'customer_id']),
     output: ref('Subscription'), codes: [201] },
   { method: 'POST', resource: 'subscriptions/{id}/cancel', summary: 'Cancelar ao fim do período', output: ref('Subscription') },
+  { method: 'GET', resource: 'subscriptions/{id}/usage-records', summary: 'Listar registros de consumo', output: paged(ref('UsageRecord')), paging: true },
+  { method: 'POST', resource: 'subscriptions/{id}/usage-records', summary: 'Registrar consumo no período aberto',
+    input: shape({ quantity: usageQuantity }, ['quantity']), output: ref('UsageRecord'), codes: [200, 201], idempotency: true },
   { method: 'GET', resource: 'coupons', summary: 'Listar cupons ativos', output: paged(ref('Coupon')), paging: true },
   { method: 'GET', resource: 'coupons/{id}', summary: 'Consultar cupom', output: ref('Coupon') },
   { method: 'POST', resource: 'coupons', summary: 'Cadastrar cupom', input: coupon, output: ref('Coupon'), codes: [201] },

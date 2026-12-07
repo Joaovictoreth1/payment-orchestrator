@@ -376,6 +376,50 @@ test('teams enforce roles, one-use invites, tenant switching and append-only aud
     assert.equal(endedTrial.status, 'canceled');
     assert.equal(endedTrial.current_charge_id, null);
 
+    await t.test('metered usage closes once at period end and issues a payable invoice', async () => {
+      const plan = await item('plans', admin, { ...planData, billing_mode: 'metered', amount_cents: 125 });
+      const sub = await item('subscriptions', admin, { plan_id: plan.id, customer_id: customer.id });
+      const resource = `subscriptions/${sub.id}/usage-records`;
+      const read = await item('api-keys', admin, { name: 'Usage read', scopes: ['read'] });
+      const idempotency = randomUUID();
+      const record = (quantity: number, requestKey = idempotency) => req(resource, { key: key.key, data: { quantity }, idempotency: requestKey });
+      assert.ok(Date.parse(sub.next_bill_at) > Date.parse(sub.created_at));
+      assert.equal(sub.current_charge_id, null);
+      assert.equal((await req(resource, { cookie: b.cookie })).status, 404);
+      assert.equal((await req(resource, { cookie: guest, data: { quantity: 1 }, idempotency })).status, 403);
+      assert.equal((await req(resource, { key: read.key, data: { quantity: 1 }, idempotency })).status, 403);
+      assert.deepEqual((await Promise.all([record(3), record(3)])).map((response) => response.status).sort(), [200, 201]);
+      assert.equal((await record(4)).status, 409);
+      assert.equal((await record(2, randomUUID())).status, 201);
+      const history = await (await req(resource, { key: read.key })).json();
+      assert.deepEqual(history.items.map((row: { quantity: number }) => row.quantity), [2, 3]);
+      await db.query(`UPDATE subscriptions SET billing_anchor = now() - interval '1 month' - interval '1 minute',
+        next_bill_at = now() - interval '1 minute' WHERE id = $1`, [sub.id]);
+      assert.equal((await record(1, randomUUID())).status, 409);
+      assert.deepEqual((await Promise.all([runBill(), runBill()])).sort(), [false, true]);
+      const billed = await loadSubscription(sub.id);
+      const period = (await db.query('SELECT usage_quantity, charge_id FROM subscription_periods WHERE subscription_id = $1', [sub.id])).rows;
+      assert.deepEqual(period, [{ usage_quantity: 5, charge_id: billed.current_charge_id }]);
+      const hostedResponse = await req(`invoices/${billed.current_charge_id}/hosted`, { key: key.key, method: 'POST' });
+      assert.equal(hostedResponse.status, 200);
+      const hosted = new URL((await hostedResponse.json()).url).pathname;
+      assert.match(await (await fetch(app.url + hosted + '?lang=en')).text(), /Usage: 5 × R\$1\.25/);
+      assert.match(await (await fetch(app.url + hosted + '/pdf')).text(), /Consumo: 5 x BRL 1\.25/);
+      assert.equal((await checkout(billed.current_charge_id, 'approved')).status, 200);
+      assert.equal((await record(3)).status, 200);
+      assert.equal((await record(1, randomUUID())).status, 201);
+      assert.deepEqual((await db.query('SELECT period_number FROM subscription_usage WHERE subscription_id = $1 ORDER BY period_number', [sub.id])).rows,
+        [{ period_number: 0 }, { period_number: 0 }, { period_number: 1 }]);
+      assert.equal((await cancel(sub.id)).status, 200);
+      await dueNow(sub.id);
+      assert.equal(await runBill(), true);
+      const final = await loadSubscription(sub.id);
+      assert.equal(final.status, 'canceled');
+      assert.notEqual(final.current_charge_id, billed.current_charge_id);
+      assert.equal((await checkout(final.current_charge_id, 'approved')).status, 200);
+      assert.equal((await loadSubscription(sub.id)).status, 'canceled');
+    });
+
     assert.equal((await req(`members/${adminAccount.user_id}`, { cookie: a.cookie, method: 'PATCH', data: { role: 'owner' } })).status, 204);
     const removals = await Promise.all([req(`members/${a.id}`, { cookie: a.cookie, method: 'DELETE' }),
       req(`members/${adminAccount.user_id}`, { cookie: admin, method: 'PATCH', data: { role: 'viewer' } })]);

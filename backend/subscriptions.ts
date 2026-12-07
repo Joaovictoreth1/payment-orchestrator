@@ -7,6 +7,7 @@ import { transaction } from './db.ts';
 import { queueMail } from './email.ts';
 import { sandboxCheckoutUrl } from './providers.ts';
 import { heldCancellationDue } from './subscription-calendar.ts';
+import { copyMeteredInvoice, periodUsage, saveMeteredInvoice } from './subscription-usage.ts';
 import { queueEvent } from './webhooks.ts';
 
 type Subscription = {
@@ -15,7 +16,7 @@ type Subscription = {
   coupon_code: string | null; dunning_at: Date | null; apply_credit: boolean;
 };
 export const subscriptionFields = 'id, plan_id, customer_id, status, cancel_at_period_end, next_bill_at, created_at, current_charge_id, coupon_code, dunning_at, apply_credit';
-export const planFields = 'id, name, amount_cents, interval, trial_days, created_at';
+export const planFields = 'id, name, amount_cents, interval, trial_days, billing_mode, created_at';
 
 export async function createSubscription(db: Pool, merchant: string, plan: string, customer: string, code: string | null, applyCredit = false) {
   return transaction(db, async (client) => {
@@ -29,7 +30,10 @@ export async function createSubscription(db: Pool, merchant: string, plan: strin
     const { rows: [subscription] } = await client.query<Subscription>(`
       INSERT INTO subscriptions (id, merchant_id, plan_id, customer_id, status, billing_anchor, next_bill_at,
         coupon_code, discount_kind, discount_value, discount_periods, apply_credit)
-      SELECT $1, p.merchant_id, p.id, c.id, 'active', due.at, due.at, $5, $6, $7, $8, $9
+      SELECT $1, p.merchant_id, p.id, c.id, 'active', due.at,
+        CASE WHEN p.billing_mode = 'metered' THEN
+          ((due.at AT TIME ZONE 'UTC') + ('1 ' || p.interval)::interval) AT TIME ZONE 'UTC' ELSE due.at END,
+        $5, $6, $7, $8, $9
       FROM plans p JOIN customers c ON c.merchant_id = p.merchant_id
       CROSS JOIN LATERAL (SELECT now() + make_interval(days => p.trial_days) AS at) due
       WHERE p.merchant_id = $2 AND p.id = $3 AND c.id = $4 RETURNING ${subscriptionFields}`,
@@ -75,12 +79,14 @@ export async function billSubscriptionOne(db: Pool, baseUrl: string, key: Buffer
     const { rows: [job] } = await client.query<Subscription & {
       merchant_id: string; amount_cents: number; interval: 'month' | 'year'; period_number: number; charge_status: string | null; cancel_due: boolean;
       discount_kind: string | null; discount_value: number | null; discount_periods: number | null;
+      billing_mode: string; usage_start: Date; cancel_requested_at: Date | null;
     }>(`
-      SELECT s.*, p.amount_cents, p.interval, c.status AS charge_status, cancellation.due AS cancel_due
+      SELECT s.*, p.amount_cents, p.interval, p.billing_mode, c.status AS charge_status, cancellation.due AS cancel_due,
+        ((s.billing_anchor AT TIME ZONE 'UTC') + s.period_number * ('1 ' || p.interval)::interval) AT TIME ZONE 'UTC' AS usage_start
       FROM subscriptions s JOIN plans p ON p.merchant_id = s.merchant_id AND p.id = s.plan_id
       LEFT JOIN charges c ON c.merchant_id = s.merchant_id AND c.id = s.current_charge_id
       CROSS JOIN LATERAL (
-        SELECT s.cancel_at_period_end AND (s.period_number > 0 OR p.trial_days > 0)
+        SELECT p.billing_mode = 'fixed' AND s.cancel_at_period_end AND (s.period_number > 0 OR p.trial_days > 0)
           AND (s.cancel_requested_at IS NULL OR s.next_bill_at >= s.cancel_requested_at
             OR (c.status = 'requires_review' AND (${heldCancellationDue}))) AS due
       ) cancellation
@@ -96,17 +102,28 @@ export async function billSubscriptionOne(db: Pool, baseUrl: string, key: Buffer
       await queueEvent(client, job.merchant_id, 'subscription.canceled', canceled, null);
       return true;
     }
-    const amount = discountedAmount(job.amount_cents, job.period_number, job.discount_kind, job.discount_value, job.discount_periods);
-    const charge = await createSandboxBillingCharge(client, baseUrl, job.merchant_id, job.customer_id, amount, key, 'PIX', false, false, job.apply_credit);
-    await client.query(`INSERT INTO subscription_periods (merchant_id, subscription_id, period_number, period_start, charge_id)
-      VALUES ($1, $2, $3, $4, $5)`, [job.merchant_id, job.id, job.period_number, job.next_bill_at, charge.id]);
+    const metered = job.billing_mode === 'metered';
+    const quantity = metered ? await periodUsage(client, job.merchant_id, job.id, job.period_number) : null;
+    const amount = discountedAmount(job.amount_cents * (quantity ?? 1), job.period_number, job.discount_kind, job.discount_value, job.discount_periods);
+    const charge = await createSandboxBillingCharge(client, baseUrl, job.merchant_id, job.customer_id, amount, key, 'PIX',
+      false, metered && amount === 0, job.apply_credit);
+    await client.query(`INSERT INTO subscription_periods (merchant_id, subscription_id, period_number, period_start, charge_id, period_end, usage_quantity)
+      VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+    [job.merchant_id, job.id, job.period_number, metered ? job.usage_start : job.next_bill_at, charge.id, metered ? job.next_bill_at : null, quantity]);
+    if (metered) await saveMeteredInvoice(client, job.merchant_id, charge.id, {
+      quantity: quantity!, unit_amount_cents: job.amount_cents, period_start: job.usage_start, period_end: job.next_bill_at!,
+    });
     const missed = job.current_charge_id && !['approved', 'partially_refunded', 'refunded'].includes(job.charge_status ?? '');
+    const final = metered && job.cancel_at_period_end && (!job.cancel_requested_at || job.cancel_requested_at <= job.next_bill_at!);
     const { rows: [billed] } = await client.query<Subscription>(`
-      UPDATE subscriptions SET current_charge_id = $3, period_number = period_number + 1, status = $4,
-        next_bill_at = ((billing_anchor AT TIME ZONE 'UTC') + (period_number + 1) * $5::interval) AT TIME ZONE 'UTC'
+      UPDATE subscriptions SET current_charge_id = $3, period_number = period_number + 1,
+        next_bill_at = CASE WHEN $6 THEN NULL ELSE
+          ((billing_anchor AT TIME ZONE 'UTC') + (period_number + $7) * $5::interval) AT TIME ZONE 'UTC' END,
+        status = CASE WHEN $6 THEN 'canceled' ELSE $4 END,
+        canceled_at = CASE WHEN $6 THEN clock_timestamp() ELSE canceled_at END
       WHERE merchant_id = $1 AND id = $2 RETURNING ${subscriptionFields}`,
     [job.merchant_id, job.id, charge.id, charge.status === 'approved' ? 'active' : missed ? 'past_due' : job.status,
-      job.interval === 'month' ? '1 month' : '1 year']);
+      job.interval === 'month' ? '1 month' : '1 year', final, metered ? 2 : 1]);
     if (job.status !== billed.status) await queueEvent(client, job.merchant_id, `subscription.${billed.status}`, billed, null);
     if (charge.status === 'declined') await updateSubscriptionPayment(client, charge, key);
     const current = charge.status === 'declined' ? (await client.query<Subscription>(
@@ -142,6 +159,7 @@ export async function retrySubscriptionOne(db: Pool, baseUrl: string, key: Buffe
     } else {
       const replacement = job.charge_status === 'declined'
         ? await createSandboxBillingCharge(client, baseUrl, job.merchant_id, job.customer_id, job.amount_cents, key, 'PIX', false, false, job.apply_credit) : null;
+      if (replacement) await copyMeteredInvoice(client, job.merchant_id, job.current_charge_id, replacement.id);
       const current = replacement?.id ?? job.current_charge_id;
       await client.query(`
         UPDATE subscriptions SET dunning_attempt = $3, current_charge_id = $4,
