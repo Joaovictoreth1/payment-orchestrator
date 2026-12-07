@@ -683,4 +683,39 @@ export const migrations = [
     FOREIGN KEY (merchant_id, credit_note_id) REFERENCES credit_notes (merchant_id, id)
   );
   ` },
+  { version: 1024, sql: `
+  CREATE FUNCTION restore_quote_credit(target_merchant uuid, target_charge uuid) RETURNS void
+  LANGUAGE plpgsql AS $restore$
+  DECLARE target_quote uuid; application record;
+  BEGIN
+    UPDATE billing_quotes SET credit_cents = 0
+      WHERE merchant_id = target_merchant AND charge_id = target_charge AND credit_cents > 0
+      RETURNING id INTO target_quote;
+    IF NOT FOUND THEN RETURN; END IF;
+    FOR application IN
+      SELECT n.id, a.amount_cents FROM quote_credit_applications a
+      JOIN credit_notes n ON n.merchant_id = a.merchant_id AND n.id = a.credit_note_id
+      WHERE a.merchant_id = target_merchant AND a.quote_id = target_quote
+      ORDER BY n.created_at, n.id FOR UPDATE OF n
+    LOOP
+      UPDATE credit_notes SET remaining_cents = remaining_cents + application.amount_cents
+        WHERE merchant_id = target_merchant AND id = application.id;
+    END LOOP;
+  END
+  $restore$;
+
+  CREATE FUNCTION restore_declined_quote_credit() RETURNS trigger LANGUAGE plpgsql AS $decline$
+  BEGIN
+    PERFORM restore_quote_credit(NEW.merchant_id, NEW.id);
+    RETURN NEW;
+  END
+  $decline$;
+  CREATE TRIGGER restore_declined_quote_credit AFTER UPDATE OF status ON charges FOR EACH ROW
+    WHEN (OLD.status IS DISTINCT FROM NEW.status AND NEW.status = 'declined')
+    EXECUTE FUNCTION restore_declined_quote_credit();
+
+  SELECT restore_quote_credit(q.merchant_id, q.charge_id) FROM billing_quotes q
+    JOIN charges c ON c.merchant_id = q.merchant_id AND c.id = q.charge_id
+    WHERE c.status = 'declined' AND q.credit_cents > 0;
+  ` },
 ];

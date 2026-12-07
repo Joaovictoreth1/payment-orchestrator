@@ -74,14 +74,14 @@ export function convertQuote(db: Pool, merchant: string, id: string, actor: Acto
       due -= amount;
     }
     const charge = await createSandboxBillingCharge(client, baseUrl, merchant, quote.customer_id, due, secret, 'PIX', false, true);
-    for (const credit of applied) {
+    for (const credit of charge.status === 'declined' ? [] : applied) {
       await client.query('UPDATE credit_notes SET remaining_cents = remaining_cents - $3 WHERE merchant_id = $1 AND id = $2',
         [merchant, credit.id, credit.amount]);
       await client.query(`INSERT INTO quote_credit_applications (merchant_id, quote_id, credit_note_id, amount_cents)
         VALUES ($1, $2, $3, $4)`, [merchant, id, credit.id, credit.amount]);
     }
     await client.query('UPDATE billing_quotes SET charge_id = $3, credit_cents = $4 WHERE merchant_id = $1 AND id = $2',
-      [merchant, id, charge.id, quote.amount_cents - due]);
+      [merchant, id, charge.id, charge.status === 'declined' ? 0 : quote.amount_cents - due]);
     const item = await readQuote(client, merchant, id);
     await audit(client, merchant, actor, 'quote.converted', id);
     await queueEvent(client, merchant, 'quote.converted', item, charge.id);

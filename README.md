@@ -96,6 +96,8 @@ orçamentos em BRL para clientes do lojista. Converter um orçamento gera uma
 pagamento for aprovado. Se o crédito cobrir o total, não há pagamento a
 simular. As notas mais antigas são aplicadas primeiro; saldos não utilizados
 ficam disponíveis para o próximo orçamento convertido do mesmo cliente.
+Se o pagamento restante for recusado, inclusive após análise de risco, o
+crédito volta ao saldo do cliente; a cobrança recusada permanece no histórico.
 Créditos não se aplicam a cobranças avulsas nem assinaturas.
 
 ### Saldo e saques sandbox

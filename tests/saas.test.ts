@@ -580,6 +580,41 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
       const notes = await (await request('/api/v1/credit-notes', { key: aKey.key })).json();
       assert.equal(notes.items[0].remaining_cents, 0);
     });
+    await t.test('declining a partially credited quote restores only its reserved credits once', async () => {
+      const createBilling = async (resource: string, amount_cents: number) => {
+        const response = await request(`/api/v1/${resource}`, {
+          key: aKey.key, idempotency: randomUUID(), body: { customer_id: customer.id, amount_cents, description: 'Decline test' },
+        });
+        assert.equal(response.status, 201);
+        return response.json();
+      };
+      const notes = await Promise.all([createBilling('credit-notes', 100), createBilling('credit-notes', 200)]);
+      const quote = await createBilling('quotes', 400);
+      const convertPath = `/api/v1/quotes/${quote.id}/convert`;
+      const convert = () => request(convertPath, { key: aKey.key, method: 'POST' });
+      assert.equal((await request(convertPath, { key: bKey.key, method: 'POST' })).status, 404);
+      assert.equal((await request(convertPath, { key: readKey.key, method: 'POST' })).status, 403);
+      const converted = await (await convert()).json();
+      assert.equal(converted.credit_cents, 300);
+      const payment = await (await request(`/api/v1/charges/${converted.charge_id}`, { key: aKey.key })).json();
+      assert.equal(payment.amount_cents, 100);
+      const attempts = await Promise.all([getCheckout(payment.checkout_url, 'declined'), getCheckout(payment.checkout_url, 'declined')]);
+      assert.ok(attempts.every((response) => response.status === 200));
+      const response = await request('/api/v1/credit-notes', { key: aKey.key });
+      const { items } = await response.json();
+      for (const note of notes) {
+        assert.equal(items.find((item: { id: string }) => item.id === note.id)?.remaining_cents, note.amount_cents);
+      }
+      const replay = await convert();
+      assert.equal(replay.status, 200);
+      const declined = await replay.json();
+      assert.equal(declined.charge_id, converted.charge_id);
+      assert.equal(declined.credit_cents, 0);
+      const replacement = await createBilling('quotes', 300);
+      const reused = await (await request(`/api/v1/quotes/${replacement.id}/convert`, { key: aKey.key, method: 'POST' })).json();
+      assert.equal(reused.credit_cents, 300);
+      assert.ok(reused.invoice_number);
+    });
     await t.test('scheduled CSV applies saved method and merchant filters', async () => {
       const path = '/dashboard/v1/csv-schedules';
       const options = { cookie: a.cookie, idempotency: 'daily-pix', body: { name: 'Pix diário', method: 'PIX', cadence: 'daily' } };
