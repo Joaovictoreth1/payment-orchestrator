@@ -80,6 +80,7 @@ export const apiPortuguese: Readonly<Record<string, string>> = {
   'Owner role required': 'É necessário ter a função de proprietário.',
   'Plan or customer not found': 'Plano ou cliente não encontrado.',
   'Portal link invalid or expired': 'Link do portal inválido ou expirado.',
+  'Payment cannot be hosted in its current state': 'O estado atual da cobrança não permite hospedar a fatura.',
   'Provider disabled or unavailable': 'Provedor desativado ou indisponível.',
   'Read-only role': 'Função com acesso somente para leitura.',
   'Refund provider unavailable': 'Provedor de reembolso indisponível.',

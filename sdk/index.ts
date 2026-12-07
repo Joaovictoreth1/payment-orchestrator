@@ -45,6 +45,9 @@ export function createPaymentClient({ baseUrl, apiKey, fetch: send = globalThis.
     return (response.status === 204 ? undefined : await response.json()) as Result<K>;
   }
   return {
+    invoices: {
+      host: (id: string) => request('POST invoices/{id}/hosted', { id }),
+    },
     quotes: {
       list: (page?: Page) => request('GET quotes', { page }),
       create: (body: Body<'POST quotes'>, key: string) => request('POST quotes', { body, key }),

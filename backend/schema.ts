@@ -718,4 +718,14 @@ export const migrations = [
     JOIN charges c ON c.merchant_id = q.merchant_id AND c.id = q.charge_id
     WHERE c.status = 'declined' AND q.credit_cents > 0;
   ` },
+  { version: 1025, sql: `
+  CREATE TABLE hosted_invoices (
+    merchant_id uuid NOT NULL, charge_id uuid NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp(), due_at timestamptz NOT NULL,
+    reminder_queued_at timestamptz,
+    PRIMARY KEY (merchant_id, charge_id),
+    FOREIGN KEY (merchant_id, charge_id) REFERENCES charges (merchant_id, id)
+  );
+  CREATE INDEX hosted_invoices_overdue ON hosted_invoices (due_at, merchant_id, charge_id) WHERE reminder_queued_at IS NULL;
+  ` },
 ];

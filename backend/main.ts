@@ -5,6 +5,7 @@ import { migrate, openDatabase } from './db.ts';
 import { expireBoletoOne, reconcileOne } from './charges.ts';
 import { runCsvExport } from './csv-exports.ts';
 import { sendMailOne, smtp } from './email.ts';
+import { queueOverdueInvoice } from './invoices.ts';
 import { configureSandboxLedger, runScheduledPayout, scheduledPayoutMerchants } from './ledger.ts';
 import { createMetrics } from './metrics.ts';
 import { MercadoPago, sandbox } from './providers.ts';
@@ -92,7 +93,7 @@ const stopWorker = startWorker(async () => {
   const results = await Promise.allSettled([deliverOne(db, encryptionKey), reconcileOne(db, providers, encryptionKey, baseUrl), reconcileRefundOne(db, providers),
     billSubscriptionOne(db, baseUrl, encryptionKey), retrySubscriptionOne(db, baseUrl, encryptionKey),
     sweepPayouts(), expireBoletoOne(db, encryptionKey, baseUrl), sweepRateLimits(), queueScheduledReport(db, encryptionKey),
-    sweepApiRequestLogs(), runCsvExport(db)]);
+    sweepApiRequestLogs(), runCsvExport(db), mail && queueOverdueInvoice(db, baseUrl, encryptionKey)]);
   if (results.some(({ status }) => status === 'rejected')) log({ event: 'worker_error' });
   else metrics.tick();
 }, async () => {

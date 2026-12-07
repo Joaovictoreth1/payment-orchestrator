@@ -7,6 +7,8 @@ import { digest } from '../backend/auth.ts';
 import { reconcileOne } from '../backend/charges.ts';
 import { runCsvExport } from '../backend/csv-exports.ts';
 import { migrate, openDatabase } from '../backend/db.ts';
+import { sendMailOne, type MailSender } from '../backend/email.ts';
+import { invoiceLink, hostedInvoicePath, queueOverdueInvoice } from '../backend/invoices.ts';
 import { MercadoPago, sandbox } from '../backend/providers.ts';
 import { reconcileRefundOne } from '../backend/refunds.ts';
 import { createSaasServer } from '../backend/saas.ts';
@@ -614,6 +616,55 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
       const reused = await (await request(`/api/v1/quotes/${replacement.id}/convert`, { key: aKey.key, method: 'POST' })).json();
       assert.equal(reused.credit_cents, 300);
       assert.ok(reused.invoice_number);
+    });
+    await t.test('hosted invoices protect tenant access and queue a single overdue reminder', async () => {
+      const payment = await (await create(aKey.key, randomUUID(), connected)).json();
+      const path = `invoices/${payment.id}/hosted`;
+      const host = (prefix: string, auth: { cookie?: string; key?: string }) =>
+        request(`/${prefix}/v1/${path}`, { ...auth, method: 'POST' });
+      assert.equal((await host('api', { key: bKey.key })).status, 404);
+      assert.equal((await host('api', { key: readKey.key })).status, 403);
+      assert.equal((await host('dashboard', { cookie: b.cookie })).status, 404);
+      const viewer = await signup();
+      await db.query("INSERT INTO merchant_members VALUES ($1, $2, 'viewer')", [a.id, viewer.id]);
+      await db.query('UPDATE sessions SET merchant_id = $1 WHERE user_id = $2', [a.id, viewer.id]);
+      merchants.set(viewer.cookie, a.id);
+      assert.equal((await host('dashboard', { cookie: viewer.cookie })).status, 403);
+      const created = await host('api', { key: aKey.key });
+      assert.equal(created.status, 201);
+      const hosted = await created.json();
+      const hostedPath = new URL(hosted.url).pathname;
+      const replay = await host('dashboard', { cookie: a.cookie });
+      assert.equal(replay.status, 200);
+      assert.equal((await replay.json()).due_at, hosted.due_at);
+      assert.match(await (await request(hostedPath + '?lang=en')).text(), /Pay in sandbox/);
+      assert.equal((await request(hostedPath + 'x')).status, 404);
+      assert.equal((await request(hostedPath.replace(payment.id, first.id))).status, 404);
+      const expired = invoiceLink(instance.base, encryptionKey, payment.id, Date.now() - 31 * 86400000, hostedInvoicePath);
+      assert.equal((await request(new URL(expired).pathname)).status, 404);
+      const pdf = await request(hostedPath + '/pdf');
+      assert.equal(pdf.headers.get('content-type'), 'application/pdf');
+      assert.match(await pdf.text(), /^%PDF-1\.4/);
+      assert.equal(await queueOverdueInvoice(db, instance.base, encryptionKey), false);
+      await db.query("UPDATE hosted_invoices SET due_at = now() - interval '1 hour' WHERE merchant_id = $1 AND charge_id = $2", [a.id, payment.id]);
+      const results = await Promise.all([queueOverdueInvoice(db, instance.base, encryptionKey),
+        queueOverdueInvoice(replicaDb, instance.base, encryptionKey)]);
+      assert.deepEqual(results.sort(), [false, true]);
+      const mail: Parameters<MailSender>[0][] = [];
+      for (let i = 0; i < 10; i++) {
+        const result = await sendMailOne(db, encryptionKey, async (message) => { mail.push(message); });
+        if (!result) break;
+      }
+      const reminders = mail.filter(({ subject }) => subject.includes('Overdue sandbox invoice'));
+      assert.equal(reminders.length, 1);
+      assert.equal(reminders[0].to, customer.email);
+      const reminderUrl = new URL(reminders[0].text.split('\n')[1]);
+      assert.match(await (await request(reminderUrl.pathname + '?lang=en')).text(), /Pay in sandbox/);
+      assert.ok(reminderUrl.pathname.includes(payment.id));
+      await getCheckout(payment.checkout_url, 'approved');
+      const paid = await (await request(hostedPath + '?lang=en')).text();
+      assert.match(paid, /Payment approved/);
+      assert.doesNotMatch(paid, /Pay in sandbox/);
     });
     await t.test('scheduled CSV applies saved method and merchant filters', async () => {
       const path = '/dashboard/v1/csv-schedules';

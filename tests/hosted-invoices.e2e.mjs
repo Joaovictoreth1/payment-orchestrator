@@ -1,0 +1,30 @@
+import { randomUUID } from 'node:crypto';
+import { expect, test } from '@playwright/test';
+
+test('dashboard shares an invoice with a PDF and a sandbox payment link', async ({ page, context }) => {
+  await page.goto('/app?signup=1&lang=en');
+  await page.getByLabel('Email', { exact: true }).fill(`invoice-${randomUUID()}@example.test`);
+  await page.getByLabel('Password', { exact: true }).fill('sandbox-password-123');
+  await page.getByRole('button', { name: 'Create account', exact: true }).click();
+  await page.getByRole('button', { name: 'Payments', exact: true }).click();
+  await page.getByRole('button', { name: '+ New payment', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Amount in Brazilian reais').fill('25,90');
+  await dialog.getByRole('button', { name: 'Create in sandbox' }).click();
+  await dialog.getByRole('button', { name: 'Create hosted invoice link' }).click();
+  const popup = context.waitForEvent('page');
+  await dialog.getByRole('link', { name: 'Open hosted invoice' }).click();
+  const invoice = await popup;
+  await expect(invoice.getByRole('heading', { name: 'Sandbox invoice' })).toBeVisible();
+  await expect(invoice.getByRole('status')).toHaveText('Awaiting payment');
+  const pdf = invoice.waitForEvent('download');
+  await invoice.getByRole('link', { name: 'Download invoice PDF' }).click();
+  expect((await pdf).suggestedFilename()).toMatch(/^fatura-sandbox-.*\.pdf$/);
+  const hostedUrl = invoice.url();
+  await invoice.getByRole('link', { name: 'Pay in sandbox' }).click();
+  await invoice.getByRole('button', { name: 'Simulate Pix payment' }).click();
+  await expect(invoice.getByRole('status')).toHaveText('Payment approved');
+  await invoice.goto(hostedUrl);
+  await expect(invoice.getByRole('status')).toHaveText('Payment approved');
+  await expect(invoice.getByRole('link', { name: 'Pay in sandbox' })).toHaveCount(0);
+});

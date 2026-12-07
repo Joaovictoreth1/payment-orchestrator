@@ -8,6 +8,7 @@ export interface Schemas {
   CatalogProduct: { id: string; created_at: string; archived_at: string | null; name: string; description: string };
   CatalogPrice: { id: string; created_at: string; archived_at: string | null; product_id: string; amount_cents: number; currency: "BRL" | "USD" | "EUR" };
   Balance: { available_cents: string; pending_cents: string; currency: "BRL" };
+  HostedInvoice: { charge_id: string; due_at: string; reminder_queued_at: string | null; url: string };
   BalanceEntry: { id: string; kind: "capture" | "fee" | "refund" | "dispute" | "dispute_reversal" | "payout" | "split" | "split_refund" | "split_dispute" | "split_dispute_reversal"; source_id: string; charge_id: string | null; amount_cents: number; counter_account: string; counter_cents: number; available_at: string; created_at: string };
   Payout: { id: string; amount_cents: number; currency: "BRL"; created_at: string };
   Recipient: { id: string; name: string; created_at: string; available_cents: string; pending_cents: string };
@@ -51,6 +52,7 @@ export interface Operations {
   'POST catalog-prices': { body: { product_id: string; amount_cents: number; currency: "BRL" | "USD" | "EUR" }; result: Schemas["CatalogPrice"] };
   'GET catalog-prices/{id}': { body: never; result: Schemas["CatalogPrice"] };
   'DELETE catalog-prices/{id}': { body: never; result: void };
+  'POST invoices/{id}/hosted': { body: never; result: Schemas["HostedInvoice"] };
   'POST charges/{id}/disputes': { body: never; result: Schemas["Dispute"] };
   'GET charges': { body: never; result: { items: Array<Schemas["Charge"]>; next_offset: number | null } };
   'POST charges': { body: { amount_cents: number; method: "PIX" | "CARD" | "BOLETO"; provider?: "sandbox" | "mercado_pago" | null; customer_id?: string; boleto_due_days?: number; payer_email?: string; splits?: Array<{ recipient_id: string; kind: "fixed" | "percent"; value: number }> } & (({ provider: "mercado_pago"; method: "PIX" } & { payer_email: string }) | (({ provider?: Exclude<"sandbox" | "mercado_pago" | null, "mercado_pago"> } | { method: Exclude<"PIX" | "CARD" | "BOLETO", "PIX"> }) & { payer_email?: never })); result: Schemas["Charge"] };

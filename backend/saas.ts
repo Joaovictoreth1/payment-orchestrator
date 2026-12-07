@@ -13,7 +13,7 @@ import { createSchedule, disableSchedule, downloadExport, listExports, listSched
 import { transaction } from './db.ts';
 import { listDisputes, openDispute, updateDispute } from './disputes.ts';
 import { isMailbox } from './email.ts';
-import { findInvoice, invoicePdf, verifyInvoiceLink } from './invoices.ts';
+import { findHostedInvoice, findInvoice, hostedInvoicePath, hostInvoice, invoicePdf, verifyInvoiceLink } from './invoices.ts';
 import { balance, createPayout, statement } from './ledger.ts';
 import { authorizedMetric, createMetrics } from './metrics.ts';
 import { listNotifications, markNotificationRead, parseNotificationPreferences, preferences, savePreferences } from './notifications.ts';
@@ -82,8 +82,8 @@ function send(res: ServerResponse, status: number, value: unknown, type = media.
   res.end(status === 204 ? undefined : type === media.json ? JSON.stringify(value) : value as string | Buffer);
 }
 
-function sendInvoice(res: ServerResponse, invoice: NonNullable<Awaited<ReturnType<typeof findInvoice>>>) {
-  res.setHeader('Content-Disposition', `attachment; filename="fatura-sandbox-${invoice.number}.pdf"`);
+function sendInvoice(res: ServerResponse, invoice: Parameters<typeof invoicePdf>[0]) {
+  res.setHeader('Content-Disposition', `attachment; filename="fatura-sandbox-${invoice.number ?? invoice.charge_id}.pdf"`);
   return send(res, 200, invoicePdf(invoice), 'application/pdf');
 }
 
@@ -234,7 +234,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     }
     const requestedLanguage = searchParams.get('lang');
     const language = selectLanguage(requestedLanguage, req.headers.cookie, req.headers['accept-language']);
-    if (path === '/app' || path.startsWith('/checkout/') || path.startsWith('/portal/')) {
+    if (path === '/app' || path.startsWith('/checkout/') || path.startsWith('/portal/') || path.startsWith('/hosted-invoice/')) {
       res.setHeader('Content-Language', language);
       res.setHeader('Vary', 'Accept-Language, Cookie');
       if (method === 'GET' && (requestedLanguage === 'en' || requestedLanguage === 'pt-BR')) {
@@ -318,6 +318,24 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       return send(res, 204, null);
     }
 
+    const hosted = /^\/hosted-invoice\/([^/]+)(\/pdf)?$/.exec(path);
+    if (hosted && method === 'GET') {
+      const charge = verifyInvoiceLink(encryptionKey, hosted[1], Date.now(), hostedInvoicePath);
+      const invoice = charge && await findHostedInvoice(db, charge);
+      if (!invoice) throw new ApiError(404, 'Invoice link invalid or expired');
+      if (hosted[2]) return sendInvoice(res, invoice);
+      const en = language === 'en';
+      const title = en ? 'Sandbox invoice' : 'Fatura de teste';
+      const date = invoice.due_at.toLocaleDateString(language, { timeZone: 'UTC' });
+      const amount = (invoice.amount_cents / 100).toLocaleString(language, { style: 'currency', currency: 'BRL' });
+      const status = invoice.can_pay ? (en ? 'Awaiting payment' : 'Aguardando pagamento')
+        : invoice.status === 'approved' ? (en ? 'Payment approved' : 'Pagamento aprovado')
+          : invoice.status === 'partially_refunded' ? (en ? 'Partly refunded' : 'Parcialmente reembolsada')
+            : invoice.status === 'refunded' ? (en ? 'Refunded' : 'Reembolsada')
+              : (en ? 'Payment unavailable' : 'Pagamento indisponível');
+      const pay = invoice.can_pay ? `<a class="primary" href="${escapeHtml(sandboxCheckoutUrl(baseUrl, invoice.charge_id, encryptionKey))}?lang=${language}">${en ? 'Pay in sandbox' : 'Pagar no sandbox'}</a>` : '';
+      return send(res, 200, `<!doctype html><html lang="${language}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title><link rel="stylesheet" href="/assets/dashboard.css"><main class="saas-shell"><section class="panel stack">${languageLinks(language)}<h1>${title}</h1><p>${en ? 'No real money will move.' : 'Nenhum dinheiro será movimentado.'}</p><p>${amount}</p><p>${en ? 'Due date (UTC)' : 'Vencimento (UTC)'}: ${date}</p><p role="status">${status}</p><div class="actions">${pay}<a class="secondary" href="${path}/pdf">${en ? 'Download invoice PDF' : 'Baixar fatura PDF'}</a></div></section></main></html>`, media.html);
+    }
     if (path.startsWith('/invoice/') && method === 'GET') {
       const charge = verifyInvoiceLink(encryptionKey, path.slice('/invoice/'.length));
       const invoice = charge && await findInvoice(db, charge);
@@ -757,6 +775,15 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       if (!result.charge) throw new ApiError(503, 'Provider disabled or unavailable');
       return send(res, 200, chargeResponse(result.charge));
     }
+    if (collection === 'invoices' && id && rest.join('/') === 'hosted' && method === 'POST') {
+      if (!uuid.test(id)) throw new ApiError(404, 'Not found');
+      const result = await hostInvoice(db, merchant, id, actor, async (client) => {
+        if (auth) await requireIntegrationWriter(client, merchant, auth.user_id);
+      }, baseUrl, encryptionKey);
+      if (result.error === 'missing') throw new ApiError(404, 'Not found');
+      if (result.error === 'state') throw new ApiError(409, 'Payment cannot be hosted in its current state');
+      return send(res, result.created ? 201 : 200, result.item);
+    }
     if (collection === 'invoices' && id && !rest.length && method === 'GET') {
       const invoice = await findInvoice(db, id, merchant);
       if (!invoice) throw new ApiError(404, 'Not found');
@@ -1176,7 +1203,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     void handle(req, res, (merchant, resource) => { api = { merchant, resource }; }).catch((error: unknown) => {
       req.resume();
       const dashboard = req.url?.startsWith('/dashboard/v1/');
-      const localized = dashboard || req.url?.startsWith('/portal/') || req.url?.startsWith('/checkout/');
+      const localized = dashboard || req.url?.startsWith('/portal/') || req.url?.startsWith('/checkout/') || req.url?.startsWith('/hosted-invoice/');
       const language = localized
         ? selectLanguage(null, req.headers.cookie, req.headers['accept-language'])
         : req.headers['accept-language'] ? selectLanguage(null, undefined, req.headers['accept-language']) : 'en';

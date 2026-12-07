@@ -1,19 +1,22 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
+import { transaction } from './db.ts';
+import { queueMail } from './email.ts';
+import { audit, type Actor } from './teams.ts';
 
 type Invoice = { number: string; charge_id: string; amount_cents: number; issued_at: Date };
-const sign = (key: Buffer, value: string) => createHmac('sha256', key).update('invoice:v1:' + value).digest('base64url');
+const sign = (key: Buffer, value: string, purpose: string) => createHmac('sha256', key).update(purpose + ':v1:' + value).digest('base64url');
 
-export function invoiceLink(baseUrl: string, key: Buffer, charge: string, now = Date.now()) {
+export function invoiceLink(baseUrl: string, key: Buffer, charge: string, now = Date.now(), purpose = 'invoice') {
   const value = `${charge}.${Math.floor(now / 1000) + 30 * 86400}`;
-  return new URL(`/invoice/${value}.${sign(key, value)}`, baseUrl).href;
+  return new URL(`/${purpose}/${value}.${sign(key, value, purpose)}`, baseUrl).href;
 }
 
-export function verifyInvoiceLink(key: Buffer, token: string, now = Date.now()) {
+export function verifyInvoiceLink(key: Buffer, token: string, now = Date.now(), purpose = 'invoice') {
   const parts = /^([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})\.(\d{10})\.([\w-]{43})$/.exec(token);
   if (!parts) return;
   const [, charge, expires, mac] = parts;
-  if (Number(expires) * 1000 <= now || !timingSafeEqual(Buffer.from(mac), Buffer.from(sign(key, `${charge}.${expires}`)))) return;
+  if (Number(expires) * 1000 <= now || !timingSafeEqual(Buffer.from(mac), Buffer.from(sign(key, `${charge}.${expires}`, purpose)))) return;
   return charge;
 }
 
@@ -23,8 +26,8 @@ export async function findInvoice(db: Pool, charge: string, merchant?: string) {
   return rows[0];
 }
 
-export function invoicePdf(invoice: Invoice) {
-  const lines = ['ORQUESTRADOR - SANDBOX', `Fatura de teste #${invoice.number}`, `Cobranca: ${invoice.charge_id}`,
+export function invoicePdf(invoice: Omit<Invoice, 'number'> & { number: string | null }) {
+  const lines = ['ORQUESTRADOR - SANDBOX', invoice.number ? `Fatura de teste #${invoice.number}` : 'Cobranca de teste - nao quitada', `Cobranca: ${invoice.charge_id}`,
     `Emissao UTC: ${invoice.issued_at.toISOString().slice(0, 10)}`, `Valor: BRL ${(invoice.amount_cents / 100).toFixed(2)}`,
     'Sem valor fiscal e sem movimentacao de dinheiro real.'];
   const stream = `BT /F1 13 Tf 54 780 Td 25 TL ${lines.map((line) => `(${line}) Tj`).join(' T* ')} ET\n`;
@@ -42,4 +45,62 @@ export function invoicePdf(invoice: Invoice) {
     offsets.map((offset) => `${String(offset).padStart(10, '0')} 00000 n \n`).join('') +
     `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
   return Buffer.from(pdf);
+}
+
+type Hosted = {
+  charge_id: string; amount_cents: number; number: string | null; status: string; can_pay: boolean;
+  created_at: Date; issued_at: Date; due_at: Date; reminder_queued_at: Date | null;
+};
+export const hostedInvoicePath = 'hosted-invoice';
+const hostedStatuses = ['pending', 'approved', 'partially_refunded', 'refunded'];
+
+export async function findHostedInvoice(db: Pool | PoolClient, charge: string) {
+  return (await db.query<Hosted>(`
+    SELECT h.charge_id, c.amount_cents, c.status, h.created_at, h.due_at, h.reminder_queued_at,
+      i.number, COALESCE(i.issued_at, h.created_at) AS issued_at,
+      c.status = 'pending' AND (c.boleto_expires_at IS NULL OR c.boleto_expires_at > now()) AS can_pay
+    FROM hosted_invoices h JOIN charges c ON c.merchant_id = h.merchant_id AND c.id = h.charge_id
+    LEFT JOIN invoices i ON i.merchant_id = h.merchant_id AND i.charge_id = h.charge_id
+    WHERE h.charge_id = $1`, [charge])).rows[0];
+}
+
+export function hostInvoice(db: Pool, merchant: string, charge: string, actor: Actor, authorize: (client: PoolClient) => Promise<void>,
+  baseUrl: string, key: Buffer) {
+  return transaction(db, async (client) => {
+    await authorize(client);
+    const { rows: [payment] } = await client.query<{ status: string }>(`
+      SELECT status FROM charges WHERE merchant_id = $1 AND id = $2 AND provider = 'sandbox' FOR NO KEY UPDATE`, [merchant, charge]);
+    if (!payment) return { error: 'missing' as const };
+    if (!hostedStatuses.includes(payment.status)) return { error: 'state' as const };
+    const { rowCount } = await client.query(`
+      INSERT INTO hosted_invoices (merchant_id, charge_id, due_at)
+      SELECT merchant_id, id, LEAST(clock_timestamp() + interval '168 hours', boleto_expires_at)
+      FROM charges WHERE merchant_id = $1 AND id = $2 ON CONFLICT DO NOTHING`, [merchant, charge]);
+    if (rowCount) await audit(client, merchant, actor, 'invoice.hosted', charge);
+    const row = await findHostedInvoice(client, charge);
+    return { created: Boolean(rowCount), item: { charge_id: charge, due_at: row.due_at, reminder_queued_at: row.reminder_queued_at,
+      url: invoiceLink(baseUrl, key, charge, Date.now(), hostedInvoicePath) } };
+  });
+}
+
+export function queueOverdueInvoice(db: Pool, baseUrl: string, key: Buffer) {
+  return transaction(db, async (client) => {
+    const { rows: [job] } = await client.query<{ charge_id: string; merchant_id: string; email: string }>(`
+      SELECT h.charge_id, h.merchant_id, COALESCE(c.payer_email, customer.email) AS email
+      FROM hosted_invoices h JOIN charges c ON c.merchant_id = h.merchant_id AND c.id = h.charge_id
+      LEFT JOIN customers customer ON customer.merchant_id = c.merchant_id AND customer.id = c.customer_id
+      WHERE h.reminder_queued_at IS NULL AND h.due_at <= now() AND c.status = 'pending'
+        AND (c.boleto_expires_at IS NULL OR c.boleto_expires_at > now())
+        AND COALESCE(c.payer_email, customer.email) IS NOT NULL
+      ORDER BY h.due_at, h.charge_id LIMIT 1 FOR UPDATE OF c, h SKIP LOCKED`);
+    if (!job) return false;
+    const url = invoiceLink(baseUrl, key, job.charge_id, Date.now(), hostedInvoicePath);
+    await queueMail(client, key, job.merchant_id, 'invoice-overdue:' + job.charge_id, {
+      to: job.email, subject: 'Fatura sandbox em atraso · Overdue sandbox invoice',
+      text: `Abra a fatura de teste / Open your sandbox invoice:\n${url}\nNenhum dinheiro será movimentado / No real money will move.`,
+    }, new Date(Date.now() + 86_400_000));
+    await client.query('UPDATE hosted_invoices SET reminder_queued_at = clock_timestamp() WHERE merchant_id = $1 AND charge_id = $2',
+      [job.merchant_id, job.charge_id]);
+    return true;
+  });
 }

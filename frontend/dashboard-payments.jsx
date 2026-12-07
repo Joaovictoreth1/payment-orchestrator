@@ -160,7 +160,8 @@ const eventLabels = {
   risk_blocked: message('Blocked by risk rule'), review_approved: message('Review approved'), review_declined: message('Review declined'),
 };
 
-export function PaymentDetails({ row, copy, onRefund, onDispute, onReview, busy }) {
+export function PaymentDetails({ row, copy, onRefund, onDispute, onReview, onHostInvoice, busy }) {
+  const [hosted, setHosted] = useState(null);
   const paid = ['approved', 'partially_refunded', 'refunded'].includes(row.status);
   const contestable = !row.dispute_status && row.provider === 'sandbox' && paid && row.amount_cents > row.refunded_cents && !row.pending_refund_cents;
   const refundBlocked = row.dispute_status === 'open' || row.dispute_status === 'lost';
@@ -191,6 +192,11 @@ export function PaymentDetails({ row, copy, onRefund, onDispute, onReview, busy 
       <button className="secondary" onClick={() => onRefund(row)}>{message('Issue refund')}</button></div>}
     {paid && <div className="actions"><a className="secondary" href={`/dashboard/v1/invoices/${row.id}`}>{message('Download invoice PDF')}</a>
       {onDispute && contestable && <button className="secondary" onClick={() => onDispute(row)}>{message('Simulate dispute')}</button>}</div>}
+    {onHostInvoice && row.provider === 'sandbox' && (paid || row.status === 'pending') && <div className="actions">
+      <button className="secondary" disabled={busy} onClick={() => onHostInvoice(row, setHosted)}>{message('Create hosted invoice link')}</button>
+      {hosted && <><a className="secondary" href={hosted.url} target="_blank" rel="noreferrer">{message('Open hosted invoice')}</a>
+        <button className="secondary" onClick={() => copy(hosted.url)}>{message('Copy hosted invoice URL')}</button></>}
+    </div>}
     {row.checkout_url && <div className="actions"><a className="primary" href={row.checkout_url} target="_blank" rel="noreferrer">{message('Open checkout ↗')}</a>
       <button className="secondary" onClick={() => copy(row.checkout_url)}>{message('Copy checkout URL')}</button></div>}
   </>;

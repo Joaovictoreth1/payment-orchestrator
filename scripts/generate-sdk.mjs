@@ -31,7 +31,8 @@ for (const [name, schema] of Object.entries(spec.components.schemas)) {
 }
 lines.push('}', '', 'export interface Operations {');
 for (const [path, operations] of Object.entries(spec.paths)) {
-  if (!/^\/api\/v1\/(charges|payment-links|refunds|customers|plans|subscriptions|coupons|catalog-products|catalog-prices|checkout-sessions|saved-cards|quotes|credit-notes)(\/|$)/.test(path)) continue;
+  if (!/^\/api\/v1\/(charges|payment-links|refunds|customers|plans|subscriptions|coupons|catalog-products|catalog-prices|checkout-sessions|saved-cards|quotes|credit-notes)(\/|$)/.test(path)
+    && path !== '/api/v1/invoices/{id}/hosted') continue;
   for (const [method, operation] of Object.entries(operations)) {
     const input = operation.requestBody?.content['application/json'].schema;
     const response = Object.entries(operation.responses).find(([status]) => status.startsWith('2'))[1];

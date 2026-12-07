@@ -100,6 +100,20 @@ Se o pagamento restante for recusado, inclusive após análise de risco, o
 crédito volta ao saldo do cliente; a cobrança recusada permanece no histórico.
 Créditos não se aplicam a cobranças avulsas nem assinaturas.
 
+### Faturas hospedadas sandbox
+
+Um proprietário ou administrador pode criar um link de fatura no detalhe da
+cobrança. Na API, use `POST /api/v1/invoices/{id}/hosted` com `billing:write`
+(SDK: `client.invoices.host(id)`). O link assinado é válido por 30 dias e deve
+ser compartilhado apenas com o cliente. Ele abre uma página em português ou
+inglês com um PDF e, enquanto o pagamento estiver pendente, o checkout sandbox.
+O PDF autenticado existente continua disponível após a aprovação.
+
+Quando SMTP está configurado, uma fatura hospedada que estiver pendente sete
+dias depois da criação entra na fila de e-mail uma única vez, se houver um
+e-mail do pagador ou cliente. Boletos vencidos ou pagamentos finalizados não
+entram na fila. Nenhum desses fluxos movimenta dinheiro real.
+
 ### Saldo e saques sandbox
 
 `GET /api/v1/balance` retorna centavos disponíveis e pendentes como strings inteiras; `GET /api/v1/balance-entries` lista o extrato paginado. Cada lançamento tem uma contrapartida de mesmo valor e sinal oposto. Capturas, tarifas e reembolsos aprovados são lançados na própria transação da cobrança. Cobranças do provedor integrado não entram no saldo sandbox.

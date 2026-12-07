@@ -504,7 +504,13 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
       activeModal.kind === 'detail' && (selectedDetail?.row ? (screen === 'customers'
         ? createElement(CustomerDetails, { key: selected, row: selectedDetail.row, copy, busy,
           merchantId: merchant.id, managePortal: canWrite, onCardCharge: reload })
-        : createElement(PaymentDetails, { row: selectedDetail.row, copy,
+        : createElement(PaymentDetails, { key: selected, row: selectedDetail.row, copy,
+          onHostInvoice: canWrite ? (row, setHosted) => run(async () => {
+            const invoice = await write(`invoices/${row.id}/hosted`, { method: 'POST' });
+            const url = new URL(invoice.url);
+            url.searchParams.set('lang', language);
+            setHosted({ ...invoice, url: url.href });
+          }) : null,
           busy, onReview: canWrite ? (row, outcome) => run(async () => {
             await write(`${screen}/${row.id}/review`, { method: 'POST', data: { outcome } }); reload(); notify(message('Review decision recorded.'));
           }) : null,

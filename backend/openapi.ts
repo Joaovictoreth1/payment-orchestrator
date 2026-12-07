@@ -62,6 +62,7 @@ const schemas = {
   CatalogProduct: shape({ ...catalogLifecycle, ...catalogProduct.properties }, ['id', 'name', 'description', 'created_at', 'archived_at']),
   CatalogPrice: shape({ ...catalogLifecycle, ...catalogPrice.properties }, ['id', 'product_id', 'amount_cents', 'currency', 'created_at', 'archived_at']),
   Balance: shape({ available_cents: text, pending_cents: text, currency: { const: 'BRL' } }, ['available_cents', 'pending_cents', 'currency']),
+  HostedInvoice: shape({ charge_id: id, due_at: timestamp, reminder_queued_at: nullable(timestamp), url: text }),
   BalanceEntry: shape({ id: text, kind: { enum: ['capture', 'fee', 'refund', 'dispute', 'dispute_reversal', 'payout', 'split', 'split_refund', 'split_dispute', 'split_dispute_reversal'] },
     source_id: id, charge_id: nullable(id), amount_cents: { type: 'integer' }, counter_account: text,
     counter_cents: { type: 'integer' }, available_at: timestamp, created_at: timestamp }),
@@ -151,6 +152,8 @@ export const publicRoutes: Route[] = [
   { method: 'GET', resource: 'disputes', summary: 'Listar contestações sandbox', output: paged(ref('Dispute')), paging: true },
   { method: 'GET', resource: 'invoices/{id}', summary: 'Baixar fatura PDF pelo ID da cobrança',
     output: { type: 'string', format: 'binary' }, media: 'application/pdf' },
+  { method: 'POST', resource: 'invoices/{id}/hosted', summary: 'Gerar link assinado para fatura sandbox',
+    output: ref('HostedInvoice'), codes: [200, 201] },
   { method: 'POST', resource: 'charges/{id}/disputes', summary: 'Simular uma contestação', output: ref('Dispute'), codes: [200, 201] },
   { method: 'POST', resource: 'disputes/{id}/evidence', summary: 'Enviar evidência textual',
     input: shape({ evidence: { ...text, minLength: 1, maxLength: 2000 } }, ['evidence']), output: ref('Dispute') },
@@ -245,6 +248,18 @@ export function openApi() {
   });
   const customerId = { name: 'id', in: 'path', required: true, schema: id };
   const merchantId = { name: 'X-Merchant-Id', in: 'header', required: true, schema: id };
+  const hostedInvoice = dashboardOperation('Gerar link assinado para fatura sandbox', 201, ref('HostedInvoice'), [customerId, merchantId]);
+  paths['/dashboard/v1/invoices/{id}/hosted'] = {
+    post: { ...hostedInvoice, responses: { ...hostedInvoice.responses, 200: hostedInvoice.responses[201] } },
+  };
+  for (const [suffix, mediaType] of [['', 'text/html'], ['/pdf', 'application/pdf']]) {
+    paths[`/hosted-invoice/{token}${suffix}`] = { get: {
+      summary: suffix ? 'Baixar PDF com link assinado' : 'Abrir fatura sandbox com link assinado',
+      security: [], parameters: [{ name: 'token', in: 'path', required: true, schema: text }],
+      responses: { 200: { description: 'Fatura sandbox', content: { [mediaType]: { schema: suffix ? { ...text, format: 'binary' } : text } } },
+        404: { description: 'Link inválido ou expirado', content: jsonContent(ref('Error')) } },
+    } };
+  }
   const csvFields = { name: text, method: nullable({ enum: ['PIX', 'CARD', 'BOLETO'] }), cadence: { enum: ['daily', 'weekly'] } };
   const csvSchedule = shape({ id, ...csvFields, next_at: timestamp, disabled_at: nullable(timestamp) });
   const exportCreated = dashboardOperation('Criar um agendamento CSV', 201, csvSchedule, [merchantId, {
