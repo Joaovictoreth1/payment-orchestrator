@@ -17,6 +17,24 @@ test('English dashboard submits a charge after formatting the amount on blur', a
   await dialog.getByRole('button', { name: 'Create in sandbox' }).click();
   await expect(page.getByText('Sandbox operation created.', { exact: true })).toBeVisible();
   await expect(page.getByRole('dialog')).toContainText('R$25.90');
+  const checkout = await dialog.getByRole('link', { name: 'Open checkout ↗' }).getAttribute('href');
+  const payment = await page.context().newPage();
+  await payment.goto(checkout + '?lang=en');
+  await payment.getByRole('button', { name: 'Simulate Pix payment' }).click();
+  await expect(payment.getByRole('status')).toHaveText('Payment approved');
+  await payment.close();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByLabel('Second approval threshold (BRL cents)').fill('500');
+  await page.getByRole('button', { name: 'Save refund policy' }).click();
+  await expect(page.getByText('Refund policy saved.')).toBeVisible();
+  await page.getByRole('button', { name: 'Payments', exact: true }).click();
+  await page.getByRole('button', { name: /^Details for/ }).click();
+  await dialog.getByRole('button', { name: 'Issue refund' }).click();
+  await dialog.getByLabel('Refund amount in Brazilian reais').fill('10');
+  await dialog.getByLabel('Refund reason (optional)').selectOption('duplicate');
+  await dialog.getByRole('button', { name: 'Confirm refund' }).click();
+  await expect(page.getByText('Refund submitted for a second approval.')).toBeVisible();
 });
 
 test('English dashboard search, customer portal revocation and report schedule', async ({ page, request }) => {

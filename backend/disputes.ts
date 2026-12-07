@@ -47,7 +47,7 @@ export async function openDispute(db: Pool, merchant: string, chargeId: string, 
       || charge.amount_cents <= charge.refunded_cents) {
       return { error: 'ineligible' as const };
     }
-    if ((await client.query("SELECT 1 FROM refunds WHERE merchant_id = $1 AND charge_id = $2 AND status = 'pending'", [merchant, chargeId])).rowCount) {
+    if ((await client.query("SELECT 1 FROM refunds WHERE merchant_id = $1 AND charge_id = $2 AND status IN ('pending','awaiting_approval')", [merchant, chargeId])).rowCount) {
       return { error: 'ineligible' as const };
     }
     const { rows: [dispute] } = await client.query<Dispute>(`INSERT INTO disputes (id, merchant_id, charge_id, amount_cents, evidence_due_at)

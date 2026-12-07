@@ -33,7 +33,7 @@ import { activePortalLink, createPortalLink, portalLink, portalPage, savePortalB
 import { sandboxCheckoutUrl, validMercadoSignature, validSandboxCheckout, type MercadoPago } from './providers.ts';
 import { databaseLimiter, limiter } from './rate-limit.ts';
 import { reportSettings, saveReportSettings } from './reports.ts';
-import { publicRefund, refundCharge } from './refunds.ts';
+import { decideRefund, publicRefund, refundCharge, refundReasons } from './refunds.ts';
 import { riskRules, saveRiskRules, validateRiskRules } from './risk.ts';
 import { revenueAnalytics } from './revenue.ts';
 import { recognitionCsv, revenueRecognition } from './revenue-recognition.ts';
@@ -1162,19 +1162,53 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       if (result.error === 'closed') throw new ApiError(409, 'Dispute already resolved');
       return send(res, 200, result.dispute);
     }
+    if (auth && resource === 'refund-settings' && (method === 'GET' || method === 'PUT')) {
+      if (method === 'PUT') {
+        const { threshold_cents: threshold } = await json(req, ['threshold_cents']);
+        if (threshold !== null && (typeof threshold !== 'number' || !Number.isInteger(threshold) || threshold < 1 || threshold > 100_000_000)) {
+          throw new ApiError(400, 'Invalid refund approval threshold');
+        }
+        await transaction(db, async (client) => {
+          const owner = await client.query(`SELECT 1 FROM merchant_members WHERE merchant_id = $1 AND user_id = $2
+            AND role = 'owner' FOR SHARE`, [merchant, auth.user_id]);
+          if (!owner.rowCount) throw new ApiError(403, 'Owner role required');
+          const changed = await client.query(`UPDATE merchants SET refund_approval_threshold_cents = $2
+            WHERE id = $1 AND refund_approval_threshold_cents IS DISTINCT FROM $2`, [merchant, threshold]);
+          if (changed.rowCount) await audit(client, merchant, actor, 'refund.policy_updated', merchant);
+        });
+        return send(res, 200, { threshold_cents: threshold });
+      }
+      const { rows: [settings] } = await db.query('SELECT refund_approval_threshold_cents AS threshold_cents FROM merchants WHERE id = $1', [merchant]);
+      return send(res, 200, settings);
+    }
+    if (auth && collection === 'charges' && id && rest.length === 3 && rest[0] === 'refunds' && rest[2] === 'decision' && method === 'POST') {
+      if (!uuid.test(rest[1])) throw new ApiError(404, 'Not found');
+      const { decision } = await json(req, ['decision']);
+      if (decision !== 'approve' && decision !== 'reject') throw new ApiError(400, 'Invalid refund decision');
+      const result = await decideRefund(db, providers, merchant, id, rest[1], decision, actor,
+        (client) => requireIntegrationWriter(client, merchant, auth.user_id));
+      if (result.error === 'self') throw new ApiError(403, 'Another team member must decide this refund');
+      if (result.error === 'conflict') throw new ApiError(409, 'Refund decision already recorded or not required');
+      if (result.error === 'unavailable') throw new ApiError(409, 'Refund cannot be approved');
+      if (!result.refund) throw new ApiError(404, 'Not found');
+      return send(res, result.refund.status === 'pending' ? 202 : 200, publicRefund(result.refund));
+    }
     if (collection === 'charges' && id && rest.length === 1 && rest[0] === 'refunds' && method === 'POST') {
       const key = req.headers['idempotency-key'];
       if (typeof key !== 'string' || !/^[\w.:-]{1,128}$/.test(key)) throw new ApiError(400, 'Valid Idempotency-Key required');
-      const { amount_cents: amount } = await json(req, ['amount_cents']);
+      const { amount_cents: amount, reason: rawReason } = await json(req, ['amount_cents', 'reason']);
+      const reason = refundReasons.find((value) => value === rawReason);
+      if (!reason && rawReason !== undefined) throw new ApiError(400, 'Invalid refund reason');
       if (amount !== undefined && (typeof amount !== 'number' || !Number.isInteger(amount) || amount < 1 || amount > 100_000_000)) {
         throw new ApiError(400, 'Invalid amount_cents');
       }
-      const result = await refundCharge(db, providers, merchant, id.toLowerCase(), key, typeof amount === 'number' ? amount : null, actor);
+      const result = await refundCharge(db, providers, merchant, id.toLowerCase(), key, typeof amount === 'number' ? amount : null, actor,
+        reason ?? null, async (client) => { if (auth) await requireIntegrationWriter(client, merchant, auth.user_id); });
       if (result.error === 'balance') throw new ApiError(409, 'Charge is not refundable or amount exceeds the available balance');
       if (result.error === 'conflict') throw new ApiError(409, 'Idempotency key already used with another request');
       if (result.error === 'unavailable') throw new ApiError(503, 'Refund provider unavailable');
       if (!result.refund) throw new ApiError(404, 'Not found');
-      return send(res, result.refund.status === 'pending' ? 202 : result.created ? 201 : 200, publicRefund(result.refund));
+      return send(res, ['pending', 'awaiting_approval'].includes(result.refund.status) ? 202 : result.created ? 201 : 200, publicRefund(result.refund));
     }
     if (dashboard && collection === 'webhook-deliveries' && id && rest.length === 1 && rest[0] === 'resend' && method === 'POST') {
       const result = await resendDelivery(db, merchant, id, actor);
@@ -1476,9 +1510,12 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
           ) recent ORDER BY id`, [merchant, id])).rows : undefined;
         const pending = dashboard && kind === 'charge' ? (await db.query<{ cents: number }>(`
           SELECT COALESCE(sum(amount_cents), 0)::int AS cents FROM refunds
-          WHERE merchant_id = $1 AND charge_id = $2 AND status = 'pending'`, [merchant, id])).rows[0].cents : 0;
+          WHERE merchant_id = $1 AND charge_id = $2 AND status IN ('pending','awaiting_approval')`, [merchant, id])).rows[0].cents : 0;
+        const approvals = dashboard && !viewer && kind === 'charge' ? (await db.query(`
+          SELECT id, amount_cents, reason, requested_by FROM refunds WHERE merchant_id = $1 AND charge_id = $2
+            AND status = 'awaiting_approval' ORDER BY created_at, id LIMIT 100`, [merchant, id])).rows : [];
         return send(res, 200, { ...chargeResponse(rows[0]), ...(dashboard ? {
-          idempotency_key: rows[0].idempotency_key, events, pending_refund_cents: pending, dispute_status: rows[0].dispute_status,
+          idempotency_key: rows[0].idempotency_key, events, pending_refund_cents: pending, refund_approvals: approvals, dispute_status: rows[0].dispute_status,
         } : {}) });
       }
       if (method === 'GET') {

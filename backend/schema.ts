@@ -1045,4 +1045,15 @@ export const migrations = [
     CHECK (char_length(billing_name) BETWEEN 1 AND 120 AND char_length(billing_address) BETWEEN 1 AND 500)
   );
   ` },
+  { version: 1047, sql: `
+  ALTER TABLE merchants ADD COLUMN refund_approval_threshold_cents integer
+    CHECK (refund_approval_threshold_cents BETWEEN 1 AND 100000000);
+  ALTER TABLE refunds DROP CONSTRAINT refunds_status_check,
+    ADD CHECK (status IN ('pending','approved','failed','awaiting_approval','rejected')),
+    ADD COLUMN reason text CHECK (reason IN ('duplicate','requested_by_customer','service_issue','other')),
+    ADD COLUMN requested_by uuid,
+    ADD COLUMN decided_by uuid,
+    ADD CHECK (status NOT IN ('awaiting_approval','rejected') OR requested_by IS NOT NULL),
+    ADD CHECK (decided_by IS NULL OR decided_by <> requested_by);
+  ` },
 ];

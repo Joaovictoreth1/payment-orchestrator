@@ -224,6 +224,20 @@ exigem proprietário e são auditadas. O SDK permite saques manuais com
 
 Em **Saldo e extrato → Relatórios por e-mail**, proprietários e administradores podem habilitar um resumo semanal (segunda-feira) ou mensal, à meia-noite UTC. O e-mail contém totais do extrato por tipo e receita líquida de reembolsos por método do período calendário encerrado, sem dados de pagadores. O destinatário é o e-mail do cadastro do lojista. O outbox recebe no máximo um relatório por lojista, frequência e período; após indisponibilidade o worker retoma períodos atrasados. É desativado por padrão e depende da configuração SMTP para entrega.
 
+### Reembolsos parciais com segunda aprovação
+
+Informe um motivo opcional (`duplicate`, `requested_by_customer`,
+`service_issue` ou `other`) na solicitação. A mesma chave de idempotência
+deve manter o valor e o motivo originais.
+
+Em **Configurações → Aprovação de reembolsos**, o proprietário pode ativar
+um limite em centavos de BRL. Valores estritamente acima desse limite
+reservam saldo reembolsável e retornam `202 awaiting_approval` sem acionar
+o provedor. Outro proprietário ou administrador aprova ou rejeita nos
+detalhes da cobrança. As chaves de API podem solicitar, mas não decidir.
+Rejeitar libera a reserva, e a decisão fica na auditoria. Desativar o limite
+não aprova solicitações já pendentes.
+
 ### Histórico e preferências no portal do cliente
 
 Com um link ativo do portal, o cliente pode baixar os PDFs das suas faturas

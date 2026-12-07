@@ -56,6 +56,7 @@ test('the served OpenAPI 3.1 document covers every registered public method and 
       'GET /dashboard/v1/customers/{id}/portal',
       'GET /dashboard/v1/notification-preferences',
       'GET /dashboard/v1/notifications',
+      'GET /dashboard/v1/refund-settings',
       'GET /dashboard/v1/report-settings',
       'GET /dashboard/v1/revenue-recognition',
       'GET /dashboard/v1/revenue-recognition.csv',
@@ -68,6 +69,7 @@ test('the served OpenAPI 3.1 document covers every registered public method and 
       'GET /dashboard/v1/team-activity',
       'PATCH /dashboard/v1/members/{id}',
       'POST /dashboard/v1/api-keys',
+      'POST /dashboard/v1/charges/{id}/refunds/{refundId}/decision',
       'POST /dashboard/v1/csv-schedules',
       'POST /dashboard/v1/custom-roles',
       'POST /dashboard/v1/customers/{id}/portal',
@@ -82,6 +84,7 @@ test('the served OpenAPI 3.1 document covers every registered public method and 
       'PUT /dashboard/v1/customers/{id}/anonymize',
       'PUT /dashboard/v1/notification-preferences',
       'PUT /dashboard/v1/notifications/{id}/read',
+      'PUT /dashboard/v1/refund-settings',
       'PUT /dashboard/v1/report-settings',
       'PUT /dashboard/v1/sandbox-onboarding',
       'PUT /dashboard/v1/sandbox-payout-schedule',
@@ -328,6 +331,60 @@ test('teams enforce roles, one-use invites, tenant switching and append-only aud
 
     const customer = await item('customers', admin, { name: 'Ana', email: 'ana@example.com' });
     const foreignCustomer = await item('customers', b.cookie, { name: 'Bia', email: 'bia@example.com' });
+    await t.test('partial refunds reserve balance until a distinct operator decides', async () => {
+      const configure = (cookie: string, threshold_cents: number | null) => req('refund-settings', {
+        method: 'PUT', cookie, data: { threshold_cents },
+      });
+      assert.equal((await configure(admin, 500)).status, 403);
+      assert.equal((await configure(a.cookie, 500)).status, 200);
+      try {
+        const response = await req('charges', { cookie: a.cookie, idempotency: randomUUID(),
+          data: { amount_cents: 1800, method: 'CARD' } });
+        assert.equal(response.status, 201);
+        const payment = await response.json();
+        assert.equal((await fetch(app.url + new URL(payment.checkout_url).pathname, {
+          method: 'POST', body: new URLSearchParams({ outcome: 'approved' }),
+        })).status, 200);
+        const submit = (amount_cents: number, reason = 'duplicate', idempotency = randomUUID()) =>
+          req(`charges/${payment.id}/refunds`, { cookie: a.cookie, idempotency, data: { amount_cents, reason } });
+        assert.equal((await submit(500, 'invalid')).status, 400);
+        const small = await submit(500);
+        assert.equal(small.status, 201);
+        assert.equal((await small.json()).status, 'approved');
+        const key = randomUUID();
+        const waiting = await submit(800, 'duplicate', key);
+        assert.equal(waiting.status, 202);
+        const refund = await waiting.json();
+        assert.equal(refund.reason, 'duplicate');
+        assert.equal(refund.status, 'awaiting_approval');
+        assert.deepEqual(await (await submit(800, 'duplicate', key)).json(), refund);
+        assert.equal((await submit(800, 'other', key)).status, 409);
+        assert.equal((await submit(501)).status, 409);
+        const path = `charges/${payment.id}/refunds/${refund.id}/decision`;
+        const decide = (cookie: string, decision: 'approve' | 'reject', resource = path) => req(resource, { cookie, data: { decision } });
+        assert.equal((await decide(currentViewer, 'approve')).status, 403);
+        assert.equal((await decide(a.cookie, 'approve')).status, 403);
+        assert.equal((await decide(b.cookie, 'approve')).status, 404);
+        assert.equal((await decide(admin, 'reject')).status, 200);
+        assert.equal((await decide(admin, 'reject')).status, 200);
+        assert.equal((await decide(admin, 'approve')).status, 409);
+        const replacement = await (await submit(800, 'other')).json();
+        assert.equal(replacement.status, 'awaiting_approval');
+        const approvalPath = `charges/${payment.id}/refunds/${replacement.id}/decision`;
+        const approved = await decide(admin, 'approve', approvalPath);
+        assert.equal(approved.status, 200);
+        assert.equal((await approved.json()).status, 'approved');
+        assert.equal((await decide(admin, 'approve', approvalPath)).status, 200);
+        const detail = await (await req('charges/' + payment.id, { cookie: a.cookie })).json();
+        assert.equal(detail.refunded_cents, 1300);
+        assert.equal(detail.pending_refund_cents, 0);
+        assert.deepEqual(detail.refund_approvals, []);
+        const actions = await db.query('SELECT action FROM audit_log WHERE target_id = $1 ORDER BY id', [replacement.id]);
+        assert.deepEqual(actions.rows.map(({ action }) => action), ['refund.requested', 'refund.approval_granted']);
+      } finally {
+        assert.equal((await configure(a.cookie, null)).status, 200);
+      }
+    });
     await t.test('owner exports and anonymizes customer data without erasing financial records', async () => {
       const person = await item('customers', admin, { name: 'Privacy example', email: 'privacy@example.test', document: 'fake-doc' });
       const base = `customers/${person.id}`;

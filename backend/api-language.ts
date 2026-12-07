@@ -3,6 +3,12 @@ import type { Language } from './language.ts';
 export const apiPortuguese: Readonly<Record<string, string>> = {
   'Invalid API key network allowlist': 'Lista de redes permitidas da chave de API inválida.',
   'Invalid portal form': 'Formulário do portal inválido.',
+  'Invalid refund approval threshold': 'Limite de aprovação de reembolso inválido.',
+  'Invalid refund decision': 'Decisão de reembolso inválida.',
+  'Invalid refund reason': 'Motivo de reembolso inválido.',
+  'Another team member must decide this refund': 'Outro membro da equipe deve decidir este reembolso.',
+  'Refund decision already recorded or not required': 'Decisão de reembolso já registrada ou não exigida.',
+  'Refund cannot be approved': 'O reembolso não pode ser aprovado.',
   'API key network not allowed': 'Rede não permitida para esta chave de API.',
   'Invalid saved view': 'Visualização salva inválida.',
   'Saved view limit reached': 'Limite de visualizações salvas atingido.',

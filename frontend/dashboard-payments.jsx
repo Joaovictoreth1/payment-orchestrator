@@ -167,7 +167,10 @@ const eventLabels = {
   risk_blocked: message('Blocked by risk rule'), review_approved: message('Review approved'), review_declined: message('Review declined'),
 };
 
-export function PaymentDetails({ row, copy, onRefund, onDispute, onReview, onHostInvoice, busy }) {
+const refundReasonLabels = { duplicate: 'Duplicate payment', requested_by_customer: 'Requested by customer',
+  service_issue: 'Service issue', other: 'Other reason' };
+
+export function PaymentDetails({ row, copy, onRefund, onDispute, onReview, onHostInvoice, onRefundDecision, currentUser, busy }) {
   const [hosted, setHosted] = useState(null);
   const paid = ['approved', 'partially_refunded', 'refunded'].includes(row.status);
   const contestable = !row.dispute_status && row.provider === 'sandbox' && paid && row.amount_cents > row.refunded_cents && !row.pending_refund_cents;
@@ -190,9 +193,18 @@ export function PaymentDetails({ row, copy, onRefund, onDispute, onReview, onHos
       {row.pending_refund_cents > 0 && <div><dt>{message('Pending refund')}</dt><dd>{currency(row.pending_refund_cents)}</dd></div>}
       {row.boleto && <div><dt>{message('Boleto due date (UTC)')}</dt><dd>{row.boleto.due_date}</dd></div>}
     </dl>
+    {row.refund_approvals?.length > 0 && <section><h3>{message('Refunds awaiting approval')}</h3>
+      <ul className="integration-list">{row.refund_approvals.map((refund) => <li key={refund.id}>
+        <span>{currency(refund.amount_cents)}{refund.reason && ` · ${message(refundReasonLabels[refund.reason])}`}</span>
+        {onRefundDecision && refund.requested_by !== currentUser && <div className="actions">
+          <button disabled={busy} onClick={() => onRefundDecision(row, refund, 'approve')}>{message('Approve refund')}</button>
+          <button disabled={busy} onClick={() => onRefundDecision(row, refund, 'reject')}>{message('Reject refund')}</button>
+        </div>}
+      </li>)}</ul>
+    </section>}
     <h3>{message('Timeline')}</h3>
     <ol className="timeline">{(row.events ?? [{ id: 'created', type: 'created', created_at: row.created_at }]).map((event) => <li key={event.id}>
-      {eventLabels[event.type] ?? statuses[event.type] ?? event.type}
+      {eventLabels[event.type] ?? statuses[event.type] ?? message(event.type)}
       {event.type === 'refunded' && event.data?.amount_cents != null && ` · ${currency(event.data.amount_cents)}`}
       {event.data?.attempt != null && ` ${message('· Attempt')} ${event.data.attempt}${event.data.http_status ? ` (HTTP ${event.data.http_status})` : ''}`}
       <time dateTime={event.created_at}>{dateTime(event.created_at)}</time></li>)}</ol>
@@ -219,7 +231,7 @@ export function RefundForm({ row, onSubmit, disabled }) {
     event.preventDefault();
     const cents = amount.trim() ? parseBrl(amount) : undefined;
     if (cents === null || (cents !== undefined && (cents < 1 || cents > available))) { setInvalid(true); return; }
-    onSubmit(row, cents);
+    onSubmit(row, cents, new FormData(event.currentTarget).get('reason'));
   }}>
     <p>{message('Remaining refundable balance:') + " "}<strong>{currency(available)}</strong>.</p>
     <label>{message('Refund amount in Brazilian reais')}<input name="refund-amount" inputMode="decimal" placeholder={(available / 100).toFixed(2).replace('.', ',')}
@@ -227,6 +239,10 @@ export function RefundForm({ row, onSubmit, disabled }) {
       aria-invalid={invalid || undefined} aria-describedby="refund-help" /></label>
     <p id="refund-help" className={invalid ? 'notice error' : 'muted'} role={invalid ? 'alert' : undefined}>
       {invalid ? message('Enter a positive amount up to the remaining refundable balance.') : message('Leave blank to refund the full available balance.')}</p>
+    <label>{message('Refund reason (optional)')}<select name="reason">
+      <option value="">{message('No reason')}</option>
+      {Object.entries(refundReasonLabels).map(([value, label]) => <option key={value} value={value}>{message(label)}</option>)}
+    </select></label>
     <button className="primary" disabled={disabled}>{disabled ? message('Submitting…') : message('Confirm refund')}</button>
   </form>;
 }

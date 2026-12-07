@@ -324,16 +324,17 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
       show(null); openRecord(customer); reload(); notify(message('Customer added.'));
     });
   }
-  function submitRefund(row, amount) {
+  function submitRefund(row, amount, reason) {
     const path = `charges/${row.id}/refunds`;
-    const fingerprint = JSON.stringify([path, amount]);
+    const fingerprint = JSON.stringify([path, amount, reason]);
     const key = retry.current.get(fingerprint) ?? crypto.randomUUID();
     retry.current.set(fingerprint, key);
     void run(async () => {
-      const refund = await write(path, { method: 'POST', key, data: amount === undefined ? {} : { amount_cents: amount } });
-      if (refund.status !== 'pending') retry.current.delete(fingerprint);
+      const refund = await write(path, { method: 'POST', key, data: { amount_cents: amount, reason: reason || undefined } });
+      if (refund.status !== 'pending' && refund.status !== 'awaiting_approval') retry.current.delete(fingerprint);
       show(null); reload();
       notify(({ approved: message('Refund approved.'), pending: message('Refund pending with the provider. Do not submit another request for this payment.'),
+        awaiting_approval: message('Refund submitted for a second approval.'), rejected: message('Refund rejected.'),
         failed: message('The provider declined the refund.') })[refund.status]);
     });
   }
@@ -517,6 +518,21 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
         {data && screen === 'quickstart' && createElement(Quickstart, { copy })}
         {data && screen === 'settings' && <>
           {createElement(Settings, { merchant, theme, setTheme })}
+          <section className="panel"><h2>{message('Refund approval')}</h2>
+            <form key={data.refunds.threshold_cents} className="stack" onSubmit={(event) => {
+              event.preventDefault();
+              const value = new FormData(event.currentTarget).get('threshold');
+              void run(async () => {
+                await write('refund-settings', { method: 'PUT', data: { threshold_cents: value === '' ? null : Number(value) } });
+                reload(); notify(message('Refund policy saved.'));
+              });
+            }}>
+              <label>{message('Second approval threshold (BRL cents)')}<input name="threshold" type="number" min="1" max="100000000"
+                defaultValue={data.refunds.threshold_cents ?? ''} disabled={!owner} /></label>
+              <p>{message('Leave blank to disable second approval. Refunds above the threshold need another team member.')}</p>
+              {owner && <button className="primary" disabled={busy}>{message('Save refund policy')}</button>}
+            </form>
+          </section>
           <SandboxOnboarding onboarding={data.onboarding} currency={data.settlement.currency} busy={busy}
             save={owner ? (completed_steps) => run(async () => {
               await write('sandbox-onboarding', { method: 'PUT', data: { completed_steps } });
@@ -588,6 +604,12 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
             await write(`${screen}/${row.id}/review`, { method: 'POST', data: { outcome } }); reload(); notify(message('Review decision recorded.'));
           }) : null,
           onRefund: canWrite ? (row) => show({ kind: 'refund', row, title: message('Refund payment') }) : null,
+          currentUser: merchant.user_id,
+          onRefundDecision: canWrite ? (row, refund, decision) => run(async () => {
+            const result = await write(`charges/${row.id}/refunds/${refund.id}/decision`, { method: 'POST', data: { decision } });
+            reload(); notify(({ approved: message('Refund approved.'), rejected: message('Refund rejected.'),
+              failed: message('The provider declined the refund.'), pending: message('Refund pending with the provider. Do not submit another request for this payment.') })[result.status]);
+          }) : null,
           onDispute: canWrite && screen === 'charges' ? (row) => run(async () => {
             const { status } = await write(`charges/${row.id}/disputes`, { method: 'POST', withStatus: true });
             go('disputes'); reload(); notify(status === 201 ? message('Sandbox dispute opened.') : message('A dispute already exists for this payment.'));

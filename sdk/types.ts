@@ -28,7 +28,8 @@ export interface Schemas {
   RevenueRecognition: { as_of: string; rows: Array<{ source: "fixed_subscription" | "metered_subscription" | "plan_adjustment" | "invoice"; currency: "BRL"; total_cents: string; recognized_cents: string; deferred_cents: string }> };
   Revenue: { mrr_cents: string; active_subscriptions: number; starting_subscriptions: number; churned_subscriptions: number; churn_rate: number | null; days: Array<Schemas["RevenueDay"]> };
   Charge: { id: string; amount_cents: number; method: "PIX" | "CARD" | "BOLETO"; provider: "sandbox" | "mercado_pago"; customer_id: string | null; currency: "BRL"; kind: "charge" | "payment_link"; status: "processing" | "pending" | "approved" | "declined" | "unknown" | "partially_refunded" | "refunded" | "requires_review" | "expired"; checkout_challenge?: "pending" | "succeeded" | "failed" | "abandoned"; checkout_url: string | null; refunded_cents: number; credit_cents?: number; created_at: string; updated_at: string; pix_code?: string; boleto?: Schemas["Boleto"] };
-  Refund: { id: string; charge_id: string; amount_cents: number; currency: "BRL"; status: "approved" | "pending" | "failed"; created_at: string };
+  Refund: { id: string; charge_id: string; amount_cents: number; currency: "BRL"; status: "approved" | "pending" | "failed" | "awaiting_approval" | "rejected"; created_at: string; reason: "duplicate" | "requested_by_customer" | "service_issue" | "other" };
+  RefundSettings: { threshold_cents: number | null };
   Customer: { id: string; name: string; email: string; document: string | null; created_at: string; anonymized_at: string | null };
   CustomerAnonymization: { id: string; anonymized_at: string };
   CustomerDataExport: { version: 1; exported_at: string; customer: Schemas["Customer"]; payments: Array<Record<string, unknown>>; subscriptions: Array<Record<string, unknown>>; quotes: Array<Record<string, unknown>>; credit_notes: Array<Record<string, unknown>>; saved_cards: Array<Record<string, unknown>>; disputes: Array<Record<string, unknown>> };
@@ -92,7 +93,7 @@ export interface Operations {
   'GET payment-links': { body: never; result: { items: Array<Schemas["Charge"]>; next_offset: number | null } };
   'POST payment-links': { body: { amount_cents: number; method: "PIX" | "CARD" | "BOLETO"; provider?: "sandbox" | "mercado_pago" | null; customer_id?: string; boleto_due_days?: number; payer_email?: string } & (({ provider: "mercado_pago"; method: "PIX" } & { payer_email: string }) | (({ provider?: Exclude<"sandbox" | "mercado_pago" | null, "mercado_pago"> } | { method: Exclude<"PIX" | "CARD" | "BOLETO", "PIX"> }) & { payer_email?: never })); result: Schemas["Charge"] };
   'GET payment-links/{id}': { body: never; result: Schemas["Charge"] };
-  'POST charges/{id}/refunds': { body: { amount_cents?: number }; result: Schemas["Refund"] };
+  'POST charges/{id}/refunds': { body: { amount_cents?: number; reason?: "duplicate" | "requested_by_customer" | "service_issue" | "other" }; result: Schemas["Refund"] };
   'GET customers': { body: never; result: { items: Array<Schemas["Customer"]>; next_offset: number | null } };
   'POST customers': { body: { name: string; email: string; document?: string | null }; result: Schemas["Customer"] };
   'GET customers/{id}': { body: never; result: Schemas["CustomerDetail"] };

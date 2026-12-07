@@ -3,6 +3,7 @@ import { catalogCurrencies } from './catalog.ts';
 import { challengeStates } from './checkout-challenge.ts';
 import { teamGrants } from './custom-team-roles.ts';
 import { onboardingSteps } from './onboarding.ts';
+import { refundReasons } from './refunds.ts';
 import { cardFixtures } from './saved-cards.ts';
 import { savedChargeMethods, savedChargeSorts, savedChargeStatuses, savedCustomerSorts, savedCustomerStatuses, savedViewScreens } from './saved-views.ts';
 import { eventTypePattern } from './webhooks.ts';
@@ -142,7 +143,9 @@ const schemas = {
     refunded_cents: { type: 'integer' }, credit_cents: taxCents, created_at: timestamp, updated_at: timestamp, pix_code: text, boleto: ref('Boleto') },
   ['id', 'amount_cents', 'method', 'provider', 'customer_id', 'currency', 'kind', 'status', 'checkout_url', 'refunded_cents', 'created_at', 'updated_at']),
   Refund: shape({ id, charge_id: id, amount_cents: amount, currency: { const: 'BRL' },
-    status: { enum: ['approved', 'pending', 'failed'] }, created_at: timestamp }),
+    status: { enum: ['approved', 'pending', 'failed', 'awaiting_approval', 'rejected'] }, created_at: timestamp,
+    reason: { enum: refundReasons } }),
+  RefundSettings: shape({ threshold_cents: nullable(amount) }, ['threshold_cents']),
   Customer: shape({ id, ...customer.properties, created_at: timestamp, anonymized_at: nullable(timestamp) }),
   CustomerAnonymization: shape({ id, anonymized_at: timestamp }),
   CustomerDataExport: shape({
@@ -257,7 +260,7 @@ export const publicRoutes: Route[] = [
     { method: 'GET', resource: `${resource}/{id}`, summary: 'Consultar operação', output: ref('Charge') },
     { method: 'POST', resource, summary: 'Criar operação', input: resource === 'charges' ? chargeInput : payment, output: ref('Charge'), codes: [200, 201], idempotency: true },
   ]),
-  { method: 'POST', resource: 'charges/{id}/refunds', summary: 'Solicitar reembolso', input: shape({ amount_cents: amount }),
+  { method: 'POST', resource: 'charges/{id}/refunds', summary: 'Solicitar reembolso', input: shape({ amount_cents: amount, reason: { enum: refundReasons } }),
     output: ref('Refund'), codes: [200, 201, 202], idempotency: true },
   { method: 'GET', resource: 'customers', summary: 'Listar clientes', output: paged(ref('Customer')), paging: true },
   { method: 'GET', resource: 'customers/{id}', summary: 'Consultar cliente e histórico', output: ref('CustomerDetail'), paging: true },
@@ -349,6 +352,16 @@ export function openApi() {
   });
   const customerId = { name: 'id', in: 'path', required: true, schema: id };
   const merchantId = { name: 'X-Merchant-Id', in: 'header', required: true, schema: id };
+  paths['/dashboard/v1/refund-settings'] = {
+    get: dashboardOperation('Consultar limite de aprovação de reembolso', 200, ref('RefundSettings')),
+    put: dashboardOperation('Configurar segunda aprovação (proprietário)', 200, ref('RefundSettings'), [merchantId],
+      shape({ threshold_cents: nullable(amount) }, ['threshold_cents'])),
+  };
+  const refundDecision = dashboardOperation('Aprovar ou rejeitar como segundo operador', 200, ref('Refund'), [customerId, merchantId,
+    { name: 'refundId', in: 'path', required: true, schema: id }], shape({ decision: { enum: ['approve', 'reject'] } }, ['decision']));
+  paths['/dashboard/v1/charges/{id}/refunds/{refundId}/decision'] = {
+    post: { ...refundDecision, responses: { ...refundDecision.responses, 202: refundDecision.responses[200] } },
+  };
   const saveView = dashboardOperation('Criar filtro pessoal do painel', 201, ref('SavedDashboardView'), [merchantId],
     shape(savedViewFields, ['screen', 'name', 'filters']));
   paths['/dashboard/v1/saved-views'] = {
