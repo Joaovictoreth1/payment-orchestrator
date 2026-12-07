@@ -733,4 +733,9 @@ export const migrations = [
   CREATE INDEX api_request_logs_key_usage ON api_request_logs (merchant_id, api_key_id, created_at)
     WHERE api_key_id IS NOT NULL;
   ` },
+  { version: 1027, sql: `
+  ALTER TABLE webhook_endpoints ADD COLUMN event_types text[] NOT NULL DEFAULT '{}',
+    ADD COLUMN previous_secret_ciphertext text, ADD COLUMN previous_secret_until timestamptz,
+    ADD CHECK ((previous_secret_ciphertext IS NULL) = (previous_secret_until IS NULL));
+  ` },
 ];

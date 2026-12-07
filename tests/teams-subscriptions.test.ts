@@ -57,9 +57,11 @@ test('the served OpenAPI 3.1 document covers every registered public method and 
       'POST /dashboard/v1/csv-schedules',
       'POST /dashboard/v1/customers/{id}/portal',
       'POST /dashboard/v1/invoices/{id}/hosted',
+      'POST /dashboard/v1/webhook-endpoints/{id}/rotate-secret',
       'PUT /dashboard/v1/notification-preferences',
       'PUT /dashboard/v1/notifications/{id}/read',
       'PUT /dashboard/v1/report-settings',
+      'PUT /dashboard/v1/webhook-endpoints/{id}/filters',
     ]);
     for (const [path, operations] of Object.entries(spec.paths)) {
       if (path.startsWith('/dashboard/v1/')) {

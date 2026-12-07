@@ -20,13 +20,45 @@ export function endpointUrl(value: string) {
   return url;
 }
 
-export async function registerEndpoint(db: PoolClient, merchant: string, url: URL, key: Buffer) {
+export const eventTypePattern = '^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$';
+const eventType = new RegExp(eventTypePattern);
+
+export function validEventTypes(value: unknown): value is string[] {
+  return Array.isArray(value) && value.length <= 50 && new Set(value).size === value.length
+    && value.every((item) => typeof item === 'string' && item.length <= 80 && eventType.test(item));
+}
+
+export async function registerEndpoint(db: PoolClient, merchant: string, url: URL, key: Buffer, types: string[]) {
   const secret = token('whsec_');
   const { rows } = await db.query(
-    'INSERT INTO webhook_endpoints (id, merchant_id, url, secret_ciphertext) VALUES ($1, $2, $3, $4) RETURNING id, url, created_at',
-    [randomUUID(), merchant, url.href, encrypt(secret, key)],
+    `INSERT INTO webhook_endpoints (id, merchant_id, url, secret_ciphertext, event_types)
+      VALUES ($1, $2, $3, $4, $5) RETURNING id, url, created_at, event_types`,
+    [randomUUID(), merchant, url.href, encrypt(secret, key), types],
   );
   return { ...rows[0], secret };
+}
+
+export async function updateEndpointFilters(client: PoolClient, merchant: string, id: string, types: string[], actor: Actor) {
+  const { rows: [endpoint] } = await client.query(`UPDATE webhook_endpoints SET event_types = $3
+    WHERE merchant_id = $1 AND id = $2 AND disabled_at IS NULL
+    RETURNING id, url, created_at, disabled_at, event_types, previous_secret_until`, [merchant, id, types]);
+  if (endpoint) await audit(client, merchant, actor, 'webhook.filters_updated', id);
+  return endpoint;
+}
+
+export async function rotateEndpointSecret(client: PoolClient, merchant: string, id: string, seconds: number, key: Buffer, actor: Actor) {
+  const { rows: [endpoint] } = await client.query<{ overlapping: boolean }>(`
+    SELECT COALESCE(previous_secret_until > clock_timestamp(), false) AS overlapping
+    FROM webhook_endpoints WHERE merchant_id = $1 AND id = $2 AND disabled_at IS NULL FOR UPDATE`, [merchant, id]);
+  if (!endpoint) return { error: 'missing' as const };
+  if (endpoint.overlapping) return { error: 'overlap' as const };
+  const secret = token('whsec_');
+  const { rows: [rotated] } = await client.query(`
+    UPDATE webhook_endpoints SET previous_secret_ciphertext = secret_ciphertext,
+      previous_secret_until = clock_timestamp() + $3 * interval '1 second', secret_ciphertext = $4
+    WHERE merchant_id = $1 AND id = $2 RETURNING id, previous_secret_until`, [merchant, id, seconds, encrypt(secret, key)]);
+  await audit(client, merchant, actor, 'webhook.secret_rotated', id);
+  return { item: { ...rotated, secret } };
 }
 
 export async function queueEvent<T extends { id: string }>(client: PoolClient, merchant: string, type: string, data: T, chargeId: string | null = data.id) {
@@ -35,7 +67,8 @@ export async function queueEvent<T extends { id: string }>(client: PoolClient, m
   await client.query(`
     INSERT INTO webhook_deliveries (id, endpoint_id, payload, charge_id)
     SELECT gen_random_uuid(), id, $2, $3 FROM webhook_endpoints
-    WHERE merchant_id = $1 AND disabled_at IS NULL`, [merchant, payload, chargeId]);
+    WHERE merchant_id = $1 AND disabled_at IS NULL AND (cardinality(event_types) = 0 OR $4 = ANY(event_types))`,
+  [merchant, payload, chargeId, type]);
   await notifyMembers(client, merchant, id, type, data.id);
 }
 
@@ -71,7 +104,7 @@ export function signDelivery(secret: string, timestamp: number, payload: string)
   return `t=${timestamp},v1=${createHmac('sha256', secret).update(`${timestamp}.${payload}`).digest('hex')}`;
 }
 
-export async function sendDelivery(target: string, body: string, signature: string): Promise<number> {
+export async function sendDelivery(target: string, body: string, signature: string, previousSignature?: string): Promise<number> {
   const url = endpointUrl(target);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const addresses = await Promise.race([
@@ -94,6 +127,7 @@ export async function sendDelivery(target: string, body: string, signature: stri
       headers: {
         Host: url.hostname, 'Content-Type': 'application/json',
         'Content-Length': Buffer.byteLength(body), 'X-Payment-Signature': signature,
+        ...(previousSignature ? { 'X-Payment-Previous-Signature': previousSignature } : {}),
       },
     }, (res) => {
       resolve(res.statusCode ?? 0);
@@ -108,8 +142,10 @@ export async function deliverOne(db: Pool, key: Buffer, send = sendDelivery) {
   return await transaction(db, async (client) => {
     const { rows } = await client.query<{
       id: string; url: string; secret_ciphertext: string; payload: string; attempts: number; charge_id: string | null; merchant_id: string;
+      previous_secret_ciphertext: string | null;
     }>(`
-      SELECT d.id, e.url, e.secret_ciphertext, d.payload, d.attempts, d.charge_id, e.merchant_id
+      SELECT d.id, e.url, e.secret_ciphertext, d.payload, d.attempts, d.charge_id, e.merchant_id,
+        CASE WHEN e.previous_secret_until > clock_timestamp() THEN e.previous_secret_ciphertext END AS previous_secret_ciphertext
       FROM webhook_deliveries d JOIN webhook_endpoints e ON e.id = d.endpoint_id
       WHERE e.disabled_at IS NULL AND d.delivered_at IS NULL AND d.attempts < 6 AND d.next_attempt_at <= now()
       ORDER BY d.next_attempt_at, d.id LIMIT 1 FOR UPDATE OF d SKIP LOCKED`);
@@ -118,8 +154,11 @@ export async function deliverOne(db: Pool, key: Buffer, send = sendDelivery) {
     let status: number | null = null;
     let error: string | null = null;
     try {
-      const signature = signDelivery(decrypt(job.secret_ciphertext, key), Math.floor(Date.now() / 1000), job.payload);
-      status = await send(job.url, job.payload, signature);
+      const timestamp = Math.floor(Date.now() / 1000);
+      const signature = signDelivery(decrypt(job.secret_ciphertext, key), timestamp, job.payload);
+      const previous = job.previous_secret_ciphertext
+        ? signDelivery(decrypt(job.previous_secret_ciphertext, key), timestamp, job.payload) : undefined;
+      status = await send(job.url, job.payload, signature, previous);
       if (status < 200 || status >= 300) error = `HTTP ${status}`;
     } catch {
       error = 'Connection, DNS, or TLS failure';

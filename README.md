@@ -100,6 +100,20 @@ Se o pagamento restante for recusado, inclusive após análise de risco, o
 crédito volta ao saldo do cliente; a cobrança recusada permanece no histórico.
 Créditos não se aplicam a cobranças avulsas nem assinaturas.
 
+### Filtros e rotação de webhooks
+
+Nas configurações do endpoint, proprietários e administradores podem selecionar
+tipos exatos, como `charge.created`. Uma lista vazia recebe todos os tipos.
+Alterações afetam apenas eventos novos; entregas já enfileiradas podem ser
+reenviadas. O SDK permite listar a configuração com `client.webhookEndpoints.list()`.
+
+Durante a rotação (60 a 86.400 segundos), novas tentativas carregam a assinatura
+do novo segredo em `X-Payment-Signature` e a assinatura do segredo anterior em
+`X-Payment-Previous-Signature`. Use o cabeçalho correspondente ao segredo
+configurado no consumidor e valide o corpo bruto com `verifyWebhookSignature`.
+Após o prazo, apenas a assinatura nova é enviada. O novo segredo só é exibido
+no momento da rotação; não é possível iniciar outra durante a sobreposição.
+
 ### Atividade da equipe e uso de chaves
 
 Proprietários e administradores podem consultar convites, mudanças de função

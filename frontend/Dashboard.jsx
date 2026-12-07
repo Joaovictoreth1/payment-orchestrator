@@ -399,6 +399,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
         })}
         {data && ['api-keys', 'webhook-endpoints'].includes(screen) && createElement(Integrations, { data, screen,
           onUsage: canWrite ? (row) => show({ kind: 'key-usage', title: message('API key usage'), row }) : null,
+          onWebhookSettings: canWrite ? (row) => show({ kind: 'webhook-settings', title: message('Webhook settings'), row }) : null,
           onCreate: canWrite ? () => show({ kind: 'integration', title: keys ? message('New API key') : message('New endpoint') }) : null,
           onRemove: canWrite ? (row) => show({ kind: 'confirm', title: keys ? message('Revoke key?') : message('Disable endpoint?'), row }) : null, onDeliveries: () => go('webhook-deliveries') })}
         {data && screen === 'webhook-deliveries' && createElement(Deliveries, { data, busy, open: (row) => show({ kind: 'payload', title: message('Delivery payload'), row }),
@@ -559,6 +560,33 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
         <label>{message('Document (optional)')}<input name="document" maxLength={40} /></label>
         <button className="primary" disabled={busy}>{message('Add customer')}</button></form>,
       activeModal.kind === 'payload' && createElement(Payload, { row: modal.row, copy }),
+      activeModal.kind === 'webhook-settings' && <>
+        <form className="stack" onSubmit={(event) => {
+          event.preventDefault();
+          const types = new FormData(event.currentTarget).get('types').trim().split(/\s+/).filter(Boolean);
+          void run(async () => {
+            await write(`webhook-endpoints/${modal.row.id}/filters`, { method: 'PUT', data: { event_types: types } });
+            show(null); reload(); notify(message('Webhook filters saved.'));
+          });
+        }}>
+          <label>{message('Event types (one per line; blank means all)')}<textarea name="types" defaultValue={modal.row.event_types.join('\n')} /></label>
+          <button className="secondary" disabled={busy}>{message('Save event filters')}</button>
+        </form>
+        <form className="stack" onSubmit={(event) => {
+          event.preventDefault();
+          const overlap = Number(new FormData(event.currentTarget).get('overlap'));
+          void run(async () => {
+            const row = await write(`webhook-endpoints/${modal.row.id}/rotate-secret`, {
+              method: 'POST', data: { overlap_seconds: overlap },
+            });
+            show({ kind: 'secret', title: message('Your signing secret'), secret: row.secret });
+            reload();
+          });
+        }}>
+          <label>{message('Secret overlap (seconds)')}<input name="overlap" type="number" min="60" max="86400" defaultValue="3600" required /></label>
+          <button className="secondary" disabled={busy}>{message('Rotate signing secret')}</button>
+        </form>
+      </>,
       activeModal.kind === 'integration' && <form className="stack" onSubmit={submitIntegration}>
         {keys ? <><label>{message('Key name')}<input name="name" required maxLength={80} /></label>
           <fieldset><legend>{message('Permissions')}</legend>{[['read', message('Read')], ['charges:write', message('Payments and links')], ['refunds:write', message('Refunds')],

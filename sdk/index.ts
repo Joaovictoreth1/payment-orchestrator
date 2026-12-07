@@ -45,6 +45,9 @@ export function createPaymentClient({ baseUrl, apiKey, fetch: send = globalThis.
     return (response.status === 204 ? undefined : await response.json()) as Result<K>;
   }
   return {
+    webhookEndpoints: {
+      list: () => request('GET webhook-endpoints'),
+    },
     invoices: {
       host: (id: string) => request('POST invoices/{id}/hosted', { id }),
     },

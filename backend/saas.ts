@@ -35,7 +35,7 @@ import { createSubscription, planFields, scheduleCancellation, scheduleCancellat
 import { acceptInvite, audit, changeMember, createInvite, type Actor } from './teams.ts';
 import { confirmTotp, startTotp, verifyTotp } from './totp.ts';
 import { clientIp, type parseTrustProxy } from './trusted-proxy.ts';
-import { endpointUrl, registerEndpoint, resendDelivery } from './webhooks.ts';
+import { endpointUrl, registerEndpoint, resendDelivery, rotateEndpointSecret, updateEndpointFilters, validEventTypes } from './webhooks.ts';
 
 type Options = {
   db: Pool; providers: Providers; baseUrl: string; encryptionKey: Buffer;
@@ -972,7 +972,10 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       });
       return send(res, method === 'GET' ? 200 : method === 'POST' ? 201 : 204, result);
     }
-    if (rest.length) throw new ApiError(404, 'Not found');
+    if (rest.length && !(dashboard && collection === 'webhook-endpoints' && id && rest.length === 1
+      && ((method === 'PUT' && rest[0] === 'filters') || (method === 'POST' && rest[0] === 'rotate-secret')))) {
+      throw new ApiError(404, 'Not found');
+    }
     if (collection === 'plans' || collection === 'subscriptions') {
       const fields = collection === 'plans' ? planFields : subscriptionFields;
       if (method === 'GET' && id) {
@@ -1171,11 +1174,14 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
 
     if (collection === 'webhook-endpoints') {
       if (method === 'GET' && !id) {
-        const { rows } = await db.query('SELECT id, url, created_at, disabled_at FROM webhook_endpoints WHERE merchant_id = $1 ORDER BY created_at DESC', [merchant]);
+        const { rows } = await db.query(`SELECT id, url, created_at, disabled_at, event_types, previous_secret_until
+          FROM webhook_endpoints WHERE merchant_id = $1 ORDER BY created_at DESC`, [merchant]);
         return send(res, 200, rows);
       }
       if (dashboard && method === 'POST' && !id) {
-        const input = await json(req, ['url']);
+        const input = await json(req, ['url', 'event_types']);
+        const types = input.event_types === undefined ? [] : input.event_types;
+        if (!validEventTypes(types)) throw new ApiError(400, 'Invalid webhook event types');
         let url: URL;
         try {
           url = endpointUrl(string(input.url, 'url', 2048));
@@ -1184,10 +1190,33 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         }
         return send(res, 201, await transaction(db, async (client) => {
           await requireIntegrationWriter(client, merchant, actor.id);
-          const endpoint = await registerEndpoint(client, merchant, url, encryptionKey);
+          const endpoint = await registerEndpoint(client, merchant, url, encryptionKey, types);
           await audit(client, merchant, actor, 'webhook.created', endpoint.id);
           return endpoint;
         }));
+      }
+      if (dashboard && id && uuid.test(id) && method === 'PUT' && rest.join('/') === 'filters') {
+        const { event_types: types } = await json(req, ['event_types']);
+        if (!validEventTypes(types)) throw new ApiError(400, 'Invalid webhook event types');
+        const endpoint = await transaction(db, async (client) => {
+          await requireIntegrationWriter(client, merchant, actor.id);
+          return updateEndpointFilters(client, merchant, id, types, actor);
+        });
+        if (!endpoint) throw new ApiError(404, 'Not found');
+        return send(res, 200, endpoint);
+      }
+      if (dashboard && id && uuid.test(id) && method === 'POST' && rest.join('/') === 'rotate-secret') {
+        const { overlap_seconds: seconds } = await json(req, ['overlap_seconds']);
+        if (typeof seconds !== 'number' || !Number.isInteger(seconds) || seconds < 60 || seconds > 86400) {
+          throw new ApiError(400, 'Invalid webhook secret overlap');
+        }
+        const result = await transaction(db, async (client) => {
+          await requireIntegrationWriter(client, merchant, actor.id);
+          return rotateEndpointSecret(client, merchant, id, seconds, encryptionKey, actor);
+        });
+        if (result.error === 'missing') throw new ApiError(404, 'Not found');
+        if (result.error === 'overlap') throw new ApiError(409, 'Webhook secret overlap is still active');
+        return send(res, 200, result.item);
       }
       if (dashboard && method === 'DELETE' && id) {
         const found = await transaction(db, async (client) => {

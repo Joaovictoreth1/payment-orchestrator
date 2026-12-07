@@ -9,6 +9,7 @@ export interface Schemas {
   CatalogPrice: { id: string; created_at: string; archived_at: string | null; product_id: string; amount_cents: number; currency: "BRL" | "USD" | "EUR" };
   Balance: { available_cents: string; pending_cents: string; currency: "BRL" };
   HostedInvoice: { charge_id: string; due_at: string; reminder_queued_at: string | null; url: string };
+  WebhookEndpoint: { id: string; url: string; created_at: string; disabled_at: string | null; event_types: Array<string>; previous_secret_until: string | null };
   ApiKeyUsageDay: { day: string; requests: number; errors: number };
   TeamActivity: { id: string; action: string; actor_id: string; actor_email: string | null; target_id: string; created_at: string };
   BalanceEntry: { id: string; kind: "capture" | "fee" | "refund" | "dispute" | "dispute_reversal" | "payout" | "split" | "split_refund" | "split_dispute" | "split_dispute_reversal"; source_id: string; charge_id: string | null; amount_cents: number; counter_account: string; counter_cents: number; available_at: string; created_at: string };
@@ -78,4 +79,5 @@ export interface Operations {
   'GET coupons/{id}': { body: never; result: Schemas["Coupon"] };
   'PUT coupons/{id}': { body: { code: string; kind: "fixed" | "percent"; value: number; periods?: number | null; max_redemptions?: number | null; expires_at?: string | null }; result: Schemas["Coupon"] };
   'DELETE coupons/{id}': { body: never; result: void };
+  'GET webhook-endpoints': { body: never; result: Array<Schemas["WebhookEndpoint"]> };
 }

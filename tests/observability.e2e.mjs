@@ -1,6 +1,32 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 
+test('dashboard filters webhook events and rotates the signing secret', async ({ page }) => {
+  await page.goto('/app?signup=1&lang=en');
+  await page.getByLabel('Email', { exact: true }).fill(`webhook-${randomUUID()}@example.test`);
+  await page.getByLabel('Password', { exact: true }).fill('sandbox-password-123');
+  await page.getByRole('button', { name: 'Create account', exact: true }).click();
+  await page.getByRole('button', { name: 'Webhooks', exact: true }).click();
+  await page.getByRole('button', { name: '+ New endpoint', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('HTTPS endpoint URL').fill('https://example.test/events');
+  await dialog.getByRole('button', { name: 'Create endpoint' }).click();
+  await expect(dialog.locator('code.secret')).toBeVisible();
+  const original = await dialog.locator('code.secret').textContent();
+  await page.keyboard.press('Escape');
+  const settings = page.getByRole('button', { name: 'Webhook settings' });
+  await settings.click();
+  await dialog.getByLabel('Event types', { exact: false }).fill('charge.created');
+  await dialog.getByRole('button', { name: 'Save event filters' }).click();
+  await expect(page.getByText('charge.created', { exact: true })).toBeVisible();
+  await settings.click();
+  await dialog.getByRole('button', { name: 'Rotate signing secret' }).click();
+  await expect(dialog.locator('code.secret')).toHaveText(/^whsec_/);
+  expect(await dialog.locator('code.secret').textContent()).not.toBe(original);
+  await page.keyboard.press('Escape');
+  await expect(page.getByText(/Previous secret valid until:/)).toBeVisible();
+});
+
 test('dashboard shows team changes and API key usage counts', async ({ page }) => {
   await page.goto('/app?signup=1&lang=en');
   await page.getByLabel('Email', { exact: true }).fill(`analytics-${randomUUID()}@example.test`);

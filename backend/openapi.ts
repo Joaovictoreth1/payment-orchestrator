@@ -1,11 +1,13 @@
 import type { ApiScope } from './auth.ts';
 import { catalogCurrencies } from './catalog.ts';
 import { cardFixtures } from './saved-cards.ts';
+import { eventTypePattern } from './webhooks.ts';
 
 const amount = { type: 'integer', minimum: 1, maximum: 100_000_000 };
 const id = { type: 'string', format: 'uuid' };
 const text = { type: 'string' };
 const timestamp = { type: 'string', format: 'date-time' };
+const eventTypes = { type: 'array', maxItems: 50, uniqueItems: true, items: { ...text, maxLength: 80, pattern: eventTypePattern } };
 const shape = (properties: object, required: string[] = []) => ({ type: 'object', properties, required, additionalProperties: false });
 const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
 const nullable = (schema: object) => ({ anyOf: [schema, { type: 'null' }] });
@@ -63,6 +65,8 @@ const schemas = {
   CatalogPrice: shape({ ...catalogLifecycle, ...catalogPrice.properties }, ['id', 'product_id', 'amount_cents', 'currency', 'created_at', 'archived_at']),
   Balance: shape({ available_cents: text, pending_cents: text, currency: { const: 'BRL' } }, ['available_cents', 'pending_cents', 'currency']),
   HostedInvoice: shape({ charge_id: id, due_at: timestamp, reminder_queued_at: nullable(timestamp), url: text }),
+  WebhookEndpoint: shape({ id, url: { ...text, format: 'uri' }, created_at: timestamp, disabled_at: nullable(timestamp),
+    event_types: eventTypes, previous_secret_until: nullable(timestamp) }),
   ApiKeyUsageDay: shape({ day: { ...text, format: 'date' }, requests: { type: 'integer' }, errors: { type: 'integer' } },
     ['day', 'requests', 'errors']),
   TeamActivity: shape({ id: text, action: text, actor_id: id, actor_email: nullable(text), target_id: text, created_at: timestamp },
@@ -187,7 +191,7 @@ export const publicRoutes: Route[] = [
   { method: 'PUT', resource: 'coupons/{id}', summary: 'Editar cupom', input: coupon, output: ref('Coupon') },
   { method: 'DELETE', resource: 'coupons/{id}', summary: 'Arquivar cupom', output: {}, codes: [204] },
   { method: 'GET', resource: 'webhook-endpoints', summary: 'Listar endpoints de webhook sem segredos',
-    output: { type: 'array', items: shape({ id, url: { ...text, format: 'uri' }, created_at: timestamp, disabled_at: nullable(timestamp) }) } },
+    output: { type: 'array', items: ref('WebhookEndpoint') } },
 ];
 
 export function matchPublicRoute(method: string | undefined, resource: string) {
@@ -252,6 +256,14 @@ export function openApi() {
   });
   const customerId = { name: 'id', in: 'path', required: true, schema: id };
   const merchantId = { name: 'X-Merchant-Id', in: 'header', required: true, schema: id };
+  paths['/dashboard/v1/webhook-endpoints/{id}/filters'] = {
+    put: dashboardOperation('Configurar tipos de evento do endpoint', 200, ref('WebhookEndpoint'), [customerId, merchantId],
+      shape({ event_types: eventTypes }, ['event_types'])),
+  };
+  paths['/dashboard/v1/webhook-endpoints/{id}/rotate-secret'] = {
+    post: dashboardOperation('Rotacionar segredo de assinatura', 200, shape({ id, secret: text, previous_secret_until: timestamp }),
+      [customerId, merchantId], shape({ overlap_seconds: { type: 'integer', minimum: 60, maximum: 86400 } }, ['overlap_seconds'])),
+  };
   const hostedInvoice = dashboardOperation('Gerar link assinado para fatura sandbox', 201, ref('HostedInvoice'), [customerId, merchantId]);
   paths['/dashboard/v1/invoices/{id}/hosted'] = {
     post: { ...hostedInvoice, responses: { ...hostedInvoice.responses, 200: hostedInvoice.responses[201] } },

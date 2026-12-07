@@ -699,6 +699,58 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
       assert.equal(await runCsvExport(db), false);
     });
     assert.equal((await request(`/dashboard/v1/webhook-endpoints/${endpoint.id}`, { cookie: a.cookie, method: 'DELETE' })).status, 204);
+    await t.test('webhook filters and rotation preserve merchant boundaries and overlapping signatures', async () => {
+      const created = await request('/dashboard/v1/webhook-endpoints', {
+        cookie: a.cookie, body: { url: 'https://example.com/filtered', event_types: ['charge.created'] },
+      });
+      assert.equal(created.status, 201);
+      const filtered = await created.json();
+      const root = `/dashboard/v1/webhook-endpoints/${filtered.id}`;
+      const filters = (cookie: string, types: string[]) =>
+        request(root + '/filters', { cookie, method: 'PUT', body: { event_types: types } });
+      const rotate = (cookie: string) => request(root + '/rotate-secret', { cookie, body: { overlap_seconds: 60 } });
+      assert.equal((await filters(b.cookie, [])).status, 404);
+      assert.equal((await rotate(b.cookie)).status, 404);
+      const viewer = await signup();
+      await db.query("INSERT INTO merchant_members VALUES ($1, $2, 'viewer')", [a.id, viewer.id]);
+      await db.query('UPDATE sessions SET merchant_id = $1 WHERE user_id = $2', [a.id, viewer.id]);
+      merchants.set(viewer.cookie, a.id);
+      assert.equal((await filters(viewer.cookie, [])).status, 403);
+      assert.equal((await rotate(viewer.cookie)).status, 403);
+      assert.equal((await filters(a.cookie, ['charge.*'])).status, 400);
+      const updates = await Promise.all([rotate(a.cookie), rotate(a.cookie)]);
+      assert.deepEqual(updates.map((response) => response.status).sort(), [200, 409]);
+      const rotation = await updates.find((response) => response.ok)!.json();
+      assert.notEqual(rotation.secret, filtered.secret);
+      const first = await (await create(aKey.key, randomUUID())).json();
+      await getCheckout(first.checkout_url, 'approved');
+      const events = await db.query("SELECT payload::jsonb ->> 'type' AS type FROM webhook_deliveries WHERE endpoint_id = $1", [filtered.id]);
+      assert.deepEqual(events.rows, [{ type: 'charge.created' }]);
+      assert.equal(await deliverOne(db, encryptionKey, async (_url, payload, signature, previous) => {
+        const at = Number(signature.match(/^t=(\d+)/)?.[1]);
+        assert.equal(signature, signDelivery(rotation.secret, at, payload));
+        assert.equal(previous, signDelivery(filtered.secret, at, payload));
+        return 204;
+      }), true);
+      assert.equal((await db.query('SELECT last_status FROM webhook_deliveries WHERE endpoint_id = $1', [filtered.id])).rows[0].last_status, 204);
+      const update = await filters(a.cookie, ['charge.updated']);
+      assert.equal(update.status, 200);
+      await db.query("UPDATE webhook_endpoints SET previous_secret_until = now() - interval '1 second' WHERE id = $1", [filtered.id]);
+      const next = await (await create(aKey.key, randomUUID())).json();
+      await getCheckout(next.checkout_url, 'approved');
+      assert.equal(await deliverOne(db, encryptionKey, async (_url, payload, signature, previous) => {
+        assert.equal(JSON.parse(payload).type, 'charge.updated');
+        const at = Number(signature.match(/^t=(\d+)/)?.[1]);
+        assert.equal(signature, signDelivery(rotation.secret, at, payload));
+        assert.equal(previous, undefined);
+        return 204;
+      }), true);
+      assert.equal((await db.query('SELECT count(*)::int AS count FROM webhook_deliveries WHERE endpoint_id = $1 AND last_status = 204', [filtered.id])).rows[0].count, 2);
+      const listed = await (await request('/api/v1/webhook-endpoints', { key: aKey.key })).json();
+      const item = listed.find(({ id }: { id: string }) => id === filtered.id);
+      assert.deepEqual(item.event_types, ['charge.updated']);
+      assert.ok(!('secret' in item) && !('previous_secret_ciphertext' in item));
+    });
     await t.test('request logs use route templates and are isolated by merchant', async () => {
       const response = await request(`/api/v1/customers/${customer.id}?secret=not-logged`, { key: aKey.key });
       assert.equal(response.status, 200);
