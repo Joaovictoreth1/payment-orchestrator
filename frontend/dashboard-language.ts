@@ -1,4 +1,12 @@
 export const portuguese = {
+  "Subscription payment retries": "Novas tentativas de cobrança de assinaturas",
+  "Delays are measured from the failed payment or the previous retry. Changes apply to future failures only.": "Os intervalos são contados a partir do pagamento recusado ou da tentativa anterior. As alterações só valem para falhas futuras.",
+  "Number of retries": "Número de tentativas",
+  "Hours before retry": "Horas antes da tentativa",
+  "Hours until cancellation after the last retry": "Horas até o cancelamento após a última tentativa",
+  "With zero retries, the cancellation delay starts at the failed payment.": "Sem novas tentativas, o prazo de cancelamento começa no pagamento recusado.",
+  "Save retry schedule": "Salvar programação de tentativas",
+  "Retry schedule saved.": "Programação de tentativas salva.",
   "Internal tags and metadata": "Etiquetas e metadados internos",
   "Tags": "Etiquetas",
   "Edit tags and metadata": "Editar etiquetas e metadados",

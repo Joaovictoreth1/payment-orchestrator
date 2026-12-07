@@ -36,6 +36,7 @@ for (const [path, operations] of Object.entries(spec.paths)) {
   if (!/^\/api\/v1\/(charges|charge-batch-tags|charge-batch-refunds|payment-links|refunds|customers|plans|subscriptions|coupons|promotion-codes|catalog-products|catalog-prices|catalog-payment-links|checkout-sessions|saved-cards|quotes|credit-notes)(\/|$)/.test(path)
     && path !== '/api/v1/invoices/{id}/hosted' && path !== '/api/v1/webhook-endpoints'
     && path !== '/api/v1/sandbox-test-clock' && path !== '/api/v1/sandbox-onboarding' && path !== '/api/v1/payouts'
+    && path !== '/api/v1/dunning-settings'
     && path !== '/api/v1/revenue-recognition' && path !== '/api/v1/revenue-recognition.csv') continue;
   for (const [method, operation] of Object.entries(operations)) {
     const input = operation.requestBody?.content['application/json'].schema;

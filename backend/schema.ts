@@ -1102,4 +1102,14 @@ export const migrations = [
   ALTER TABLE email_outbox ADD COLUMN trial_subscription_id uuid,
     ADD FOREIGN KEY (merchant_id, trial_subscription_id) REFERENCES subscriptions (merchant_id, id) ON DELETE CASCADE;
   ` },
+  { version: 1053, sql: `
+  CREATE TABLE merchant_dunning (
+    merchant_id uuid PRIMARY KEY REFERENCES merchants ON DELETE CASCADE,
+    retry_hours integer[] NOT NULL CHECK (cardinality(retry_hours) <= 10 AND array_position(retry_hours, NULL) IS NULL
+      AND 1 <= ALL(retry_hours) AND 720 >= ALL(retry_hours)),
+    grace_hours integer NOT NULL CHECK (grace_hours BETWEEN 1 AND 720)
+  );
+  ALTER TABLE subscriptions ADD COLUMN dunning_intervals integer[];
+  UPDATE subscriptions SET dunning_intervals = ARRAY[24, 48, 48, 48] WHERE dunning_at IS NOT NULL;
+  ` },
 ];

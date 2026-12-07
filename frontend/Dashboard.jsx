@@ -24,6 +24,7 @@ import { SearchPalette, searchLabels } from './dashboard-search.jsx';
 import { Billing, BillingForm, ChangePlan, PauseBilling, UsageRecords } from './dashboard-subscriptions.jsx';
 import { SandboxClock } from './dashboard-test-clock.jsx';
 import { SandboxOnboarding } from './dashboard-onboarding.jsx';
+import { DunningSettings } from './dashboard-dunning.jsx';
 import { SavedViews } from './dashboard-saved-views.jsx';
 import { AuditLog, CustomRoleForm, InviteAccess, RoleSelect, roles, Team, TeamActivity } from './dashboard-team.jsx';
 import './dashboard.css';
@@ -531,6 +532,10 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
         {data && screen === 'quickstart' && createElement(Quickstart, { copy })}
         {data && screen === 'settings' && <>
           {createElement(Settings, { merchant, theme, setTheme })}
+          <DunningSettings key={JSON.stringify(data.dunning)} settings={data.dunning} busy={busy} save={owner ? (data) => run(async () => {
+            await write('dunning-settings', { method: 'PUT', data });
+            reload(); notify(message('Retry schedule saved.'));
+          }) : null} />
           <section className="panel"><h2>{message('Refund approval')}</h2>
             <form key={data.refunds.threshold_cents} className="stack" onSubmit={(event) => {
               event.preventDefault();

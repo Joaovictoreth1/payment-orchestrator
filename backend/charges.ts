@@ -6,6 +6,7 @@ import { recordEvent } from './charge-events.ts';
 import { challengeTransition, type ChallengeState, type CheckoutAction } from './checkout-challenge.ts';
 import { transaction } from './db.ts';
 import { queueMail } from './email.ts';
+import { readDunning } from './dunning.ts';
 import { invoiceLink } from './invoices.ts';
 import type { Payment, Provider, ProviderResult, Status } from './providers.ts';
 import { sandboxCheckoutUrl } from './providers.ts';
@@ -42,14 +43,17 @@ export function publicCharge(row: Charge) {
 
 export async function updateSubscriptionPayment(client: PoolClient, charge: Charge, key: Buffer) {
   const status = charge.status === 'declined' ? 'past_due' : 'active';
+  const schedule = status === 'past_due' ? await readDunning(client, charge.merchant_id) : null;
+  const intervals = schedule && [...schedule.retry_hours, schedule.grace_hours];
   const { rows: [subscription] } = await client.query<{ id: string }>(`
     UPDATE subscriptions SET status = $3,
       dunning_started_at = CASE WHEN $3 = 'past_due' THEN COALESCE(dunning_started_at, sandbox_billing_now($1)) END,
-      dunning_at = CASE WHEN $3 = 'past_due' THEN COALESCE(dunning_at, sandbox_billing_now($1) + interval '24 hours') END,
+      dunning_at = CASE WHEN $3 = 'past_due' THEN COALESCE(dunning_at, sandbox_billing_now($1) + ($4::integer[])[1] * interval '1 hour') END,
+      dunning_intervals = CASE WHEN $3 = 'past_due' THEN COALESCE(dunning_intervals, $4) END,
       dunning_attempt = CASE WHEN $3 = 'active' THEN 0 ELSE dunning_attempt END
     WHERE merchant_id = $1 AND current_charge_id = $2 AND status <> 'canceled'
     AND (status <> $3 OR ($3 = 'past_due' AND dunning_at IS NULL)) RETURNING id`,
-  [charge.merchant_id, charge.id, status]);
+  [charge.merchant_id, charge.id, status, intervals]);
   if (!subscription) return;
   await queueEvent(client, charge.merchant_id, `subscription.${status}`, { id: subscription.id, status }, null);
   if (status === 'past_due' && charge.customer_id) {
@@ -57,7 +61,7 @@ export async function updateSubscriptionPayment(client: PoolClient, charge: Char
       'SELECT email FROM customers WHERE merchant_id = $1 AND id = $2', [charge.merchant_id, charge.customer_id])).rows[0]?.email;
     if (to) await queueMail(client, key, charge.merchant_id, 'dunning:failed:' + charge.id, {
       to, subject: 'Falha no pagamento de teste · Orquestrador',
-      text: 'O pagamento sandbox da sua assinatura foi recusado. Novas tentativas serão agendadas.',
+      text: 'O pagamento sandbox da sua assinatura foi recusado.',
     });
   }
 }
@@ -229,10 +233,12 @@ export async function reviewCharge(db: Pool, providers: Providers, merchant: str
   outcome: 'approve' | 'decline', encryptionKey: Buffer, baseUrl: string) {
   const result = await transaction(db, async (client) => {
     if (!await riskOperator(client, merchant, actor)) return { error: 'forbidden' as const };
-    const { rows: [subscription] } = await client.query<{ canceled: boolean; cancel_due: boolean; email: string; dunning_attempt: number }>(`
+    const { rows: [subscription] } = await client.query<{
+      canceled: boolean; cancel_due: boolean; email: string; dunning_attempt: number; retry_count: number;
+    }>(`
       SELECT s.status = 'canceled' AS canceled, s.cancel_at_period_end AND s.next_bill_at <= sandbox_billing_now(s.merchant_id)
         AND (s.cancel_requested_at IS NULL OR s.next_bill_at >= s.cancel_requested_at
-          OR (${heldCancellationDue})) AS cancel_due, c.email, s.dunning_attempt
+          OR (${heldCancellationDue})) AS cancel_due, c.email, s.dunning_attempt, cardinality(s.dunning_intervals) - 1 AS retry_count
       FROM subscriptions s JOIN customers c ON c.merchant_id = s.merchant_id AND c.id = s.customer_id
       JOIN plans p ON p.merchant_id = s.merchant_id AND p.id = s.plan_id
       WHERE s.merchant_id = $1 AND s.current_charge_id = $2 FOR UPDATE OF s`, [merchant, id]);
@@ -247,12 +253,13 @@ export async function reviewCharge(db: Pool, providers: Providers, merchant: str
       await publishRisk(client, updated, actor, outcome === 'approve' ? 'review_approved' : 'review_declined');
       await recordBillingResult(client, updated, baseUrl, encryptionKey, subscription.email);
       await queueEvent(client, merchant, 'charge.updated', publicCharge(updated));
-      await client.query(`UPDATE subscriptions SET dunning_at = GREATEST(dunning_at, sandbox_billing_now($1) + interval '48 hours')
+      await client.query(`UPDATE subscriptions SET dunning_at = GREATEST(dunning_at,
+          sandbox_billing_now($1) + dunning_intervals[dunning_attempt + 1] * interval '1 hour')
         WHERE merchant_id = $1 AND current_charge_id = $2 AND dunning_at IS NOT NULL`, [merchant, id]);
       if (status !== 'pending') await updateSubscriptionPayment(client, updated, encryptionKey);
       else if (subscription.dunning_attempt > 0) await queueMail(client, encryptionKey, merchant, 'dunning:review:' + id, {
         to: subscription.email, subject: 'Nova tentativa de pagamento de teste · Orquestrador',
-        text: `Tentativa sandbox ${subscription.dunning_attempt} de 3. Abra o checkout de teste:\n${updated.checkout_url}`,
+        text: `Tentativa sandbox ${subscription.dunning_attempt} de ${subscription.retry_count}. Abra o checkout de teste:\n${updated.checkout_url}`,
       });
       return { charge: updated };
     }

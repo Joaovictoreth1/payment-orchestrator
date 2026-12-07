@@ -893,6 +893,63 @@ test('teams enforce roles, one-use invites, tenant switching and append-only aud
       assert.equal(rowCount, 1);
     });
 
+    await t.test('merchant dunning settings are authorized, isolated and snapshotted until recovery', async () => {
+      const path = 'dunning-settings';
+      const original = { retry_hours: [24, 48, 48], grace_hours: 48 };
+      const custom = { retry_hours: [2, 4], grace_hours: 6 };
+      const zero = { retry_hours: [], grace_hours: 3 };
+      const put = (data: object, cookie = a.cookie) => req(path, { cookie, data, method: 'PUT' });
+      const read = async (cookie: string) => (await req(path, { cookie })).json();
+      assert.deepEqual(await read(a.cookie), original);
+      assert.equal((await put(custom, admin)).status, 403);
+      assert.equal((await put(custom, currentViewer)).status, 403);
+      const reader = await item('api-keys', admin, { name: 'Retry schedule readonly', scopes: ['read'] });
+      assert.equal((await req(path, { key: reader.key, method: 'PUT', data: custom })).status, 403);
+      for (const invalid of [{ ...custom, retry_hours: [0] }, { ...custom, retry_hours: [1.5] },
+        { ...custom, retry_hours: Array(11).fill(2) }, { ...custom, grace_hours: 721 }]) {
+        assert.equal((await put(invalid)).status, 400);
+      }
+      assert.deepEqual(await (await put(custom)).json(), custom);
+      assert.deepEqual(await read(b.cookie), original);
+      const clock = await (await req('sandbox-test-clock', { cookie: a.cookie })).json();
+      const hour = (n: number) => new Date(Date.parse(clock.billing_at) + n * 3_600_000).toISOString();
+      const move = async (n: number) => assert.equal((await req('sandbox-test-clock', {
+        cookie: a.cookie, method: 'PUT', data: { frozen_at: hour(n) },
+      })).status, 200);
+      const retryOne = () => retrySubscriptionOne(db, origin, options.encryptionKey);
+      const makeFailure = async () => {
+        const sub = await item('subscriptions', admin, { plan_id: plan.id, customer_id: customer.id });
+        assert.equal(await runBill(), true);
+        const billed = await loadSubscription(sub.id);
+        assert.equal((await checkout(billed.current_charge_id, 'declined')).status, 200);
+        return sub.id;
+      };
+      const id = await makeFailure();
+      assert.equal((await loadSubscription(id)).dunning_at, hour(2));
+      assert.equal((await put(zero)).status, 200);
+      await move(1);
+      assert.equal(await retryOne(), false);
+      await move(2);
+      assert.deepEqual((await Promise.all([retryOne(), retryOne()])).sort(), [false, true]);
+      assert.equal((await loadSubscription(id)).dunning_at, hour(6));
+      await move(6);
+      assert.equal(await retryOne(), true);
+      assert.equal((await loadSubscription(id)).dunning_at, hour(12));
+      await move(12);
+      assert.equal(await retryOne(), true);
+      assert.equal((await loadSubscription(id)).status, 'canceled');
+      const withoutRetries = await makeFailure();
+      const failed = await loadSubscription(withoutRetries);
+      assert.equal(failed.dunning_at, hour(15));
+      await move(15);
+      assert.equal(await retryOne(), true);
+      const canceled = await loadSubscription(withoutRetries);
+      assert.equal(canceled.status, 'canceled');
+      assert.equal(canceled.current_charge_id, failed.current_charge_id);
+      const audit = await db.query("SELECT 1 FROM audit_log WHERE merchant_id = $1 AND action = 'subscription.dunning_settings_updated'", [a.id]);
+      assert.equal(audit.rowCount, 2);
+    });
+
     await t.test('subscription pauses suspend billing until manual or scheduled resumption', async () => {
       const plan = await item('plans', admin, { ...planData, trial_days: 2 });
       const sub = await item('subscriptions', admin, { plan_id: plan.id, customer_id: customer.id });

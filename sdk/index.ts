@@ -54,6 +54,10 @@ export function createPaymentClient({ baseUrl, apiKey, fetch: send = globalThis.
     sandboxOnboarding: {
       get: () => request('GET sandbox-onboarding'),
     },
+    dunningSettings: {
+      get: () => request('GET dunning-settings'),
+      update: (body: Body<'PUT dunning-settings'>) => request('PUT dunning-settings', { body }),
+    },
     payouts: {
       create: (body: Body<'POST payouts'>, key: string) => request('POST payouts', { body, key }),
     },

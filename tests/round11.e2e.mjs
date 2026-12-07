@@ -26,6 +26,15 @@ test('English dashboard submits a charge after formatting the amount on blur', a
   await payment.close();
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByLabel('Number of retries').selectOption('2');
+  await page.getByLabel('Hours before retry 1').fill('2');
+  await page.getByLabel('Hours before retry 2').fill('5');
+  await page.getByLabel('Hours until cancellation after the last retry').fill('8');
+  await page.getByRole('button', { name: 'Save retry schedule' }).click();
+  await expect(page.getByText('Retry schedule saved.')).toBeVisible();
+  await page.reload();
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await expect(page.getByLabel('Hours before retry 2')).toHaveValue('5');
   await page.getByLabel('Second approval threshold (BRL cents)').fill('500');
   await page.getByRole('button', { name: 'Save refund policy' }).click();
   await expect(page.getByText('Refund policy saved.')).toBeVisible();

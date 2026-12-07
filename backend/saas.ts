@@ -21,6 +21,7 @@ import { parseCustomerTaxId, taxIdLabel } from './customer-tax-id.ts';
 import { archivePromotion, createPromotion, promotions } from './promotions.ts';
 import { createSchedule, disableSchedule, downloadExport, listExports, listSchedules } from './csv-exports.ts';
 import { transaction } from './db.ts';
+import { parseDunning, readDunning, saveDunning } from './dunning.ts';
 import { listDisputes, openDispute, updateDispute } from './disputes.ts';
 import { isMailbox } from './email.ts';
 import { findHostedInvoice, findInvoice, hostedInvoicePath, hostInvoice, invoicePdf, verifyInvoiceLink } from './invoices.ts';
@@ -1096,6 +1097,17 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       if (result.error === 'incomplete') throw new ApiError(409, 'Complete the sandbox checklist before verification');
       if (result.error === 'verified') throw new ApiError(409, 'Sandbox verification is complete');
       return send(res, 200, result.item);
+    }
+    if (resource === 'dunning-settings') {
+      if (method === 'GET') return send(res, 200, await readDunning(db, merchant));
+      if (method === 'PUT') {
+        if (auth && auth.role !== 'owner') throw new ApiError(403, 'Owner role required');
+        const settings = parseDunning(await json(req, ['retry_hours', 'grace_hours']));
+        if (!settings) throw new ApiError(400, 'Invalid dunning schedule');
+        const saved = await saveDunning(db, merchant, actor, settings);
+        if (!saved) throw new ApiError(403, 'Owner role required');
+        return send(res, 200, saved);
+      }
     }
     if (resource === 'sandbox-test-clock') {
       if (method === 'GET') return send(res, 200, await readClock(db, merchant));

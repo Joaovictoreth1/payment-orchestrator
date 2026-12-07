@@ -579,6 +579,17 @@ criptografada. Cancelamentos, pausas e anonimização impedem o envio
 enquanto o lembrete não está elegível. Quando o lembrete entra na fila,
 é emitido `subscription.trial_ending`.
 
+Em **Configurações → Novas tentativas de cobrança de assinaturas**, o
+proprietário define até dez tentativas e o intervalo em horas de cada
+uma (1–720). A configuração padrão é uma tentativa após 24 horas, mais
+duas a cada 48 horas e cancelamento 48 horas após a última tentativa.
+Com zero tentativas, o prazo de cancelamento começa na recusa. O worker
+usa o relógio sandbox e preserva a programação iniciada na primeira
+recusa, mesmo que o lojista salve outra configuração. O
+`GET /api/v1/dunning-settings` usa o escopo `read`; o `PUT` usa
+`billing:write` e aceita `{"retry_hours":[24,48,48],"grace_hours":48}`.
+O SDK expõe `dunningSettings.get()` e `dunningSettings.update(input)`.
+
 #### Relógio de teste
 
 Em **Configurações**, o proprietário pode congelar e avançar o tempo de

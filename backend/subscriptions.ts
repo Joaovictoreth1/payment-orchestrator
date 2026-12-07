@@ -5,6 +5,7 @@ import { recordEvent } from './charge-events.ts';
 import { discountedAmount } from './coupons.ts';
 import { transaction } from './db.ts';
 import { queueMail } from './email.ts';
+import { defaultDunning } from './dunning.ts';
 import { sandboxCheckoutUrl } from './providers.ts';
 import { heldCancellationDue } from './subscription-calendar.ts';
 import { copyMeteredInvoice, periodUsage, saveMeteredInvoice } from './subscription-usage.ts';
@@ -219,19 +220,21 @@ export async function retrySubscriptionOne(db: Pool, baseUrl: string, key: Buffe
   return transaction(db, async (client) => {
     const { rows: [job] } = await client.query<{
       id: string; merchant_id: string; customer_id: string; current_charge_id: string; dunning_attempt: number;
-      charge_status: string; amount_cents: number; email: string; apply_credit: boolean;
+      charge_status: string; amount_cents: number; email: string; apply_credit: boolean; dunning_intervals: number[];
     }>(`
-      SELECT s.id, s.merchant_id, s.customer_id, s.current_charge_id, s.dunning_attempt, c.status AS charge_status,
+      SELECT s.id, s.merchant_id, s.customer_id, s.current_charge_id, s.dunning_attempt,
+        COALESCE(s.dunning_intervals, $1) AS dunning_intervals, c.status AS charge_status,
         c.amount_cents + c.credit_cents AS amount_cents, s.apply_credit, COALESCE(c.payer_email, customer.email) AS email
       FROM subscriptions s JOIN charges c ON c.merchant_id = s.merchant_id AND c.id = s.current_charge_id
       JOIN customers customer ON customer.merchant_id = s.merchant_id AND customer.id = s.customer_id
       WHERE s.status = 'past_due' AND s.dunning_at <= sandbox_billing_now(s.merchant_id) AND c.status <> 'requires_review'
         AND (NOT s.cancel_at_period_end OR s.next_bill_at > sandbox_billing_now(s.merchant_id) OR s.next_bill_at < s.cancel_requested_at)
-      ORDER BY s.dunning_at, s.id LIMIT 1 FOR UPDATE OF s SKIP LOCKED`);
+      ORDER BY s.dunning_at, s.id LIMIT 1 FOR UPDATE OF s SKIP LOCKED`, [[...defaultDunning.retry_hours, defaultDunning.grace_hours]]);
     if (!job) return false;
     const attempt = job.dunning_attempt + 1;
     const ids = [job.merchant_id, job.id];
-    if (attempt > 3) {
+    const count = job.dunning_intervals.length - 1;
+    if (attempt > count) {
       await closeOpenCharge(client, job.merchant_id, job.current_charge_id);
       const { rows: [canceled] } = await client.query<Subscription>(`
         UPDATE subscriptions SET status = 'canceled', canceled_at = sandbox_billing_now($1), dunning_at = NULL, next_bill_at = NULL
@@ -249,13 +252,13 @@ export async function retrySubscriptionOne(db: Pool, baseUrl: string, key: Buffe
       const current = replacement?.id ?? job.current_charge_id;
       await client.query(`
         UPDATE subscriptions SET dunning_attempt = $3, current_charge_id = $4,
-          dunning_at = GREATEST(dunning_started_at + $5 * interval '1 day', sandbox_billing_now($1) + interval '2 days')
-        WHERE merchant_id = $1 AND id = $2`, [...ids, attempt, current, attempt * 2 + 1]);
+          dunning_at = sandbox_billing_now($1) + $5 * interval '1 hour'
+        WHERE merchant_id = $1 AND id = $2`, [...ids, attempt, current, job.dunning_intervals[attempt]]);
       await queueEvent(client, job.merchant_id, 'subscription.retry', { id: job.id, charge_id: current, attempt }, null);
       if (replacement?.status === 'approved') await updateSubscriptionPayment(client, replacement, key);
       if (job.email && (replacement?.status ?? job.charge_status) === 'pending') await queueMail(client, key, job.merchant_id, `dunning:retry:${job.id}:${job.current_charge_id}:${attempt}`, {
         to: job.email, subject: 'Nova tentativa de pagamento de teste · Orquestrador',
-        text: `Tentativa sandbox ${attempt} de 3. Abra o checkout de teste:\n${sandboxCheckoutUrl(baseUrl, current, key)}`,
+        text: `Tentativa sandbox ${attempt} de ${count}. Abra o checkout de teste:\n${sandboxCheckoutUrl(baseUrl, current, key)}`,
       });
     }
     return true;
