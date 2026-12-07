@@ -21,6 +21,7 @@ import { balance, createPayout, readSettlement, saveSettlement, statement } from
 import { authorizedMetric, createMetrics } from './metrics.ts';
 import { listNotifications, markNotificationRead, parseNotificationPreferences, preferences, savePreferences } from './notifications.ts';
 import { matchPublicRoute, openApi, scopeFor } from './openapi.ts';
+import { applyPlanChange, previewPlanChange } from './plan-changes.ts';
 import { activePortalLink, createPortalLink, portalLink, portalPage, verifyPortal } from './portal.ts';
 import { sandboxCheckoutUrl, validMercadoSignature, validSandboxCheckout, type MercadoPago } from './providers.ts';
 import { databaseLimiter, limiter } from './rate-limit.ts';
@@ -1021,6 +1022,31 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       if (result.error === 'disabled') throw new ApiError(409, 'Webhook endpoint disabled');
       if (!result.job) throw new ApiError(404, 'Not found');
       return send(res, result.created ? 201 : 200, result.job);
+    }
+    if (collection === 'subscriptions' && id && method === 'POST' && rest.length === 1
+      && (rest[0] === 'plan-change-preview' || rest[0] === 'plan-changes')) {
+      const preview = rest[0] === 'plan-change-preview';
+      const { plan_id: plan, preview_token: token } = await json(req, preview ? ['plan_id'] : ['plan_id', 'preview_token']);
+      if (typeof plan !== 'string' || !uuid.test(plan)) throw new ApiError(400, 'Invalid plan_id');
+      const authorize = async (client: PoolClient) => {
+        if (auth) await requireIntegrationWriter(client, merchant, auth.user_id);
+      };
+      if (preview) {
+        const result = await previewPlanChange(db, merchant, id, plan.toLowerCase(), encryptionKey, authorize);
+        if (result.error === 'missing') throw new ApiError(404, 'Not found');
+        if (result.error === 'state') throw new ApiError(409, 'Subscription is not eligible for a prorated plan change');
+        return send(res, 200, result.item);
+      }
+      const key = req.headers['idempotency-key'];
+      if (typeof key !== 'string' || !/^[\w.:-]{1,128}$/.test(key)) throw new ApiError(400, 'Valid Idempotency-Key required');
+      if (typeof token !== 'string' || !/^\d{13}\.[\w-]{43}$/.test(token)) throw new ApiError(400, 'Invalid plan change preview');
+      const result = await applyPlanChange(db, merchant, id, plan.toLowerCase(), token, key, actor, baseUrl, encryptionKey, authorize);
+      if (result.error === 'missing') throw new ApiError(404, 'Not found');
+      if (result.error === 'conflict') throw new ApiError(409, 'Idempotency key already used with another request');
+      if (result.error === 'state') throw new ApiError(409, 'Subscription is not eligible for a prorated plan change');
+      if (result.error === 'preview') throw new ApiError(409, 'Plan change preview is stale or invalid');
+      if (result.error === 'payment') throw new ApiError(409, 'Proration payment was blocked by sandbox risk rules');
+      return send(res, result.created ? 201 : 200, result.item);
     }
     if (collection === 'subscriptions' && id && rest.length === 1 && rest[0] === 'usage-records') {
       if (method === 'GET') {

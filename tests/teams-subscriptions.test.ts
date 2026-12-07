@@ -376,6 +376,59 @@ test('teams enforce roles, one-use invites, tenant switching and append-only aud
     assert.equal(endedTrial.status, 'canceled');
     assert.equal(endedTrial.current_charge_id, null);
 
+    await t.test('plan changes prorate paid periods and preserve tenant and retry boundaries', async () => {
+      const premium = await item('plans', admin, { ...planData, name: 'Premium', amount_cents: 7500 });
+      const readOnly = await item('api-keys', admin, { name: 'Proration read', scopes: ['read'] });
+      for (const [from, to, sign] of [[plan, premium, 1], [premium, plan, -1]] as const) {
+        const sub = await item('subscriptions', admin, { plan_id: from.id, customer_id: customer.id });
+        const path = `subscriptions/${sub.id}/plan-change`;
+        const data = { plan_id: to.id };
+        const preview = () => req(path + '-preview', { data, key: key.key });
+        assert.equal((await preview()).status, 409);
+        assert.equal(await runBill(), true);
+        const billed = await loadSubscription(sub.id);
+        assert.equal((await checkout(billed.current_charge_id, 'approved')).status, 200);
+        await db.query(`UPDATE subscription_periods SET period_start = now() - interval '15 days' WHERE subscription_id = $1`, [sub.id]);
+        await db.query(`UPDATE subscriptions SET next_bill_at = now() + interval '15 days' WHERE id = $1`, [sub.id]);
+        const next = (await loadSubscription(sub.id)).next_bill_at;
+        assert.equal((await req(path + '-preview', { data, cookie: guest })).status, 403);
+        assert.equal((await req(path + '-preview', { data, cookie: b.cookie })).status, 404);
+        assert.equal((await req(path + '-preview', { data, key: readOnly.key })).status, 403);
+        const response = await preview();
+        assert.equal(response.status, 200);
+        const offer = await response.json();
+        assert.equal(offer.adjustment_cents, sign * 2500);
+        assert.equal(offer.period_end, next);
+        assert.equal((await loadSubscription(sub.id)).plan_id, from.id);
+        const input = { ...data, preview_token: offer.preview_token };
+        const idempotency = randomUUID();
+        const apply = (body = input, requestKey = idempotency) =>
+          req(path + 's', { data: body, key: key.key, idempotency: requestKey });
+        const tampered = { ...input, preview_token: input.preview_token.replace(/.$/, input.preview_token.endsWith('A') ? 'B' : 'A') };
+        assert.equal((await apply(tampered)).status, 409);
+        const [first, second] = await Promise.all([apply(), apply()]);
+        assert.deepEqual([first.status, second.status].sort(), [200, 201]);
+        const change = await first.json();
+        assert.deepEqual(await second.json(), change);
+        assert.equal(change.adjustment_cents, offer.adjustment_cents);
+        assert.equal((await apply(tampered)).status, 409);
+        assert.equal((await preview()).status, 409);
+        assert.equal((await loadSubscription(sub.id)).plan_id, to.id);
+        assert.equal((await loadSubscription(sub.id)).next_bill_at, next);
+        if (sign > 0) {
+          const charge = await (await req(`charges/${change.charge_id}`, { key: key.key })).json();
+          assert.equal(charge.amount_cents, 2500);
+          assert.equal(charge.status, 'pending');
+          assert.equal(change.credit_note_id, null);
+        } else {
+          const { rows: [credit] } = await db.query(
+            'SELECT customer_id, remaining_cents FROM credit_notes WHERE merchant_id = $1 AND id = $2', [a.id, change.credit_note_id]);
+          assert.deepEqual(credit, { customer_id: customer.id, remaining_cents: 2500 });
+          assert.equal(change.charge_id, null);
+        }
+      }
+    });
+
     await t.test('metered usage closes once at period end and issues a payable invoice', async () => {
       const plan = await item('plans', admin, { ...planData, billing_mode: 'metered', amount_cents: 125 });
       const sub = await item('subscriptions', admin, { plan_id: plan.id, customer_id: customer.id });

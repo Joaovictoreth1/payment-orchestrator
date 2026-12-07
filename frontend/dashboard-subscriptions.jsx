@@ -4,7 +4,7 @@ import { api } from './dashboard-api.jsx';
 import { currency, parseBrl } from './dashboard-data.ts';
 import { dateTime, Pager } from './dashboard-payments.jsx';
 
-export function Billing({ screen, data, onCreate, onCancel, onCharge, onUsage, busy }) {
+export function Billing({ screen, data, onCreate, onCancel, onChangePlan, onCharge, onUsage, busy }) {
   const plans = screen === 'plans';
   const [index, setIndex] = useState(0);
   const page = Math.min(index, Math.max(0, Math.ceil(data.items.length / 10) - 1));
@@ -29,6 +29,9 @@ export function Billing({ screen, data, onCreate, onCancel, onCharge, onUsage, b
         {byPlan.get(row.plan_id)?.billing_mode === 'metered' &&
           <button className="secondary" onClick={() => onUsage(row)}>{message('Usage records')}</button>}
         {row.current_charge_id && <button className="secondary" onClick={() => onCharge(row.current_charge_id)}>{message('View payment')}</button>}
+        {onChangePlan && row.status === 'active' && row.current_charge_id && !row.cancel_at_period_end && !row.coupon_code
+          && byPlan.get(row.plan_id)?.billing_mode === 'fixed' &&
+          <button className="secondary" onClick={() => onChangePlan(row)}>{message('Change plan')}</button>}
         {onCancel && row.status !== 'canceled' && !row.cancel_at_period_end && <button className="secondary" disabled={busy} onClick={() => onCancel(row)}>{message('Cancel at the end of the period')}</button>}
       </div></>}
     </li>)}</ul> : <p className="empty">{plans ? message('No plans yet.') : message('No subscriptions yet.')}</p>}
@@ -69,6 +72,40 @@ export function BillingForm({ plans, data, onSubmit, busy }) {
     </>}
     {error && <p className="notice error" role="alert">{error}</p>}
     <button className="primary" disabled={busy}>{plans ? message('Create plan') : message('Create subscription')}</button>
+  </form>;
+}
+
+export function ChangePlan({ row, plans, busy, preview, save, openCharge }) {
+  const current = plans.find((plan) => plan.id === row.plan_id);
+  const choices = plans.filter((plan) => plan.id !== row.plan_id && plan.billing_mode === 'fixed' && plan.interval === current?.interval);
+  const [planId, setPlanId] = useState(choices[0]?.id ?? '');
+  const [offer, setOffer] = useState(null);
+  const [change, setChange] = useState(null);
+  if (change) return <div className="stack">
+    <p role="status">{message('Subscription plan changed.')}</p>
+    {change.charge_id && <button className="secondary" onClick={() => openCharge(change.charge_id)}>{message('View proration payment')}</button>}
+    {change.credit_note_id && <p>{message('Proration credit issued.')}</p>}
+  </div>;
+  if (!choices.length) return <p>{message('Add another fixed plan with the same billing interval.')}</p>;
+  return <form className="stack" onSubmit={async (event) => {
+    event.preventDefault();
+    const result = await preview(planId);
+    if (result) setOffer({ ...result, key: crypto.randomUUID() });
+  }}>
+    <label>{message('New plan')}<select disabled={busy} value={planId} onChange={(event) => {
+      setPlanId(event.target.value); setOffer(null);
+    }}>{choices.map((plan) => <option key={plan.id} value={plan.id}>{plan.name} · {currency(plan.amount_cents)}</option>)}</select></label>
+    <button className="secondary" disabled={busy}>{message('Preview proration')}</button>
+    {offer && <section className="stack" aria-label={message('Proration preview')}>
+      <p>{message('Next regular payment:')} {dateTime(offer.period_end)}</p>
+      <p>{offer.adjustment_cents > 0 ? message('Additional payment:') : offer.adjustment_cents < 0
+        ? message('Customer credit:') : message('No proration adjustment.')}
+      {offer.adjustment_cents !== 0 && ' ' + currency(Math.abs(offer.adjustment_cents))}</p>
+      <button type="button" className="primary" disabled={busy} onClick={async () => {
+        const result = await save(planId, offer.preview_token, offer.key);
+        if (result) setChange(result);
+      }}>{message('Confirm plan change')}</button>
+    </section>}
   </form>;
 }
 

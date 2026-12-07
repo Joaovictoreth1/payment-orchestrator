@@ -904,4 +904,25 @@ export const migrations = [
     WHEN (NEW.status IN ('declined', 'expired') AND OLD.status IS DISTINCT FROM NEW.status)
     EXECUTE FUNCTION restore_catalog_link_inventory();
   ` },
+  { version: 1034, sql: `
+  CREATE TABLE subscription_plan_changes (
+    merchant_id uuid NOT NULL, id uuid NOT NULL, subscription_id uuid NOT NULL,
+    period_number integer NOT NULL CHECK (period_number > 0),
+    source_plan_id uuid NOT NULL, target_plan_id uuid NOT NULL CHECK (source_plan_id <> target_plan_id),
+    request_key text NOT NULL, preview_token text NOT NULL,
+    period_start timestamptz NOT NULL, period_end timestamptz NOT NULL,
+    effective_at timestamptz NOT NULL CHECK (effective_at >= period_start AND effective_at < period_end),
+    adjustment_cents integer NOT NULL, charge_id uuid, credit_note_id uuid,
+    CHECK ((adjustment_cents > 0) = (charge_id IS NOT NULL)),
+    CHECK ((adjustment_cents < 0) = (credit_note_id IS NOT NULL)),
+    PRIMARY KEY (merchant_id, id),
+    UNIQUE (merchant_id, subscription_id, request_key),
+    UNIQUE (merchant_id, subscription_id, period_number),
+    FOREIGN KEY (merchant_id, subscription_id) REFERENCES subscriptions (merchant_id, id),
+    FOREIGN KEY (merchant_id, source_plan_id) REFERENCES plans (merchant_id, id),
+    FOREIGN KEY (merchant_id, target_plan_id) REFERENCES plans (merchant_id, id),
+    FOREIGN KEY (merchant_id, charge_id) REFERENCES charges (merchant_id, id),
+    FOREIGN KEY (merchant_id, credit_note_id) REFERENCES credit_notes (merchant_id, id)
+  );
+  ` },
 ];

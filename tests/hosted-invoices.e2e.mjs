@@ -50,4 +50,32 @@ test('dashboard shares an invoice with a PDF and a sandbox payment link', async 
   await dialog.getByLabel('Units consumed').fill('7');
   await dialog.getByRole('button', { name: 'Record usage' }).click();
   await expect(dialog.getByText(/Units consumed: 7 · Billing period: 1/)).toBeVisible();
+
+  const { id: merchantId } = await (await page.request.get('/dashboard/v1/me')).json();
+  const create = async (path, data) => {
+    const response = await page.request.post(`/dashboard/v1/${path}`, { data, headers: { 'X-Merchant-Id': merchantId } });
+    expect(response.status()).toBe(201);
+    return response.json();
+  };
+  const basic = await create('plans', { name: 'Basic fixed', amount_cents: 1000, interval: 'month' });
+  await create('plans', { name: 'Premium fixed', amount_cents: 1500, interval: 'month' });
+  const customers = await (await page.request.get('/dashboard/v1/customers')).json();
+  const sub = await create('subscriptions', { plan_id: basic.id, customer_id: customers.items[0].id });
+  let chargeId;
+  await expect.poll(async () => {
+    const current = await (await page.request.get(`/dashboard/v1/subscriptions/${sub.id}`)).json();
+    chargeId = current.current_charge_id;
+    return Boolean(chargeId);
+  }, { timeout: 15000 }).toBe(true);
+  const charge = await (await page.request.get(`/dashboard/v1/charges/${chargeId}`)).json();
+  const paid = await page.request.post(charge.checkout_url, { form: { outcome: 'approved' } });
+  expect(paid.ok()).toBe(true);
+  await page.reload();
+  await page.getByRole('button', { name: 'Subscriptions', exact: true }).click();
+  await page.getByRole('button', { name: 'Change plan', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Preview proration' }).click();
+  await expect(dialog.getByRole('region', { name: 'Proration preview' })).toContainText('Additional payment:');
+  await dialog.getByRole('button', { name: 'Confirm plan change' }).click();
+  await expect(dialog.getByText('Subscription plan changed.')).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'View proration payment' })).toBeVisible();
 });

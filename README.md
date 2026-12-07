@@ -328,6 +328,27 @@ Eventos disponíveis: `subscription.created`, `subscription.billed`, `subscripti
 
 #### Faturamento por consumo
 
+#### Alteração proporcional de plano
+
+No painel **Assinaturas**, selecione **Alterar plano** e confira a prévia
+antes de confirmar. Pela API, envie `plan_id` para
+`POST /api/v1/subscriptions/{id}/plan-change-preview`, depois o mesmo
+`plan_id` com o `preview_token` para `POST /api/v1/subscriptions/{id}/plan-changes`
+com `Idempotency-Key`. Ambos exigem `billing:write`. No SDK, use
+`subscriptions.previewPlanChange` e `subscriptions.changePlan`.
+
+A mudança entra em vigor na confirmação e mantém a data da próxima
+cobrança. O ajuste em BRL é a diferença entre os preços multiplicada
+pela fração restante do período na prévia, arredondada ao centavo mais
+próximo (meios centavos para longe de zero). Uma diferença positiva gera
+uma cobrança sandbox separada, sem débito automático; uma negativa emite
+uma nota de crédito para o cliente. A prévia vale por até dez minutos,
+sem ultrapassar o período atual. Apenas planos fixos com o mesmo intervalo
+são elegíveis: o período atual deve estar pago sem cupom, créditos ou
+reembolso e não pode ter outra mudança registrada nem cancelamento agendado.
+
+#### Faturamento por consumo
+
 Use `billing_mode: "metered"` em um plano ou selecione **Faturamento por consumo**
 no painel. `amount_cents` passa a ser o preço unitário em BRL. O período de consumo
 começa após a avaliação e a primeira cobrança só é criada no fim do período.

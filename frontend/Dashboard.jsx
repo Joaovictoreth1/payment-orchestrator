@@ -20,7 +20,7 @@ import { Quickstart } from './dashboard-quickstart.jsx';
 import { QuoteBilling } from './dashboard-quote-billing.jsx';
 import { RiskRules } from './dashboard-risk.jsx';
 import { SearchPalette, searchLabels } from './dashboard-search.jsx';
-import { Billing, BillingForm, UsageRecords } from './dashboard-subscriptions.jsx';
+import { Billing, BillingForm, ChangePlan, UsageRecords } from './dashboard-subscriptions.jsx';
 import { AuditLog, InviteAccess, RoleSelect, roles, Team, TeamActivity } from './dashboard-team.jsx';
 import './dashboard.css';
 
@@ -464,6 +464,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
           onCharge={(id) => navigate(() => ({ screen: 'charges', filters: emptyFilters, page: 0, selected: id }), true)} />}
         {data && ['plans', 'subscriptions'].includes(screen) && createElement(Billing, { key: screen, screen, data, busy,
           onUsage: (row) => show({ kind: 'usage-records', title: message('Usage records'), row }),
+          onChangePlan: canWrite ? (row) => show({ kind: 'change-plan', title: message('Change plan'), row, plans: data.plans }) : null,
           onCharge: (id) => navigate(() => ({ screen: 'charges', filters: emptyFilters, page: 0, selected: id }), true),
           onCreate: canWrite ? () => show({ kind: 'billing', title: screen === 'plans' ? message('New plan') : message('New subscription') }) : null,
           onCancel: canWrite ? (row) => show({ kind: 'cancel-subscription', title: message('Cancel at the end of the period?'), row }) : null })}
@@ -545,6 +546,17 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
           await write(`subscriptions/${modal.row.id}/cancel`, { method: 'POST' });
           show(null); reload(); notify(message('Cancellation scheduled.'));
         })}>{message('Schedule cancellation')}</button></>,
+      activeModal.kind === 'change-plan' && <ChangePlan key={modal.row.id} row={modal.row} plans={modal.plans} busy={busy}
+        preview={(plan_id) => run(() => write(`subscriptions/${modal.row.id}/plan-change-preview`, { method: 'POST', data: { plan_id } }))}
+        save={(plan_id, preview_token, key) => run(async () => {
+          const result = await write(`subscriptions/${modal.row.id}/plan-changes`, { method: 'POST', data: { plan_id, preview_token }, key });
+          reload();
+          return result;
+        })}
+        openCharge={(id) => {
+          show(null);
+          navigate(() => ({ screen: 'charges', filters: emptyFilters, page: 0, selected: id }), true);
+        }} />,
       activeModal.kind === 'usage-records' && <UsageRecords key={modal.row.id} row={modal.row} busy={busy}
         save={canWrite ? (path, quantity, key) => run(async () => {
           await write(path, { method: 'POST', data: { quantity }, key });
