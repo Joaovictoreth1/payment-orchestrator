@@ -600,4 +600,20 @@ export const migrations = [
   CREATE INDEX api_request_logs_recent ON api_request_logs (merchant_id, created_at DESC, id DESC);
   CREATE INDEX api_request_logs_expiry ON api_request_logs (created_at);
   ` },
+  { version: 1019, sql: `
+  CREATE TABLE notification_preferences (
+    merchant_id uuid NOT NULL, user_id uuid NOT NULL,
+    payments boolean NOT NULL, billing boolean NOT NULL, catalog boolean NOT NULL,
+    PRIMARY KEY (merchant_id, user_id),
+    FOREIGN KEY (merchant_id, user_id) REFERENCES merchant_members ON DELETE CASCADE
+  );
+  CREATE TABLE notifications (
+    merchant_id uuid NOT NULL, user_id uuid NOT NULL, id uuid NOT NULL,
+    event_type text NOT NULL, target_id uuid NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp(), read_at timestamptz,
+    PRIMARY KEY (merchant_id, user_id, id),
+    FOREIGN KEY (merchant_id, user_id) REFERENCES merchant_members ON DELETE CASCADE
+  );
+  CREATE INDEX notifications_recent ON notifications (merchant_id, user_id, created_at DESC, id DESC);
+  ` },
 ];

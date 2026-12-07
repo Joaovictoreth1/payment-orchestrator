@@ -175,6 +175,11 @@ por chave nos últimos 30 dias. O registro inclui o ID de `X-Request-Id`,
 o método, o modelo da rota, o status e a duração; não inclui chaves, IDs de
 recursos, parâmetros de consulta ou corpos. A gravação é assíncrona.
 
+Em **Notificações**, cada usuário pode escolher quais novos eventos de
+pagamentos, assinaturas e catálogo quer receber. As preferências e a
+marcação de leitura são pessoais e separadas por lojista. Alterar a
+preferência não remove notificações já recebidas.
+
 Na tela **Entregas**, **Reenviar** agenda uma nova entrega para um endpoint ativo, sem alterar a original. O evento mantém o ID e o corpo e recebe uma nova assinatura no envio. A rota `POST /dashboard/v1/webhook-deliveries/:id/resend` exige sessão do painel (não aceita chave de API) e permite até 10 novos reenvios por minuto por lojista. Se já houver um reenvio pendente para o mesmo evento e endpoint, a rota retorna esse reenvio com `200` em vez de criar outro com `201`.
 
 Em **Comece aqui**, copie exemplos de criação de cobrança com curl, Node.js e Python e de verificação de HMAC sobre o corpo bruto. Os exemplos usam `sk_test_...`, nunca uma chave real.

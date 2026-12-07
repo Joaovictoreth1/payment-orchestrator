@@ -5,6 +5,7 @@ export const apiPortuguese: Readonly<Record<string, string>> = {
   'Active price not found': 'Preço ativo não encontrado.',
   'Checkout requires BRL prices': 'O checkout requer preços em BRL.',
   'Invalid cart': 'Carrinho inválido.',
+  'Invalid notification preferences': 'Preferências de notificação inválidas.',
   'Invalid currency': 'Moeda inválida.',
   'Invalid description': 'Descrição inválida.',
   'Invalid product_id': 'ID do produto inválido (product_id).',

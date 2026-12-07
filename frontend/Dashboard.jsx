@@ -11,6 +11,7 @@ import { TwoFactor } from './dashboard-2fa.jsx';
 import { FieldError, fieldErrorProps, focusInvalid, Skeleton, ToastStack } from './dashboard-feedback.jsx';
 import { ApiRequestLogs, Deliveries, Integrations, Payload } from './dashboard-integrations.jsx';
 import { Branding, Disputes, Ledger, Recipients } from './dashboard-ledger.jsx';
+import { Notifications } from './dashboard-notifications.jsx';
 import { Overview } from './dashboard-overview.jsx';
 import { Revenue } from './dashboard-revenue.jsx';
 import { PaymentDetails, PaymentForm, Payments, RefundForm } from './dashboard-payments.jsx';
@@ -29,7 +30,7 @@ const navigation = [
     ['webhook-endpoints', 'Webhooks', 'webhook'], ['webhook-deliveries', message('Event explorer'), 'list'],
     ['api-request-logs', message('API request log'), 'list']]],
   [message('TEAM'), [['members', message('Team'), 'people'], ['audit-log', message('Audit log'), 'list']]],
-  [message('PREFERENCES'), [['settings', message('Settings'), 'settings'], ['branding', message('Checkout branding'), 'settings']]],
+  [message('PREFERENCES'), [['notifications', message('Notifications'), 'list'], ['settings', message('Settings'), 'settings'], ['branding', message('Checkout branding'), 'settings']]],
 ];
 const labels = Object.fromEntries(navigation.flatMap(([, items]) => items.map(([key, label]) => [key, label])));
 
@@ -451,6 +452,16 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
         {data && screen === 'api-reference' && createElement(ApiReference, { data })}
         {data && screen === 'quickstart' && createElement(Quickstart, { copy })}
         {data && screen === 'settings' && createElement(Settings, { merchant, theme, setTheme })}
+        {data && screen === 'notifications' && createElement(Notifications, { data, busy,
+          onSave: (settings) => run(async () => {
+            await write('notification-preferences', { method: 'PUT', data: settings });
+            reload();
+            notify(message('Notification preferences saved.'));
+          }),
+          onRead: (id) => run(async () => {
+            await write(`notifications/${id}/read`, { method: 'PUT' });
+            reload();
+          }) })}
         <footer>ORQUESTRADOR <span>·</span>{" " + message('Test environment')}</footer>
       </main>
     </div>

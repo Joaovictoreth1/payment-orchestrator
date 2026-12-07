@@ -508,6 +508,43 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
       assert.equal((await request(path, { cookie: b.cookie })).status, 403);
     });
     assert.equal((await request(resendPath, { cookie: a.cookie, method: 'POST' })).status, 409);
+    await t.test('notifications honor personal preferences and isolate users and merchants', async () => {
+      const list = async (cookie: string) => {
+        const response = await request('/dashboard/v1/notifications', { cookie });
+        assert.equal(response.status, 200);
+        return (await response.json()).items as { id: string; target_id: string; read_at: string | null }[];
+      };
+      const settings = { payments: false, billing: true, catalog: false };
+      const update = await request('/dashboard/v1/notification-preferences', { method: 'PUT', cookie: b.cookie, body: settings });
+      assert.equal(update.status, 200);
+      assert.deepEqual(await update.json(), settings);
+      const create = async (key: string) => {
+        const response = await request('/api/v1/catalog-products', { key, body: { name: 'Notification product' }, idempotency: randomUUID() });
+        assert.equal(response.status, 201);
+        return (await response.json()).id;
+      };
+      const [aProduct, bProduct] = await Promise.all([create(aKey.key), create(bKey.key)]);
+      const entry = (await list(a.cookie)).find(({ target_id }) => target_id === aProduct);
+      assert.ok(entry);
+      assert.equal(entry.read_at, null);
+      assert.equal((await list(b.cookie)).some(({ target_id }) => target_id === aProduct || target_id === bProduct), false);
+      const path = `/dashboard/v1/notifications/${entry.id}/read`;
+      assert.equal((await request(path, { method: 'PUT', cookie: b.cookie })).status, 404);
+      await db.query("INSERT INTO merchant_members VALUES ($1, $2, 'viewer')", [a.id, b.id]);
+      await db.query('UPDATE sessions SET merchant_id = $1 WHERE user_id = $2', [a.id, b.id]);
+      merchants.set(b.cookie, a.id);
+      assert.equal((await request(path, { method: 'PUT', cookie: b.cookie })).status, 404);
+      const sharedProduct = await create(aKey.key);
+      const shared = (await list(b.cookie)).find(({ target_id }) => target_id === sharedProduct);
+      assert.ok(shared);
+      const sharedPath = `/dashboard/v1/notifications/${shared.id}/read`;
+      assert.equal((await request(sharedPath, { method: 'PUT', cookie: b.cookie })).status, 204);
+      const readAt = (await list(b.cookie)).find(({ id }) => id === shared.id)?.read_at;
+      assert.ok(readAt);
+      assert.equal((await request(sharedPath, { method: 'PUT', cookie: b.cookie })).status, 204);
+      assert.equal((await list(b.cookie)).find(({ id }) => id === shared.id)?.read_at, readAt);
+      assert.equal((await list(a.cookie)).find(({ id }) => id === shared.id)?.read_at, null);
+    });
     assert.equal((await request(`/dashboard/v1/api-keys/${aKey.id}`, { cookie: a.cookie, method: 'DELETE' })).status, 204);
     assert.equal((await request('/api/v1/charges', { key: aKey.key })).status, 401);
     assert.equal((await request('/dashboard/v1/logout', { cookie: a.cookie, method: 'POST' })).status, 204);

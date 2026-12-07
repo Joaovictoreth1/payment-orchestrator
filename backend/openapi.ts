@@ -213,6 +213,21 @@ export function openApi() {
   });
   const customerId = { name: 'id', in: 'path', required: true, schema: id };
   const merchantId = { name: 'X-Merchant-Id', in: 'header', required: true, schema: id };
+  const settings = shape({ payments: { type: 'boolean' }, billing: { type: 'boolean' }, catalog: { type: 'boolean' } },
+    ['payments', 'billing', 'catalog']);
+  paths['/dashboard/v1/notification-preferences'] = {
+    get: dashboardOperation('Consultar as preferências pessoais de notificação', 200, settings),
+    put: dashboardOperation('Salvar as preferências pessoais de notificação', 200, settings, [merchantId], settings),
+  };
+  paths['/dashboard/v1/notifications'] = {
+    get: dashboardOperation('Listar as notificações pessoais', 200,
+      paged(shape({ id, event_type: text, target_id: id, created_at: timestamp, read_at: nullable(timestamp) })),
+      [{ name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100, default: 25 } },
+        { name: 'offset', in: 'query', schema: { type: 'integer', minimum: 0, maximum: 1_000_000, default: 0 } }]),
+  };
+  paths['/dashboard/v1/notifications/{id}/read'] = {
+    put: dashboardOperation('Marcar uma notificação pessoal como lida', 204, null, [customerId, merchantId]),
+  };
   paths['/dashboard/v1/api-request-logs'] = {
     get: dashboardOperation('Listar requisições autenticadas dos últimos 30 dias (proprietário ou administrador)', 200,
       paged(shape({ id, method: text, route: text, status: { type: 'integer' }, duration_ms: { type: 'integer' },

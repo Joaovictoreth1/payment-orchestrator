@@ -44,9 +44,13 @@ test('the served OpenAPI 3.1 document covers every registered public method and 
       'DELETE /dashboard/v1/customers/{id}/portal/{linkId}',
       'GET /dashboard/v1/api-request-logs',
       'GET /dashboard/v1/customers/{id}/portal',
+      'GET /dashboard/v1/notification-preferences',
+      'GET /dashboard/v1/notifications',
       'GET /dashboard/v1/report-settings',
       'GET /dashboard/v1/search',
       'POST /dashboard/v1/customers/{id}/portal',
+      'PUT /dashboard/v1/notification-preferences',
+      'PUT /dashboard/v1/notifications/{id}/read',
       'PUT /dashboard/v1/report-settings',
     ]);
     for (const [path, operations] of Object.entries(spec.paths)) {

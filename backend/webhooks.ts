@@ -7,6 +7,7 @@ import type { Pool, PoolClient } from 'pg';
 import { token } from './auth.ts';
 import { recordEvent } from './charge-events.ts';
 import { transaction } from './db.ts';
+import { notifyMembers } from './notifications.ts';
 import { encrypt, decrypt } from './secrets.ts';
 import { audit, type Actor } from './teams.ts';
 
@@ -29,11 +30,13 @@ export async function registerEndpoint(db: PoolClient, merchant: string, url: UR
 }
 
 export async function queueEvent<T extends { id: string }>(client: PoolClient, merchant: string, type: string, data: T, chargeId: string | null = data.id) {
-  const payload = JSON.stringify({ id: randomUUID(), type, created_at: new Date().toISOString(), data });
+  const id = randomUUID();
+  const payload = JSON.stringify({ id, type, created_at: new Date().toISOString(), data });
   await client.query(`
     INSERT INTO webhook_deliveries (id, endpoint_id, payload, charge_id)
     SELECT gen_random_uuid(), id, $2, $3 FROM webhook_endpoints
     WHERE merchant_id = $1 AND disabled_at IS NULL`, [merchant, payload, chargeId]);
+  await notifyMembers(client, merchant, id, type, data.id);
 }
 
 export async function resendDelivery(db: Pool, merchant: string, id: string, actor: Actor) {

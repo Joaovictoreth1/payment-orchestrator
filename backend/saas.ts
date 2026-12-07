@@ -15,6 +15,7 @@ import { isMailbox } from './email.ts';
 import { findInvoice, invoicePdf, verifyInvoiceLink } from './invoices.ts';
 import { balance, createPayout, statement } from './ledger.ts';
 import { authorizedMetric, createMetrics } from './metrics.ts';
+import { listNotifications, markNotificationRead, parseNotificationPreferences, preferences, savePreferences } from './notifications.ts';
 import { matchPublicRoute, openApi, scopeFor } from './openapi.ts';
 import { activePortalLink, createPortalLink, portalLink, portalPage, verifyPortal } from './portal.ts';
 import { sandboxCheckoutUrl, validMercadoSignature, validSandboxCheckout, type MercadoPago } from './providers.ts';
@@ -476,7 +477,8 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     if (auth && method !== 'GET' && req.headers['x-merchant-id'] !== merchant) {
       throw new ApiError(409, 'Merchant context changed; reload the dashboard', 'merchant_context_changed');
     }
-    if (viewer && method !== 'GET') throw new ApiError(403, 'Read-only role');
+    const personalWrite = method === 'PUT' && (resource === 'notification-preferences' || /^notifications\/[^/]+\/read$/.test(resource));
+    if (viewer && method !== 'GET' && !personalWrite) throw new ApiError(403, 'Read-only role');
     if (dashboard && resource === 'metrics' && method === 'GET') {
       const { rows } = await db.query(`
         SELECT status, count(*)::int AS count, sum(amount_cents)::text AS amount_cents
@@ -509,6 +511,27 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       return send(res, 200, await reportSettings(db, merchant));
     }
     if (id !== undefined && !uuid.test(id)) throw new ApiError(404, 'Not found');
+    if (auth && resource === 'notification-preferences') {
+      if (method === 'GET') return send(res, 200, await preferences(db, merchant, auth.user_id));
+      if (method === 'PUT') {
+        const settings = parseNotificationPreferences(await json(req, ['payments', 'billing', 'catalog']));
+        if (!settings) throw new ApiError(400, 'Invalid notification preferences');
+        const saved = await savePreferences(db, merchant, auth.user_id, settings);
+        if (!saved) throw new ApiError(404, 'Not found');
+        return send(res, 200, saved);
+      }
+    }
+    if (auth && collection === 'notifications') {
+      if (method === 'GET' && !id) {
+        const paging = page(searchParams);
+        const { rows } = await listNotifications(db, merchant, auth.user_id, paging.limit + 1, paging.offset);
+        return send(res, 200, paginated(rows, paging));
+      }
+      if (method === 'PUT' && id && rest.length === 1 && rest[0] === 'read') {
+        if (!await markNotificationRead(db, merchant, auth.user_id, id)) throw new ApiError(404, 'Not found');
+        return send(res, 204, null);
+      }
+    }
     if (dashboard && resource === 'api-request-logs' && method === 'GET') {
       if (viewer) throw new ApiError(403, 'Admin or owner role required');
       const paging = page(searchParams);

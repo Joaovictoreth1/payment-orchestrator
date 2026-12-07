@@ -20,6 +20,10 @@ async function collect(path, signal) {
 }
 
 export async function loadScreen(screen, signal) {
+  if (screen === 'notifications') {
+    const [entries, preferences] = await Promise.all([collect(screen, signal), api('notification-preferences', { signal })]);
+    return { ...entries, preferences };
+  }
   if (screen === 'catalog') {
     const [products, prices, sessions] = await Promise.all([
       collect('catalog-products', signal), collect('catalog-prices', signal), collect('checkout-sessions', signal),
