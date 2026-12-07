@@ -548,7 +548,7 @@ faturas geradas novamente. Compartilhe links de fatura apenas com o cliente.
 
 | Endpoint | Uso |
 |---|---|
-| `POST /api/v1/plans` | Cria um plano com `name`, `amount_cents`, `interval` (`month` ou `year`) e `trial_days` opcional (0–365). |
+| `POST /api/v1/plans` | Cria um plano com `name`, `amount_cents`, `interval` (`month` ou `year`), `trial_days` opcional (0–365) e `trial_reminder_days` opcional (1–duração do teste, ou `null` para desativar). |
 | `GET /api/v1/plans` / `GET /api/v1/plans/:id` | Lista ou consulta planos. |
 | `POST /api/v1/subscriptions` | Cria uma assinatura com `plan_id` e `customer_id` do mesmo lojista. |
 | `GET /api/v1/subscriptions` / `GET /api/v1/subscriptions/:id` | Consulta assinaturas, próxima data e ID da cobrança do período atual. |
@@ -568,6 +568,16 @@ automaticamente pelo relógio sandbox; sem data, use **Retomar cobrança** no pa
 ou no SDK. O cancelamento agendado encerra a pausa e mantém a espera pelo fim do
 período. As duas operações exigem `Idempotency-Key` e emitem os eventos
 `subscription.paused` e `subscription.resumed`.
+
+Planos fixos e por consumo podem oferecer teste gratuito. O painel e o SDK
+mostram `trial_ends_at`. O primeiro período pago começa após o teste:
+planos fixos geram o checkout no início e planos por consumo só faturam ao
+fechar o primeiro período pago. Com SMTP configurado, o worker envia no
+máximo um lembrete por assinatura, por padrão três dias antes do fim (ou
+no início de um teste mais curto), usando o relógio sandbox e a fila
+criptografada. Cancelamentos, pausas e anonimização impedem o envio
+enquanto o lembrete não está elegível. Quando o lembrete entra na fila,
+é emitido `subscription.trial_ending`.
 
 #### Relógio de teste
 

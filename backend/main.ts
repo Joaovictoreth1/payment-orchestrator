@@ -13,6 +13,7 @@ import { reconcileRefundOne } from './refunds.ts';
 import { queueScheduledReport } from './reports.ts';
 import { createSaasServer } from './saas.ts';
 import { billSubscriptionOne, resumeSubscriptionOne, retrySubscriptionOne } from './subscriptions.ts';
+import { queueTrialReminder } from './subscription-trials.ts';
 import { parseTrustProxy } from './trusted-proxy.ts';
 import { pruneRateLimitWindows } from './rate-limit.ts';
 import { deliverOne } from './webhooks.ts';
@@ -93,7 +94,8 @@ const stopWorker = startWorker(async () => {
   const results = await Promise.allSettled([deliverOne(db, encryptionKey), reconcileOne(db, providers, encryptionKey, baseUrl), reconcileRefundOne(db, providers),
     billSubscriptionOne(db, baseUrl, encryptionKey), resumeSubscriptionOne(db), retrySubscriptionOne(db, baseUrl, encryptionKey),
     sweepPayouts(), runConfiguredPayout(db), expireBoletoOne(db, encryptionKey, baseUrl), sweepRateLimits(), queueScheduledReport(db, encryptionKey),
-    sweepApiRequestLogs(), runCsvExport(db), expireCatalogCheckoutOne(db, encryptionKey, baseUrl), mail && queueOverdueInvoice(db, baseUrl, encryptionKey)]);
+    sweepApiRequestLogs(), runCsvExport(db), expireCatalogCheckoutOne(db, encryptionKey, baseUrl),
+    mail && queueOverdueInvoice(db, baseUrl, encryptionKey), mail && queueTrialReminder(db, encryptionKey)]);
   if (results.some(({ status }) => status === 'rejected')) log({ event: 'worker_error' });
   else metrics.tick();
 }, async () => {

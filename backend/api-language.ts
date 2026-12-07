@@ -12,6 +12,7 @@ export const apiPortuguese: Readonly<Record<string, string>> = {
   'Selected charge has reached the tag limit': 'Uma cobrança selecionada atingiu o limite de etiquetas.',
   'Confirm the bulk refund': 'Confirme o reembolso em lote.',
   'Invalid subscription resume date': 'Data de retomada da assinatura inválida.',
+  'Reminder must be within the free trial': 'O lembrete deve estar dentro do período de teste gratuito.',
   'Subscription cannot be paused or resumed in its current state': 'A assinatura não pode ser pausada ou retomada no estado atual.',
   'Invalid refund approval threshold': 'Limite de aprovação de reembolso inválido.',
   'Invalid refund decision': 'Decisão de reembolso inválida.',

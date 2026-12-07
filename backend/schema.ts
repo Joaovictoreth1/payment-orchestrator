@@ -1090,4 +1090,16 @@ export const migrations = [
   CREATE INDEX charges_tags_gin ON charges USING gin (tags) WHERE kind = 'charge';
   CREATE INDEX customers_tags_gin ON customers USING gin (tags);
   ` },
+  { version: 1052, sql: `
+  ALTER TABLE plans ADD COLUMN trial_reminder_days integer CHECK (trial_reminder_days BETWEEN 1 AND trial_days);
+  UPDATE plans SET trial_reminder_days = LEAST(3, trial_days) WHERE trial_days > 0;
+  ALTER TABLE subscriptions ADD COLUMN trial_ends_at timestamptz;
+  UPDATE subscriptions s SET trial_ends_at = s.billing_anchor
+    FROM plans p WHERE (p.merchant_id, p.id) = (s.merchant_id, s.plan_id)
+      AND p.trial_days > 0 AND s.period_number = 0;
+  CREATE INDEX subscriptions_trial_end ON subscriptions (trial_ends_at, id)
+    WHERE trial_ends_at IS NOT NULL AND period_number = 0 AND NOT cancel_at_period_end;
+  ALTER TABLE email_outbox ADD COLUMN trial_subscription_id uuid,
+    ADD FOREIGN KEY (merchant_id, trial_subscription_id) REFERENCES subscriptions (merchant_id, id) ON DELETE CASCADE;
+  ` },
 ];

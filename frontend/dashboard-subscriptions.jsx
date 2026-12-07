@@ -21,6 +21,9 @@ export function Billing({ screen, data, onCreate, onCancel, onChangePlan, onChar
         <small>{plans ? `${currency(row.amount_cents)} / ${row.interval === 'month' ? message('month') : message('year')} · ${row.trial_days} ${message('trial day(s)')}`
           : `${customers.get(row.customer_id) ?? row.customer_id} · ${!row.paused_at && row.next_bill_at ? dateTime(row.next_bill_at) : message('No next payment')}`}</small>
         {!plans && row.resume_at && <small>{message('Automatic resume:')} {dateTime(row.resume_at)}</small>}
+        {plans && row.trial_days > 0 && <small>{row.trial_reminder_days
+          ? `${message('Trial reminder lead time:')} ${row.trial_reminder_days} ${message('day(s)')}` : message('Trial reminder disabled')}</small>}
+        {!plans && row.trial_ends_at && <small>{message('Trial end:')} {dateTime(row.trial_ends_at)}</small>}
         {!plans && row.cancel_at_period_end && row.status !== 'canceled' && <small>{message('Cancellation scheduled')}</small>}
         {!plans && row.coupon_code && <small>{message('Coupon:')} {row.coupon_code}</small>}
         {!plans && row.apply_credit && <small>{message('Applies available customer credit')}</small>}
@@ -56,6 +59,7 @@ export function PauseBilling({ busy, onSubmit }) {
 
 export function BillingForm({ plans, data, onSubmit, busy }) {
   const [error, setError] = useState('');
+  const [days, setDays] = useState('0');
   if (!plans && (!data.plans.length || !data.customers.length)) return <p>{message('Add at least one plan and one customer before creating a subscription.')}</p>;
   return <form className="stack" onSubmit={(event) => {
     event.preventDefault(); setError('');
@@ -68,7 +72,9 @@ export function BillingForm({ plans, data, onSubmit, busy }) {
     }
     const amount = parseBrl(form.amount);
     if (!amount || amount > 100_000_000) { setError(message('Enter a positive amount up to BRL 1,000,000.00.')); return; }
-    onSubmit({ name: form.name, amount_cents: amount, interval: form.interval, trial_days: Number(form.trial_days), billing_mode: form.billing_mode });
+    const lead = form.trial_reminder_days;
+    onSubmit({ name: form.name, amount_cents: amount, interval: form.interval, trial_days: Number(days), billing_mode: form.billing_mode,
+      ...(Number(days) > 0 && lead ? { trial_reminder_days: Number(lead) || null } : {}) });
   }}>
     {plans ? <>
       <label>{message('Name')}<input name="name" required maxLength={120} /></label>
@@ -78,7 +84,10 @@ export function BillingForm({ plans, data, onSubmit, busy }) {
       <label>{message('Amount in Brazilian reais')}<input name="amount" required inputMode="decimal" placeholder="R$ 25,90" maxLength={24} /></label>
       <small>{message('For metered plans, enter the price per unit.')}</small>
       <label>{message('Interval')}<select name="interval"><option value="month">{message('Monthly')}</option><option value="year">{message('Yearly')}</option></select></label>
-      <label>{message('Trial days')}<input name="trial_days" type="number" defaultValue={0} min={0} max={365} required /></label>
+      <label>{message('Trial days')}<input name="trial_days" type="number" value={days} onChange={(event) => setDays(event.target.value)} min={0} max={365} required /></label>
+      {Number(days) > 0 && <label>{message('Trial reminder lead time (days)')}
+        <input name="trial_reminder_days" type="number" min={0} max={days} placeholder={String(Math.min(3, Number(days)))} />
+        <small>{message('Leave blank for the default or enter 0 to disable email reminders.')}</small></label>}
     </> : <>
       <label>{message('Plan')}<select name="plan_id" required>{data.plans.map((row) => <option value={row.id} key={row.id}>{row.name}</option>)}</select></label>
       <label>{message('Customer')}<select name="customer_id" required>{data.customers.map((row) => <option value={row.id} key={row.id}>{row.name} · {row.email}</option>)}</select></label>

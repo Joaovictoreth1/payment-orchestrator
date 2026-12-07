@@ -36,10 +36,10 @@ export interface Schemas {
   CustomerAnonymization: { id: string; anonymized_at: string };
   CustomerDataExport: { version: 1; exported_at: string; customer: Schemas["Customer"]; payments: Array<Record<string, unknown>>; subscriptions: Array<Record<string, unknown>>; quotes: Array<Record<string, unknown>>; credit_notes: Array<Record<string, unknown>>; saved_cards: Array<Record<string, unknown>>; disputes: Array<Record<string, unknown>> };
   CustomerDetail: { id: string; name: string; email: string; document: string | null; tax_id: string | null; created_at: string; anonymized_at: string | null; totals: { count?: number; paid_cents?: string; refunded_cents?: string }; charges: { items: Array<Schemas["Charge"]>; next_offset: number | null } };
-  Plan: { id: string; name: string; amount_cents: number; interval: "month" | "year"; trial_days: number; billing_mode: "fixed" | "metered"; created_at: string };
+  Plan: { id: string; name: string; amount_cents: number; interval: "month" | "year"; trial_days: number; trial_reminder_days: number | null; billing_mode: "fixed" | "metered"; created_at: string };
   UsageRecord: { id: string; subscription_id: string; period_number: number; quantity: number; recorded_at: string };
   Coupon: { id: string; code: string; kind: "percent" | "fixed"; value: number; periods: number | null; max_redemptions: number | null; redeemed: number; expires_at: string | null; archived_at: string | null; created_at: string };
-  Subscription: { id: string; plan_id: string; customer_id: string; current_charge_id: string | null; created_at: string; coupon_code: string | null; dunning_at: string | null; apply_credit: boolean; paused_at: string | null; resume_at: string | null; next_bill_at: string | null; status: "active" | "past_due" | "canceled"; cancel_at_period_end: boolean };
+  Subscription: { id: string; plan_id: string; customer_id: string; current_charge_id: string | null; created_at: string; coupon_code: string | null; dunning_at: string | null; apply_credit: boolean; paused_at: string | null; resume_at: string | null; trial_ends_at: string | null; next_bill_at: string | null; status: "active" | "past_due" | "canceled"; cancel_at_period_end: boolean };
   PlanChangePreview: { source_plan_id: string; target_plan_id: string; period_start: string; period_end: string; effective_at: string; adjustment_cents: number; preview_token: string };
   PlanChange: { id: string; source_plan_id: string; target_plan_id: string; period_start: string; period_end: string; effective_at: string; adjustment_cents: number; charge_id: string | null; credit_note_id: string | null };
   SandboxClock: { frozen_at: string | null; billing_at: string };
@@ -105,7 +105,7 @@ export interface Operations {
   'PUT customers/{id}/tax-id': { body: { tax_id: string | null }; result: Schemas["Customer"] };
   'PUT customers/{id}/metadata': { body: { tags: Array<string>; metadata: Record<string, string> }; result: Schemas["RecordMetadata"] };
   'GET plans': { body: never; result: { items: Array<Schemas["Plan"]>; next_offset: number | null } };
-  'POST plans': { body: { name: string; amount_cents: number; interval: "month" | "year"; trial_days?: number; billing_mode?: "fixed" | "metered" }; result: Schemas["Plan"] };
+  'POST plans': { body: { name: string; amount_cents: number; interval: "month" | "year"; trial_days?: number; trial_reminder_days?: number | null; billing_mode?: "fixed" | "metered" }; result: Schemas["Plan"] };
   'GET plans/{id}': { body: never; result: Schemas["Plan"] };
   'GET subscriptions': { body: never; result: { items: Array<Schemas["Subscription"]>; next_offset: number | null } };
   'POST subscriptions': { body: { plan_id: string; customer_id: string; coupon_code?: string | null; apply_credit?: boolean }; result: Schemas["Subscription"] };

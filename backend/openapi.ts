@@ -66,6 +66,8 @@ const customer = shape({ name: { type: 'string', maxLength: 120 }, email: { type
   document: nullable({ type: 'string', maxLength: 40 }), tax_id: taxId }, ['name', 'email']);
 const plan = shape({ name: { type: 'string', maxLength: 120 }, amount_cents: amount, interval: { enum: ['month', 'year'] },
   trial_days: { type: 'integer', minimum: 0, maximum: 365, default: 0 },
+  trial_reminder_days: nullable({ type: 'integer', minimum: 1, maximum: 365,
+    description: 'Quantos dias antes do fim da avaliação enviar um lembrete. Por padrão, 3 ou a duração da avaliação, o que for menor. Null desativa.' }),
   billing_mode: { enum: ['fixed', 'metered'], default: 'fixed' } }, ['name', 'amount_cents', 'interval']);
 const usageQuantity = { type: 'integer', minimum: 1, maximum: 100_000_000 };
 const catalogProduct = shape({ name: { ...text, minLength: 1, maxLength: 120 }, description: { ...text, maxLength: 1000 } }, ['name']);
@@ -176,7 +178,7 @@ const schemas = {
     archived_at: nullable(timestamp), created_at: timestamp }),
   Subscription: shape({ id, plan_id: id, customer_id: id, current_charge_id: nullable(id), created_at: timestamp,
     coupon_code: nullable(text), dunning_at: nullable(timestamp), apply_credit: applyCredit,
-    paused_at: nullable(timestamp), resume_at: nullable(timestamp),
+    paused_at: nullable(timestamp), resume_at: nullable(timestamp), trial_ends_at: nullable(timestamp),
     next_bill_at: nullable(timestamp), status: { enum: ['active', 'past_due', 'canceled'] }, cancel_at_period_end: { type: 'boolean' } }),
   PlanChangePreview: shape({ source_plan_id: id, target_plan_id: id, period_start: timestamp, period_end: timestamp,
     effective_at: timestamp, adjustment_cents: { type: 'integer' }, preview_token: text },

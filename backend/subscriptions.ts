@@ -15,10 +15,10 @@ type Subscription = {
   id: string; plan_id: string; customer_id: string; status: 'active' | 'past_due' | 'canceled';
   cancel_at_period_end: boolean; next_bill_at: Date | null; created_at: Date; current_charge_id: string | null;
   coupon_code: string | null; dunning_at: Date | null; apply_credit: boolean;
-  paused_at: Date | null; resume_at: Date | null;
+  paused_at: Date | null; resume_at: Date | null; trial_ends_at: Date | null;
 };
-export const subscriptionFields = 'id, plan_id, customer_id, status, cancel_at_period_end, next_bill_at, created_at, current_charge_id, coupon_code, dunning_at, apply_credit, paused_at, resume_at';
-export const planFields = 'id, name, amount_cents, interval, trial_days, billing_mode, created_at';
+export const subscriptionFields = 'id, plan_id, customer_id, status, cancel_at_period_end, next_bill_at, created_at, current_charge_id, coupon_code, dunning_at, apply_credit, paused_at, resume_at, trial_ends_at';
+export const planFields = 'id, name, amount_cents, interval, trial_days, trial_reminder_days, billing_mode, created_at';
 
 export async function createSubscription(db: Pool, merchant: string, plan: string, customer: string, code: string | null, applyCredit = false,
   authorize?: (client: PoolClient) => Promise<void>) {
@@ -34,13 +34,13 @@ export async function createSubscription(db: Pool, merchant: string, plan: strin
     if (code && !coupon) return { couponUnavailable: true };
     const { rows: [subscription] } = await client.query<Subscription>(`
       INSERT INTO subscriptions (id, merchant_id, plan_id, customer_id, status, billing_anchor, next_bill_at,
-        coupon_code, discount_kind, discount_value, discount_periods, apply_credit)
+        coupon_code, discount_kind, discount_value, discount_periods, apply_credit, trial_ends_at)
       SELECT $1, p.merchant_id, p.id, c.id, 'active', due.at,
         CASE WHEN p.billing_mode = 'metered' THEN
           ((due.at AT TIME ZONE 'UTC') + ('1 ' || p.interval)::interval) AT TIME ZONE 'UTC' ELSE due.at END,
-        $5, $6, $7, $8, $9
+        $5, $6, $7, $8, $9, CASE WHEN p.trial_days > 0 THEN due.at END
       FROM plans p JOIN customers c ON c.merchant_id = p.merchant_id
-      CROSS JOIN LATERAL (SELECT sandbox_billing_now(p.merchant_id) + make_interval(days => p.trial_days) AS at) due
+      CROSS JOIN LATERAL (SELECT sandbox_billing_now(p.merchant_id) + p.trial_days * interval '24 hours' AS at) due
       WHERE p.merchant_id = $2 AND p.id = $3 AND c.id = $4 RETURNING ${subscriptionFields}`,
     [randomUUID(), merchant, plan, customer, code, coupon ? coupon.kind : null, coupon ? coupon.value : null, coupon ? coupon.periods : null, applyCredit]);
     if (subscription) await queueEvent(client, merchant, 'subscription.created', subscription, null);
@@ -61,6 +61,7 @@ export async function scheduleCancellationInTransaction(client: PoolClient, merc
       UPDATE subscriptions SET cancel_at_period_end = true, cancel_requested_at = sandbox_billing_now($1),
         next_bill_at = next_bill_at + COALESCE(sandbox_billing_now($1) - paused_at, interval '0'),
         billing_anchor = billing_anchor + COALESCE(sandbox_billing_now($1) - paused_at, interval '0'),
+        trial_ends_at = CASE WHEN trial_ends_at > paused_at THEN trial_ends_at + (sandbox_billing_now($1) - paused_at) ELSE trial_ends_at END,
         paused_at = NULL, resume_at = NULL
       WHERE merchant_id = $1 AND id = $2
         AND ($3::uuid IS NULL OR customer_id = $3) AND NOT cancel_at_period_end AND status <> 'canceled' RETURNING ${subscriptionFields}`, [merchant, id, customer ?? null]);
@@ -72,10 +73,12 @@ export async function scheduleCancellationInTransaction(client: PoolClient, merc
 }
 
 async function resumeInTransaction(client: PoolClient, merchant: string, id: string, automatic: boolean) {
+  const shift = '(COALESCE(LEAST(resume_at, sandbox_billing_now($1)), sandbox_billing_now($1)) - paused_at)';
   const { rows: [subscription] } = await client.query<Subscription>(`
     UPDATE subscriptions SET
-      billing_anchor = billing_anchor + (COALESCE(LEAST(resume_at, sandbox_billing_now($1)), sandbox_billing_now($1)) - paused_at),
-      next_bill_at = next_bill_at + (COALESCE(LEAST(resume_at, sandbox_billing_now($1)), sandbox_billing_now($1)) - paused_at),
+      billing_anchor = billing_anchor + ${shift},
+      next_bill_at = next_bill_at + ${shift},
+      trial_ends_at = CASE WHEN trial_ends_at > paused_at THEN trial_ends_at + ${shift} ELSE trial_ends_at END,
       paused_at = NULL, resume_at = NULL
     WHERE merchant_id = $1 AND id = $2 AND paused_at IS NOT NULL
       AND (NOT $3 OR resume_at <= sandbox_billing_now($1)) RETURNING ${subscriptionFields}`, [merchant, id, automatic]);
@@ -159,12 +162,17 @@ export async function billSubscriptionOne(db: Pool, baseUrl: string, key: Buffer
       FROM subscriptions s JOIN plans p ON p.merchant_id = s.merchant_id AND p.id = s.plan_id
       LEFT JOIN charges c ON c.merchant_id = s.merchant_id AND c.id = s.current_charge_id
       CROSS JOIN LATERAL (
-        SELECT p.billing_mode = 'fixed' AND s.cancel_at_period_end AND (s.period_number > 0 OR p.trial_days > 0)
-          AND (s.cancel_requested_at IS NULL OR s.next_bill_at >= s.cancel_requested_at
-            OR (c.status = 'requires_review' AND (${heldCancellationDue}))) AS due
+        SELECT s.cancel_at_period_end AND (
+          (p.billing_mode = 'fixed' AND (s.period_number > 0 OR p.trial_days > 0)
+            AND s.next_bill_at <= sandbox_billing_now(s.merchant_id)
+            AND (s.cancel_requested_at IS NULL OR s.next_bill_at >= s.cancel_requested_at
+              OR (c.status = 'requires_review' AND (${heldCancellationDue}))))
+          OR (p.billing_mode = 'metered' AND s.period_number = 0
+            AND s.cancel_requested_at <= s.trial_ends_at AND s.trial_ends_at <= sandbox_billing_now(s.merchant_id))) AS due
       ) cancellation
-      WHERE s.paused_at IS NULL AND s.next_bill_at <= sandbox_billing_now(s.merchant_id)
-        AND (cancellation.due OR (s.dunning_at IS NULL AND c.status IS DISTINCT FROM 'requires_review'))
+      WHERE s.paused_at IS NULL AND s.status <> 'canceled'
+        AND (cancellation.due OR (s.next_bill_at <= sandbox_billing_now(s.merchant_id)
+          AND s.dunning_at IS NULL AND c.status IS DISTINCT FROM 'requires_review'))
       ORDER BY s.next_bill_at, s.id LIMIT 1 FOR UPDATE OF s SKIP LOCKED`);
     if (!job) return false;
     if (job.cancel_due) {

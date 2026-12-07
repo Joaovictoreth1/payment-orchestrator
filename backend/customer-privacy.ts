@@ -6,7 +6,7 @@ export const customerFields = 'id, name, email, document, tax_id, tags, metadata
 
 const linkedRecords = {
   payments: "SELECT id, kind, amount_cents, method, provider, status, refunded_cents, payer_email, tags, metadata, created_at FROM charges",
-  subscriptions: "SELECT id, plan_id, status, created_at, canceled_at FROM subscriptions",
+  subscriptions: "SELECT id, plan_id, status, created_at, canceled_at, trial_ends_at FROM subscriptions",
   quotes: "SELECT id, description, amount_cents, created_at, charge_id FROM billing_quotes",
   credit_notes: "SELECT id, description, amount_cents, remaining_cents, created_at FROM credit_notes",
   saved_cards: "SELECT id, fixture, created_at, revoked_at FROM saved_cards",
@@ -75,6 +75,9 @@ export function anonymizeCustomer(db: Pool, merchant: string, id: string, actor:
       AND c.merchant_id = $1 AND c.customer_id = $2 AND e.sent_at IS NULL AND e.sending_at IS NULL
       AND (e.id IN ('receipt:' || c.id, 'invoice-overdue:' || c.id, 'dunning:failed:' || c.id, 'dunning:review:' || c.id, 'checkout-recovery:' || c.id)
         OR (e.id LIKE 'dunning:retry:%' AND split_part(e.id, ':', 4) = c.id::text))`, args);
+    await client.query(`DELETE FROM email_outbox e USING subscriptions s
+      WHERE (e.merchant_id, e.trial_subscription_id) = (s.merchant_id, s.id)
+        AND s.merchant_id = $1 AND s.customer_id = $2 AND e.sent_at IS NULL AND e.sending_at IS NULL`, args);
     await audit(client, merchant, actor, 'customer.anonymized', id);
     return { item };
   });

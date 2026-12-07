@@ -1462,18 +1462,21 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         return send(res, 200, paginated(rows, paging));
       }
       if (method === 'POST' && !id && collection === 'plans') {
-        const input = await json(req, ['name', 'amount_cents', 'interval', 'trial_days', 'billing_mode']);
+        const input = await json(req, ['name', 'amount_cents', 'interval', 'trial_days', 'trial_reminder_days', 'billing_mode']);
         const name = string(string(input.name, 'name', 120).trim(), 'name', 120);
         const { amount_cents: amount, interval, trial_days: days = 0, billing_mode: billing = 'fixed' } = input;
         if (billing !== 'fixed' && billing !== 'metered') throw new ApiError(400, 'Invalid billing mode');
         if (typeof amount !== 'number' || !Number.isInteger(amount) || amount < 1 || amount > 100_000_000) throw new ApiError(400, 'Invalid amount_cents');
         if (interval !== 'month' && interval !== 'year') throw new ApiError(400, 'Invalid interval');
         if (typeof days !== 'number' || !Number.isInteger(days) || days < 0 || days > 365) throw new ApiError(400, 'Invalid trial_days');
+        const reminder = input.trial_reminder_days === undefined ? (days ? Math.min(days, 3) : null) : input.trial_reminder_days;
+        if (reminder !== null && (typeof reminder !== 'number' || !Number.isInteger(reminder) || reminder < 1 || reminder > days))
+          throw new ApiError(400, 'Reminder must be within the free trial');
         const { rows: [plan] } = await transaction(db, async (client) => {
           await authorizeGranted(client);
           return client.query(`
-          INSERT INTO plans (id, merchant_id, name, amount_cents, interval, trial_days, billing_mode) VALUES ($1, $2, $3, $4, $5, $6, $7)
-          RETURNING ${planFields}`, [randomUUID(), merchant, name, amount, interval, days, billing]);
+          INSERT INTO plans (id, merchant_id, name, amount_cents, interval, trial_days, billing_mode, trial_reminder_days)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING ${planFields}`, [randomUUID(), merchant, name, amount, interval, days, billing, reminder]);
         });
         return send(res, 201, plan);
       }
