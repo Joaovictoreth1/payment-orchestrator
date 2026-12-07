@@ -548,4 +548,35 @@ export const migrations = [
   { version: 1015, sql: `
   ALTER TABLE invite_mail_quota ADD COLUMN emailed boolean NOT NULL DEFAULT true;
   ` },
+  { version: 1016, sql: `
+  ALTER TABLE api_keys DROP CONSTRAINT api_keys_scopes,
+    ADD CONSTRAINT api_keys_scopes CHECK (scopes IS NULL OR (cardinality(scopes) > 0
+      AND scopes <@ ARRAY['read','charges:write','refunds:write','customers:write','billing:write','webhooks:read',
+        'payouts:write','disputes:write','recipients:write','catalog:write']::text[]));
+  CREATE TABLE catalog_products (
+    id uuid PRIMARY KEY, merchant_id uuid NOT NULL REFERENCES merchants ON DELETE CASCADE,
+    name text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 120),
+    description text NOT NULL CHECK (char_length(description) <= 1000),
+    created_at timestamptz NOT NULL DEFAULT now(), archived_at timestamptz,
+    UNIQUE (merchant_id, id)
+  );
+  CREATE INDEX catalog_products_merchant_created ON catalog_products (merchant_id, created_at DESC, id DESC);
+  CREATE TABLE catalog_prices (
+    id uuid PRIMARY KEY, merchant_id uuid NOT NULL, product_id uuid NOT NULL,
+    amount_cents integer NOT NULL CHECK (amount_cents BETWEEN 1 AND 100000000),
+    currency text NOT NULL CHECK (currency IN ('BRL', 'USD', 'EUR')),
+    created_at timestamptz NOT NULL DEFAULT now(), archived_at timestamptz,
+    FOREIGN KEY (merchant_id, product_id) REFERENCES catalog_products (merchant_id, id) ON DELETE CASCADE,
+    UNIQUE (merchant_id, id)
+  );
+  CREATE INDEX catalog_prices_product_created ON catalog_prices (merchant_id, product_id, created_at DESC, id DESC);
+  CREATE INDEX catalog_prices_merchant_created ON catalog_prices (merchant_id, created_at DESC, id DESC);
+  CREATE TABLE catalog_requests (
+    merchant_id uuid NOT NULL REFERENCES merchants ON DELETE CASCADE,
+    resource text NOT NULL CHECK (resource IN ('catalog-products', 'catalog-prices')),
+    request_key text NOT NULL, request_hash text NOT NULL,
+    response jsonb NOT NULL,
+    PRIMARY KEY (merchant_id, resource, request_key)
+  );
+  ` },
 ];

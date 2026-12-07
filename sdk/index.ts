@@ -44,6 +44,18 @@ export function createPaymentClient({ baseUrl, apiKey, fetch: send = globalThis.
     return (response.status === 204 ? undefined : await response.json()) as Result<K>;
   }
   return {
+    catalogProducts: {
+      list: (page?: Page) => request('GET catalog-products', { page }),
+      get: (id: string) => request('GET catalog-products/{id}', { id }),
+      create: (body: Body<'POST catalog-products'>, key: string) => request('POST catalog-products', { body, key }),
+      archive: (id: string) => request('DELETE catalog-products/{id}', { id }),
+    },
+    catalogPrices: {
+      list: (page?: Page) => request('GET catalog-prices', { page }),
+      get: (id: string) => request('GET catalog-prices/{id}', { id }),
+      create: (body: Body<'POST catalog-prices'>, key: string) => request('POST catalog-prices', { body, key }),
+      archive: (id: string) => request('DELETE catalog-prices/{id}', { id }),
+    },
     charges: {
       list: (page?: Page) => request('GET charges', { page }),
       get: (id: string) => request('GET charges/{id}', { id }),

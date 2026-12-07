@@ -388,6 +388,57 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
     const readHistory = await (await request(`/api/v1/customers/${customer.id}`, { key: readKey.key })).json();
     assert.equal(readHistory.charges.items.length, 2);
     assert(readHistory.charges.items.every((item: { checkout_url: string | null }) => item.checkout_url === null));
+    await t.test('catalog keeps scoped writes, stable replays, and tenant isolation', async () => {
+      const createProduct = (name: string, key = aKey.key) => request('/api/v1/catalog-products', {
+        key, body: { name }, idempotency: 'product',
+      });
+      const results = await Promise.all([createProduct('Tote'), createProduct('Tote')]);
+      assert.deepEqual(results.map((response) => response.status).sort(), [200, 201]);
+      const [product, replay] = await Promise.all(results.map((response) => response.json()));
+      assert.deepEqual(replay, product);
+      assert.equal((await createProduct('Other')).status, 409);
+      assert.equal((await createProduct('Tote', readKey.key)).status, 403);
+      const createPrice = (currency: string, key = aKey.key) => request('/api/v1/catalog-prices', {
+        key, body: { product_id: product.id, amount_cents: 1250, currency }, idempotency: currency,
+      });
+      assert.equal((await createPrice('USD', bKey.key)).status, 404);
+      assert.equal((await createPrice('GBP')).status, 400);
+      for (const currency of ['BRL', 'USD', 'EUR']) {
+        const response = await createPrice(currency);
+        assert.equal(response.status, 201);
+        const price = await response.json();
+        assert.equal(price.currency, currency);
+        assert.equal((await request(`/api/v1/catalog-prices/${price.id}`, { key: bKey.key })).status, 404);
+      }
+      const productPath = `/api/v1/catalog-products/${product.id}`;
+      assert.equal((await request(productPath, { key: bKey.key, method: 'DELETE' })).status, 404);
+      const writeKeyResponse = await request('/dashboard/v1/api-keys', {
+        cookie: a.cookie, body: { name: 'Catalog writer', scopes: ['catalog:write'] },
+      });
+      assert.equal(writeKeyResponse.status, 201);
+      const writeKey = (await writeKeyResponse.json()).key;
+      assert.equal((await request(productPath, { key: writeKey })).status, 403);
+      for (let i = 0; i < 2; i++) {
+        assert.equal((await request(productPath, { key: writeKey, method: 'DELETE' })).status, 204);
+      }
+      assert.ok((await (await request(productPath, { key: readKey.key })).json()).archived_at);
+      assert.equal((await createPrice('USD')).status, 200);
+      assert.equal((await request('/api/v1/catalog-prices', {
+        key: aKey.key, body: { product_id: product.id, amount_cents: 500, currency: 'USD' }, idempotency: 'late',
+      })).status, 404);
+      const page = await (await request('/api/v1/catalog-prices?limit=1', { key: readKey.key })).json();
+      assert.equal(page.items.length, 1);
+      assert.equal(page.next_offset, 1);
+      const { rows } = await db.query(`
+        SELECT action FROM audit_log WHERE merchant_id = $1 AND target_id = $2 ORDER BY action
+      `, [a.id, product.id]);
+      assert.deepEqual(rows.map(({ action }) => action), ['catalog.product.archived', 'catalog.product.created']);
+      const { rows: deliveries } = await db.query(`
+        SELECT payload::jsonb->>'type' AS type FROM webhook_deliveries
+        WHERE endpoint_id = $1 AND payload::jsonb->'data'->>'id' = $2 AND charge_id IS NULL ORDER BY type
+      `, [endpoint.id, product.id]);
+      assert.deepEqual(deliveries.map(({ type }) => type), ['catalog.product.archived', 'catalog.product.created']);
+    });
     assert.equal((await request(`/dashboard/v1/webhook-endpoints/${endpoint.id}`, { cookie: a.cookie, method: 'DELETE' })).status, 204);
     assert.equal((await request(resendPath, { cookie: a.cookie, method: 'POST' })).status, 409);
     assert.equal((await request(`/dashboard/v1/api-keys/${aKey.id}`, { cookie: a.cookie, method: 'DELETE' })).status, 204);

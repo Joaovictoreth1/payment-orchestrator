@@ -20,6 +20,10 @@ async function collect(path, signal) {
 }
 
 export async function loadScreen(screen, signal) {
+  if (screen === 'catalog') {
+    const [products, prices] = await Promise.all([collect('catalog-products', signal), collect('catalog-prices', signal)]);
+    return { products: products.items, prices: prices.items, truncated: products.truncated || prices.truncated };
+  }
   if (screen === 'ledger') {
     const [entries, balance, reports] = await Promise.all([collect('balance-entries', signal), api('balance', { signal }), api('report-settings', { signal })]);
     return { ...entries, balance, reports };

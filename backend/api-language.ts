@@ -1,6 +1,10 @@
 import type { Language } from './language.ts';
 
 export const apiPortuguese: Readonly<Record<string, string>> = {
+  'Active product not found': 'Produto ativo não encontrado.',
+  'Invalid currency': 'Moeda inválida.',
+  'Invalid description': 'Descrição inválida.',
+  'Invalid product_id': 'ID do produto inválido (product_id).',
   '2FA already enabled': 'A autenticação em dois fatores já está ativa.',
   'A new authentication code is required or the code is invalid.': 'Código inválido ou necessário. Use um código novo.',
   'Admin or owner role required': 'É necessário ter a função de administrador ou proprietário.',

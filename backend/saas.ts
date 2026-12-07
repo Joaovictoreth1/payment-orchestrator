@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import type { Pool, PoolClient } from 'pg';
 import { apiScopes, authenticateKey, authenticateSession, createApiKey, digest, login, session, signup, type ApiScope, type Role } from './auth.ts';
 import { brandBadge, brandStyles, readBranding, readableBrandText, saveBranding, validateBranding } from './branding.ts';
+import { archiveCatalog, createPrice, createProduct, isCatalogCurrency, listCatalog, readCatalog } from './catalog.ts';
 import { applyResult, createCharge, publicCharge, reviewCharge, type Charge, type Providers } from './charges.ts';
 import { couponCode, couponFields, saveCoupon } from './coupons.ts';
 import { transaction } from './db.ts';
@@ -502,6 +503,50 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       return send(res, 200, await reportSettings(db, merchant));
     }
     if (id !== undefined && !uuid.test(id)) throw new ApiError(404, 'Not found');
+    if ((collection === 'catalog-products' || collection === 'catalog-prices') && !rest.length) {
+      if (method === 'GET') {
+        if (id) {
+          const item = await readCatalog(db, merchant, collection, id);
+          if (!item) throw new ApiError(404, 'Not found');
+          return send(res, 200, item);
+        }
+        const paging = page(searchParams);
+        const { rows } = await listCatalog(db, merchant, collection, paging.limit + 1, paging.offset);
+        return send(res, 200, paginated(rows, paging));
+      }
+      const authorize = async (client: PoolClient) => {
+        if (auth) await requireIntegrationWriter(client, merchant, auth.user_id);
+      };
+      if (method === 'POST' && !id) {
+        const key = req.headers['idempotency-key'];
+        if (typeof key !== 'string' || !/^[\w.:-]{1,128}$/.test(key)) throw new ApiError(400, 'Valid Idempotency-Key required');
+        const result = await (async () => {
+          if (collection === 'catalog-products') {
+            const body = await json(req, ['name', 'description']);
+            const name = string(body.name, 'name', 120).trim();
+            if (!name) throw new ApiError(400, 'Invalid name');
+            const description = body.description === undefined ? '' : string(body.description, 'description', 1000, 0).trim();
+            return createProduct(db, merchant, key, { name, description }, actor, authorize);
+          }
+          const body = await json(req, ['product_id', 'amount_cents', 'currency']);
+          const product = body.product_id;
+          if (typeof product !== 'string' || !uuid.test(product)) throw new ApiError(400, 'Invalid product_id');
+          const amount = body.amount_cents;
+          if (typeof amount !== 'number' || !Number.isInteger(amount) || amount < 1 || amount > 100_000_000) {
+            throw new ApiError(400, 'Invalid amount_cents');
+          }
+          if (!isCatalogCurrency(body.currency)) throw new ApiError(400, 'Invalid currency');
+          return createPrice(db, merchant, key, { product_id: product.toLowerCase(), amount_cents: amount, currency: body.currency }, actor, authorize);
+        })();
+        if (result.error === 'missing') throw new ApiError(404, 'Active product not found');
+        if (result.error === 'conflict') throw new ApiError(409, 'Idempotency key already used with another request');
+        return send(res, result.created ? 201 : 200, result.item);
+      }
+      if (method === 'DELETE' && id) {
+        if (!await archiveCatalog(db, merchant, collection, id, actor, authorize)) throw new ApiError(404, 'Not found');
+        return send(res, 204, null);
+      }
+    }
     if (resource === 'revenue' && method === 'GET') return send(res, 200, await revenueAnalytics(db, merchant));
     if (resource === 'recipients' && method === 'GET') {
       const paging = page(searchParams);

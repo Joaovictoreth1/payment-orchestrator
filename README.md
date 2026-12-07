@@ -50,6 +50,16 @@ Em **Configurações → Autenticação em dois fatores**, digite a senha atual,
 
 Para consumir a API a partir de Node.js, veja o [SDK TypeScript](sdk/README.md).
 
+### Catálogo
+
+Gerencie produtos e preços na área **Catálogo** do painel ou nos recursos
+`/api/v1/catalog-products` e `/api/v1/catalog-prices`. A criação usa
+`Idempotency-Key`; para chaves com escopo, use `read` para consultas e
+`catalog:write` para criar ou arquivar itens. Um preço tem o ID do produto,
+`amount_cents` em unidades menores e a moeda `BRL`, `USD` ou `EUR`.
+Arquivar preserva o histórico e impede cadastrar novos preços no produto
+arquivado. As moedas do catálogo não alteram a moeda das cobranças.
+
 ### Saldo e saques sandbox
 
 `GET /api/v1/balance` retorna centavos disponíveis e pendentes como strings inteiras; `GET /api/v1/balance-entries` lista o extrato paginado. Cada lançamento tem uma contrapartida de mesmo valor e sinal oposto. Capturas, tarifas e reembolsos aprovados são lançados na própria transação da cobrança. Cobranças do provedor integrado não entram no saldo sandbox.

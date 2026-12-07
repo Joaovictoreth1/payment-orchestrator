@@ -3,6 +3,7 @@ import { createElement, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { api, loadScreen } from './dashboard-api.jsx';
 import { ApiReference } from './dashboard-api-reference.jsx';
+import { Catalog } from './dashboard-catalog.jsx';
 import { CustomerDetails, Customers } from './dashboard-customers.jsx';
 import { CouponForm, Coupons } from './dashboard-coupons.jsx';
 import { emptyFilters, readDashboardUrl, validateAccess, writeDashboardUrl } from './dashboard-data.ts';
@@ -22,7 +23,7 @@ import './dashboard.css';
 
 const navigation = [
   [message('OPERATIONS'), [['overview', message('Overview'), 'grid'], ['revenue', message('Revenue'), 'grid'], ['charges', message('Payments'), 'wallet'], ['payment-links', message('Payment links'), 'link'], ['customers', message('Customers'), 'people'],
-    ['plans', message('Plans'), 'list'], ['subscriptions', message('Subscriptions'), 'wallet'], ['coupons', message('Coupons'), 'list'],
+    ['catalog', message('Catalog'), 'list'], ['plans', message('Plans'), 'list'], ['subscriptions', message('Subscriptions'), 'wallet'], ['coupons', message('Coupons'), 'list'],
     ['ledger', message('Balance and statement'), 'wallet'], ['recipients', message('Recipients'), 'people'], ['disputes', message('Disputes'), 'list'], ['risk-rules', message('Risk'), 'list']]],
   [message('DEVELOPER'), [['quickstart', message('Quickstart'), 'start'], ['api-reference', message('API reference'), 'start'], ['api-keys', message('API keys'), 'key'],
     ['webhook-endpoints', 'Webhooks', 'webhook'], ['webhook-deliveries', message('Deliveries'), 'list']]],
@@ -244,7 +245,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
   function show(value) { setError(''); setModal(value); }
   async function run(action) {
     setBusy(true); setError('');
-    try { await action(); } catch (failure) {
+    try { return await action(); } catch (failure) {
       if (failure.code === 'merchant_context_changed') location.replace('/app');
       else setError(failure.message);
     } finally { setBusy(false); }
@@ -420,6 +421,18 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
         {data && screen === 'branding' && owner && createElement(Branding, { data, busy, onSave: (data) => run(async () => {
           await write('branding', { method: 'PUT', data }); reload(); notify(message('Checkout branding saved.'));
         }) })}
+        {data && screen === 'catalog' && createElement(Catalog, { data, busy, canWrite,
+          onCreate: (resource, input, key) => run(async () => {
+            await write(resource, { method: 'POST', data: input, key });
+            reload();
+            notify(message('Catalog item created.'));
+            return true;
+          }),
+          onArchive: (resource, id) => run(async () => {
+            await write(`${resource}/${id}`, { method: 'DELETE' });
+            reload();
+            notify(message('Catalog item archived.'));
+          }) })}
         {data && ['plans', 'subscriptions'].includes(screen) && createElement(Billing, { key: screen, screen, data, busy,
           onCharge: (id) => navigate(() => ({ screen: 'charges', filters: emptyFilters, page: 0, selected: id }), true),
           onCreate: canWrite ? () => show({ kind: 'billing', title: screen === 'plans' ? message('New plan') : message('New subscription') }) : null,
@@ -507,7 +520,8 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
         {keys ? <><label>{message('Key name')}<input name="name" required maxLength={80} /></label>
           <fieldset><legend>{message('Permissions')}</legend>{[['read', message('Read')], ['charges:write', message('Payments and links')], ['refunds:write', message('Refunds')],
             ['customers:write', message('Customers')], ['billing:write', message('Plans, subscriptions and coupons')], ['webhooks:read', message('View webhooks')],
-            ['payouts:write', message('Sandbox payouts')], ['disputes:write', message('Sandbox disputes')], ['recipients:write', message('Sandbox recipients')]].map(([scope, label]) =>
+            ['payouts:write', message('Sandbox payouts')], ['disputes:write', message('Sandbox disputes')], ['recipients:write', message('Sandbox recipients')],
+            ['catalog:write', message('Catalog management')]].map(([scope, label]) =>
             <label key={scope}><input type="checkbox" name="scope" value={scope} defaultChecked={scope === 'read'} /> {label}</label>)}</fieldset>
           <label>{message('Expiration (optional, local time)')}<input type="datetime-local" name="expires_at" /></label></>
           : <label>{message('HTTPS endpoint URL')}<input name="url" type="url" required maxLength={2048} /></label>}

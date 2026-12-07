@@ -1,4 +1,5 @@
 import type { ApiScope } from './auth.ts';
+import { catalogCurrencies } from './catalog.ts';
 
 const amount = { type: 'integer', minimum: 1, maximum: 100_000_000 };
 const id = { type: 'string', format: 'uuid' };
@@ -32,7 +33,12 @@ const customer = shape({ name: { type: 'string', maxLength: 120 }, email: { type
   document: nullable({ type: 'string', maxLength: 40 }) }, ['name', 'email']);
 const plan = shape({ name: { type: 'string', maxLength: 120 }, amount_cents: amount, interval: { enum: ['month', 'year'] },
   trial_days: { type: 'integer', minimum: 0, maximum: 365, default: 0 } }, ['name', 'amount_cents', 'interval']);
+const catalogProduct = shape({ name: { ...text, minLength: 1, maxLength: 120 }, description: { ...text, maxLength: 1000 } }, ['name']);
+const catalogPrice = shape({ product_id: id, amount_cents: amount, currency: { enum: catalogCurrencies } }, ['product_id', 'amount_cents', 'currency']);
+const catalogLifecycle = { id, created_at: timestamp, archived_at: nullable(timestamp) };
 const schemas = {
+  CatalogProduct: shape({ ...catalogLifecycle, ...catalogProduct.properties }, ['id', 'name', 'description', 'created_at', 'archived_at']),
+  CatalogPrice: shape({ ...catalogLifecycle, ...catalogPrice.properties }, ['id', 'product_id', 'amount_cents', 'currency', 'created_at', 'archived_at']),
   Balance: shape({ available_cents: text, pending_cents: text, currency: { const: 'BRL' } }, ['available_cents', 'pending_cents', 'currency']),
   BalanceEntry: shape({ id: text, kind: { enum: ['capture', 'fee', 'refund', 'dispute', 'dispute_reversal', 'payout', 'split', 'split_refund', 'split_dispute', 'split_dispute_reversal'] },
     source_id: id, charge_id: nullable(id), amount_cents: { type: 'integer' }, counter_account: text,
@@ -84,6 +90,15 @@ const coupon = shape({ code: { ...text, pattern: '^[A-Za-z0-9_-]{1,40}$' }, kind
   expires_at: nullable(timestamp) }, ['code', 'kind', 'value']);
 export const publicRoutes: Route[] = [
   { method: 'GET', resource: 'openapi.json', summary: 'Consultar a especificação', output: { type: 'object' }, anonymous: true },
+  ...([
+    ['catalog-products', 'CatalogProduct', catalogProduct],
+    ['catalog-prices', 'CatalogPrice', catalogPrice],
+  ] as const).flatMap(([resource, schema, input]): Route[] => [
+    { method: 'GET', resource, summary: 'Listar itens do catálogo', output: paged(ref(schema)), paging: true },
+    { method: 'GET', resource: `${resource}/{id}`, summary: 'Consultar item do catálogo', output: ref(schema) },
+    { method: 'POST', resource, summary: 'Criar item do catálogo', input, output: ref(schema), codes: [200, 201], idempotency: true },
+    { method: 'DELETE', resource: `${resource}/{id}`, summary: 'Arquivar item do catálogo', output: {}, codes: [204] },
+  ]),
   { method: 'GET', resource: 'balance', summary: 'Consultar saldo sandbox', output: ref('Balance') },
   { method: 'GET', resource: 'revenue', summary: 'Consultar receita sandbox e métricas de assinaturas', output: ref('Revenue') },
   { method: 'GET', resource: 'balance-entries', summary: 'Consultar extrato sandbox', output: paged(ref('BalanceEntry')), paging: true },
@@ -143,6 +158,7 @@ export function scopeFor(route: Route): ApiScope {
   if (route.resource === 'payouts') return 'payouts:write';
   if (route.resource === 'recipients') return 'recipients:write';
   const resource = route.resource.split('/')[0];
+  if (resource === 'catalog-products' || resource === 'catalog-prices') return 'catalog:write';
   if (resource === 'disputes' || route.resource.endsWith('/disputes')) return 'disputes:write';
   if (resource === 'charges' || resource === 'payment-links') return 'charges:write';
   if (resource === 'customers') return 'customers:write';
