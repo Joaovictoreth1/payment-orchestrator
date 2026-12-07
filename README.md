@@ -100,6 +100,15 @@ Se o pagamento restante for recusado, inclusive após análise de risco, o
 crédito volta ao saldo do cliente; a cobrança recusada permanece no histórico.
 Créditos não se aplicam a cobranças avulsas nem assinaturas.
 
+### Atividade da equipe e uso de chaves
+
+Proprietários e administradores podem consultar convites, mudanças de função
+e remoções na aba **Atividade da equipe**. A lista usa o histórico de auditoria
+sem expor endereços IP. Na aba **Chaves de API**, cada chave tem um gráfico
+dos últimos 30 dias UTC, com contagens de requisições autenticadas e erros
+HTTP (status 400 ou superior). As contagens por chave começam após a migração;
+requisições antigas não são atribuídas retroativamente.
+
 ### Faturas hospedadas sandbox
 
 Um proprietário ou administrador pode criar um link de fatura no detalhe da

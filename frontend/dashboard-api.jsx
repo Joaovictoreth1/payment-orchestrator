@@ -20,6 +20,7 @@ async function collect(path, signal) {
 }
 
 export async function loadScreen(screen, signal) {
+  if (screen === 'team-activity') return api('team-activity?limit=25', { signal });
   if (screen === 'quotes') {
     const [quotes, credits, customers] = await Promise.all([collect('quotes', signal), collect('credit-notes', signal), collect('customers', signal)]);
     return { quotes: quotes.items, credits: credits.items, customers: customers.items,

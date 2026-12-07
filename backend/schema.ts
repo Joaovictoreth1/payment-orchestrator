@@ -728,4 +728,9 @@ export const migrations = [
   );
   CREATE INDEX hosted_invoices_overdue ON hosted_invoices (due_at, merchant_id, charge_id) WHERE reminder_queued_at IS NULL;
   ` },
+  { version: 1026, sql: `
+  ALTER TABLE api_request_logs ADD COLUMN api_key_id uuid;
+  CREATE INDEX api_request_logs_key_usage ON api_request_logs (merchant_id, api_key_id, created_at)
+    WHERE api_key_id IS NOT NULL;
+  ` },
 ];

@@ -31,7 +31,7 @@ export const collectionPageSize = 100;
 const collectionLimit = 1000;
 
 const screens = ['overview', 'revenue', 'charges', 'payment-links', 'customers', 'catalog', 'quotes', 'plans', 'subscriptions', 'coupons', 'ledger', 'recipients', 'disputes', 'branding', 'risk-rules', 'quickstart',
-  'api-reference', 'api-keys', 'webhook-endpoints', 'webhook-deliveries', 'api-request-logs', 'csv-exports', 'members', 'audit-log', 'notifications', 'settings'];
+  'api-reference', 'api-keys', 'webhook-endpoints', 'webhook-deliveries', 'api-request-logs', 'csv-exports', 'members', 'team-activity', 'audit-log', 'notifications', 'settings'];
 const paymentScreen = (screen: string) => screen === 'charges' || screen === 'payment-links';
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const filterKeys = Object.keys(emptyFilters) as (keyof typeof emptyFilters)[];

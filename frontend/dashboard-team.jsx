@@ -57,6 +57,19 @@ const actions = {
   'member.role.owner': message('Changed to owner'), 'member.role.admin': message('Changed to admin'), 'member.role.viewer': message('Changed to viewer'),
 };
 
+export function TeamActivity({ data }) {
+  return <section className="panel records">
+    <div className="section-header"><div><h2>{message('Recent team changes')}</h2>
+      <p className="muted">{message('Invitations, role changes, and removed members.')}</p></div></div>
+    {data.items.length ? <ul className="integration-list">{data.items.map((row) => <li key={row.id}>
+      <div><strong>{actions[row.action] ?? row.action}</strong>
+        <small>{row.actor_email ?? row.actor_id}</small>
+        <small>{message('Target:')} {row.target_id}</small></div>
+      <time dateTime={row.created_at}>{dateTime(row.created_at)}</time>
+    </li>)}</ul> : <p className="empty">{message('No team activity yet.')}</p>}
+  </section>;
+}
+
 export function AuditLog({ revision }) {
   const [filters, setFilters] = useState({ action: '', actor_id: '', offset: 0 });
   const [result, setResult] = useState(null);

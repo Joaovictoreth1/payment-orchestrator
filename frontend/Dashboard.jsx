@@ -10,7 +10,7 @@ import { CouponForm, Coupons } from './dashboard-coupons.jsx';
 import { emptyFilters, readDashboardUrl, validateAccess, writeDashboardUrl } from './dashboard-data.ts';
 import { TwoFactor } from './dashboard-2fa.jsx';
 import { FieldError, fieldErrorProps, focusInvalid, Skeleton, ToastStack } from './dashboard-feedback.jsx';
-import { ApiRequestLogs, Deliveries, Integrations, Payload } from './dashboard-integrations.jsx';
+import { ApiKeyUsage, ApiRequestLogs, Deliveries, Integrations, Payload } from './dashboard-integrations.jsx';
 import { Branding, Disputes, Ledger, Recipients } from './dashboard-ledger.jsx';
 import { Notifications } from './dashboard-notifications.jsx';
 import { Overview } from './dashboard-overview.jsx';
@@ -21,7 +21,7 @@ import { QuoteBilling } from './dashboard-quote-billing.jsx';
 import { RiskRules } from './dashboard-risk.jsx';
 import { SearchPalette, searchLabels } from './dashboard-search.jsx';
 import { Billing, BillingForm } from './dashboard-subscriptions.jsx';
-import { AuditLog, InviteAccess, RoleSelect, roles, Team } from './dashboard-team.jsx';
+import { AuditLog, InviteAccess, RoleSelect, roles, Team, TeamActivity } from './dashboard-team.jsx';
 import './dashboard.css';
 
 const navigation = [
@@ -31,7 +31,7 @@ const navigation = [
   [message('DEVELOPER'), [['quickstart', message('Quickstart'), 'start'], ['api-reference', message('API reference'), 'start'], ['api-keys', message('API keys'), 'key'],
     ['webhook-endpoints', 'Webhooks', 'webhook'], ['webhook-deliveries', message('Event explorer'), 'list'],
     ['api-request-logs', message('API request log'), 'list'], ['csv-exports', message('Scheduled CSV exports'), 'list']]],
-  [message('TEAM'), [['members', message('Team'), 'people'], ['audit-log', message('Audit log'), 'list']]],
+  [message('TEAM'), [['members', message('Team'), 'people'], ['team-activity', message('Team activity'), 'list'], ['audit-log', message('Audit log'), 'list']]],
   [message('PREFERENCES'), [['notifications', message('Notifications'), 'list'], ['settings', message('Settings'), 'settings'], ['branding', message('Checkout branding'), 'settings']]],
 ];
 const labels = Object.fromEntries(navigation.flatMap(([, items]) => items.map(([key, label]) => [key, label])));
@@ -163,7 +163,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
   const canWrite = merchant.role !== 'viewer';
   const owner = merchant.role === 'owner';
   const accessible = (entry) => (!['members', 'branding'].includes(entry) || owner)
-    && (!['audit-log', 'risk-rules', 'api-request-logs', 'csv-exports'].includes(entry) || canWrite);
+    && (!['team-activity', 'audit-log', 'risk-rules', 'api-request-logs', 'csv-exports'].includes(entry) || canWrite);
   const [mobile, setMobile] = useState(false);
   const [revision, setRevision] = useState(0);
   const [result, setResult] = useState(null);
@@ -198,7 +198,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
   }, []);
   useEffect(() => {
     if ((['members', 'branding'].includes(screen) && merchant.role !== 'owner')
-      || (['audit-log', 'risk-rules', 'api-request-logs', 'csv-exports'].includes(screen) && merchant.role === 'viewer')) return;
+      || (['team-activity', 'audit-log', 'risk-rules', 'api-request-logs', 'csv-exports'].includes(screen) && merchant.role === 'viewer')) return;
     const controller = new AbortController();
     loadScreen(screen, controller.signal).then((data) => {
       if (!controller.signal.aborted) setResult({ screen, data });
@@ -398,6 +398,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
           onReset: () => navigate((current) => ({ ...current, filters: emptyFilters, page: 0 })),
         })}
         {data && ['api-keys', 'webhook-endpoints'].includes(screen) && createElement(Integrations, { data, screen,
+          onUsage: canWrite ? (row) => show({ kind: 'key-usage', title: message('API key usage'), row }) : null,
           onCreate: canWrite ? () => show({ kind: 'integration', title: keys ? message('New API key') : message('New endpoint') }) : null,
           onRemove: canWrite ? (row) => show({ kind: 'confirm', title: keys ? message('Revoke key?') : message('Disable endpoint?'), row }) : null, onDeliveries: () => go('webhook-deliveries') })}
         {data && screen === 'webhook-deliveries' && createElement(Deliveries, { data, busy, open: (row) => show({ kind: 'payload', title: message('Delivery payload'), row }),
@@ -465,6 +466,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
           onInvite: () => show({ kind: 'invite-member', title: message('Invite member') }),
           onEdit: (row) => show({ kind: 'edit-member', title: message('Edit access'), row }) })}
         {data && screen === 'audit-log' && canWrite && createElement(AuditLog, { revision })}
+        {data && screen === 'team-activity' && canWrite && createElement(TeamActivity, { data })}
         {data && screen === 'risk-rules' && canWrite && createElement(RiskRules, { data, busy, onSave: (rules) => run(async () => {
           await write('risk-rules', { method: 'PUT', data: { rules } }); reload(); notify(message('Risk rules saved.'));
         }) })}
@@ -501,6 +503,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
     {activeModal && createElement(Dialog, { title: activeModal.title, drawer: ['detail', 'payment', 'payload'].includes(activeModal.kind), onClose: closeModal, busy },
       error && <p role="alert" className="notice error">{error}</p>,
       activeModal.kind === 'payment' && createElement(PaymentForm, { disabled: busy, onSubmit: submitPayment, customers: data?.customers, recipients: data?.recipients }),
+      activeModal.kind === 'key-usage' && canWrite && <ApiKeyUsage key={modal.row.id} id={modal.row.id} />,
       activeModal.kind === 'detail' && (selectedDetail?.row ? (screen === 'customers'
         ? createElement(CustomerDetails, { key: selected, row: selectedDetail.row, copy, busy,
           merchantId: merchant.id, managePortal: canWrite, onCardCharge: reload })

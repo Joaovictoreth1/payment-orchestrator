@@ -1,6 +1,38 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 
+test('dashboard shows team changes and API key usage counts', async ({ page }) => {
+  await page.goto('/app?signup=1&lang=en');
+  await page.getByLabel('Email', { exact: true }).fill(`analytics-${randomUUID()}@example.test`);
+  await page.getByLabel('Password', { exact: true }).fill('sandbox-password-123');
+  await page.getByRole('button', { name: 'Create account', exact: true }).click();
+  await page.getByRole('button', { name: 'Team', exact: true }).click();
+  await page.getByRole('button', { name: '+ Invite member' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Email', { exact: true }).fill(`invite-${randomUUID()}@example.test`);
+  await dialog.getByRole('button', { name: 'Create invitation' }).click();
+  await expect(dialog.getByRole('button', { name: 'Create invitation' })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Team activity', exact: true }).click();
+  await expect(page.getByText('Invitation created', { exact: true })).toBeVisible();
+  const merchant = await (await page.request.get('/dashboard/v1/me')).json();
+  const created = await page.request.post('/dashboard/v1/api-keys', {
+    headers: { 'X-Merchant-Id': merchant.id }, data: { name: 'Analytics test' },
+  });
+  expect(created.status()).toBe(201);
+  const { id, key } = await created.json();
+  expect((await page.request.get('/api/v1/customers', { headers: { Authorization: `Bearer ${key}` } })).status()).toBe(200);
+  await expect.poll(async () => {
+    const { days } = await (await page.request.get(`/dashboard/v1/api-keys/${id}/usage`)).json();
+    return days.at(-1).requests;
+  }).toBe(1);
+  await page.getByRole('button', { name: 'API keys', exact: true }).click();
+  await page.getByRole('button', { name: 'View key usage', exact: true }).click();
+  await expect(dialog.getByRole('img', { name: 'Daily API requests and errors' })).toBeVisible();
+  await dialog.getByText('View usage counts').click();
+  await expect(dialog.getByRole('row').nth(1).getByRole('cell').first()).toHaveText('1');
+});
+
 test('dashboard correlates authenticated API requests and resends a webhook from the event explorer', async ({ page }) => {
   await page.goto('/app?signup=1&lang=en');
   await page.getByLabel('Email', { exact: true }).fill(`logs-${randomUUID()}@example.test`);

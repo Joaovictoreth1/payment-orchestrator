@@ -1,5 +1,6 @@
 import { message } from './dashboard-language.ts';
-import { createElement, useState } from 'react';
+import { createElement, useEffect, useState } from 'react';
+import { api } from './dashboard-api.jsx';
 import { dateTime, Pager } from './dashboard-payments.jsx';
 
 const deliveryStatus = (row) => row.delivered_at ? message('Delivered') : row.disabled_at ? message('Disabled endpoint') : row.attempts >= 6 ? message('Exhausted') : message('Waiting');
@@ -53,7 +54,36 @@ export function Payload({ row, copy }) {
     <pre>{json}</pre><button className="secondary" onClick={() => copy(json)}>{message('Copy JSON')}</button></>;
 }
 
-export function Integrations({ screen, data, onCreate, onRemove, onDeliveries }) {
+export function ApiKeyUsage({ id }) {
+  const [result, setResult] = useState(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    api(`api-keys/${id}/usage`, { signal: controller.signal }).then((data) => {
+      if (!controller.signal.aborted) setResult(data);
+    }).catch((failure) => {
+      if (!controller.signal.aborted) setResult({ error: failure.message });
+    });
+    return () => controller.abort();
+  }, [id]);
+  if (result?.error) return <p className="notice error" role="alert">{result.error}</p>;
+  if (!result) return <p role="status">{message('Loading API key usage…')}</p>;
+  const max = Math.max(1, ...result.days.map(({ requests }) => requests));
+  return <div className="stack">
+    <p>{message('Counts since midnight UTC for each of the last 30 days.')}</p>
+    <svg viewBox="0 0 300 100" width="100%" role="img" aria-label={message('Daily API requests and errors')}>
+      {result.days.map(({ day, requests, errors }, i) => <g key={day}>
+        <rect x={i * 10 + 1} y={100 - 100 * requests / max} width="8" height={100 * requests / max} fill="currentColor" opacity="0.45" />
+        <rect x={i * 10 + 3} y={100 - 100 * errors / max} width="4" height={100 * errors / max} fill="currentColor" />
+      </g>)}
+    </svg>
+    <details><summary>{message('View usage counts')}</summary>
+      <table><thead><tr><th scope="col">{message('Date (UTC)')}</th><th scope="col">{message('Requests')}</th><th scope="col">{message('HTTP errors')}</th></tr></thead>
+        <tbody>{result.days.toReversed().map(({ day, requests, errors }) => <tr key={day}><th scope="row">{day}</th><td>{requests}</td><td>{errors}</td></tr>)}</tbody></table>
+    </details>
+  </div>;
+}
+
+export function Integrations({ screen, data, onCreate, onRemove, onDeliveries, onUsage }) {
   const keys = screen === 'api-keys';
   return <section className="panel records">
     <div className="section-header"><div><h2>{keys ? message('Test keys') : message('Registered destinations')}</h2>
@@ -67,7 +97,10 @@ export function Integrations({ screen, data, onCreate, onRemove, onDeliveries })
         <small>{keys && <><code>{row.prefix}…</code> · </>}{dateTime(row.created_at)}</small>
         {keys && <small>{row.scopes?.join(', ') ?? message('Full access')} · {row.expires_at ? `${message('Expires:')} ${dateTime(row.expires_at)}` : message('No expiration')}</small>}</div>
         <span className="pill">{expired && !row.revoked_at ? message('Expired key') : inactive ? message('Inactive') : message('Active key')}</span>
-        {onRemove && !inactive && <button className="secondary" onClick={() => onRemove(row)}>{keys ? message('Revoke') : message('Disable')}</button>}</li>;
+        <div className="actions">
+          {keys && onUsage && <button className="secondary" onClick={() => onUsage(row)}>{message('View key usage')}</button>}
+          {onRemove && !inactive && <button className="secondary" onClick={() => onRemove(row)}>{keys ? message('Revoke') : message('Disable')}</button>}
+        </div></li>;
     })}</ul> : <p className="empty">{keys ? message('No keys yet.') : message('No endpoints yet.')}</p>}
   </section>;
 }

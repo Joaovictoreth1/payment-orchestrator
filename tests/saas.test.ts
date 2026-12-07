@@ -723,6 +723,43 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
       await db.query('UPDATE merchant_members SET role = $1 WHERE user_id = $2 AND merchant_id = $3', ['viewer', b.id, b.id]);
       assert.equal((await request(path, { cookie: b.cookie })).status, 403);
     });
+    await t.test('usage and team activity are scoped to the merchant and restricted to writers', async () => {
+      const fresh = await makeKey(a.cookie);
+      const ownUsage = `/dashboard/v1/api-keys/${fresh.id}/usage`;
+      const activity = '/dashboard/v1/team-activity';
+      assert.equal((await request(ownUsage, { cookie: b.cookie })).status, 403);
+      assert.equal((await request(activity, { cookie: b.cookie })).status, 403);
+      assert.equal((await request(`/dashboard/v1/api-keys/${bKey.id}/usage`, { cookie: a.cookie })).status, 404);
+      assert.equal((await request('/api/v1/team-activity', { key: aKey.key })).status, 404);
+      const invite = await request('/dashboard/v1/invites', {
+        cookie: a.cookie, body: { email: `${randomUUID()}@example.com`, role: 'viewer' },
+      });
+      assert.equal(invite.status, 201);
+      const invited = await invite.json();
+      const { items: entries } = await (await request(activity, { cookie: a.cookie })).json();
+      assert.equal(entries[0].action, 'member.invited');
+      assert.equal(entries[0].target_id, invited.id);
+      assert.equal(entries[0].actor_email, a.credentials.email);
+      assert.equal('ip' in entries[0], false);
+      await db.query("UPDATE merchant_members SET role = 'admin' WHERE merchant_id = $1 AND user_id = $1", [b.id]);
+      assert.deepEqual((await (await request(activity, { cookie: b.cookie })).json()).items, []);
+      const [found, missing] = await Promise.all([
+        request(`/api/v1/customers/${customer.id}`, { key: fresh.key }),
+        request(`/api/v1/customers/${randomUUID()}`, { key: fresh.key }),
+      ]);
+      assert.deepEqual([found.status, missing.status], [200, 404]);
+      let days: { requests: number; errors: number }[] = [];
+      for (let i = 0; i < 30; i++) {
+        const usage = await request(ownUsage, { cookie: a.cookie });
+        assert.equal(usage.status, 200);
+        days = (await usage.json()).days;
+        if (days.reduce((sum, day) => sum + day.requests, 0) === 2) break;
+      }
+      assert.equal(days.length, 30);
+      assert.equal(days.reduce((sum, day) => sum + day.requests, 0), 2);
+      assert.equal(days.reduce((sum, day) => sum + day.errors, 0), 1);
+      await db.query("UPDATE merchant_members SET role = 'viewer' WHERE merchant_id = $1 AND user_id = $1", [b.id]);
+    });
     assert.equal((await request(resendPath, { cookie: a.cookie, method: 'POST' })).status, 409);
     await t.test('notifications honor personal preferences and isolate users and merchants', async () => {
       const list = async (cookie: string) => {

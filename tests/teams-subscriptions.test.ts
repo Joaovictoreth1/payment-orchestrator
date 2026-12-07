@@ -43,6 +43,7 @@ test('the served OpenAPI 3.1 document covers every registered public method and 
     assert.deepEqual(documented.filter((route) => route.includes(' /dashboard/v1/')).sort(), [
       'DELETE /dashboard/v1/csv-schedules/{id}',
       'DELETE /dashboard/v1/customers/{id}/portal/{linkId}',
+      'GET /dashboard/v1/api-keys/{id}/usage',
       'GET /dashboard/v1/api-request-logs',
       'GET /dashboard/v1/csv-exports',
       'GET /dashboard/v1/csv-exports/{id}',
@@ -52,6 +53,7 @@ test('the served OpenAPI 3.1 document covers every registered public method and 
       'GET /dashboard/v1/notifications',
       'GET /dashboard/v1/report-settings',
       'GET /dashboard/v1/search',
+      'GET /dashboard/v1/team-activity',
       'POST /dashboard/v1/csv-schedules',
       'POST /dashboard/v1/customers/{id}/portal',
       'POST /dashboard/v1/invoices/{id}/hosted',

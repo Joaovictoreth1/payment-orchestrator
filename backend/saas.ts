@@ -222,7 +222,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     return healthCheck;
   }
 
-  async function handle(req: IncomingMessage, res: ServerResponse, trackApi: (merchant: string, resource: string) => void) {
+  async function handle(req: IncomingMessage, res: ServerResponse, trackApi: (merchant: string, resource: string, key: string) => void) {
     if (!req.url?.startsWith('/')) throw new ApiError(404, 'Not found');
     const { pathname: path, searchParams } = new URL(req.url, baseUrl);
     const method = req.method;
@@ -458,7 +458,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       if (route.anonymous) return send(res, 200, openApi());
     }
     const keyAuth = dashboard ? undefined : await authenticateKey(db, credential);
-    if (route && keyAuth) trackApi(keyAuth.merchant_id, route.resource);
+    if (route && keyAuth) trackApi(keyAuth.merchant_id, route.resource, keyAuth.id);
     if (keyAuth && !await apiLimit(keyAuth.id, res)) throw limited();
     if (route && keyAuth?.scopes && !keyAuth.scopes.includes(scopeFor(route))) throw new ApiError(403, 'Insufficient API key scope', 'insufficient_scope');
     const auth = dashboard ? await authenticateSession(db, credential) : undefined;
@@ -603,6 +603,36 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         WHERE merchant_id = $1 AND created_at >= now() - interval '30 days'
         ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3
       `, [merchant, paging.limit + 1, paging.offset]);
+      return send(res, 200, paginated(rows, paging));
+    }
+    if (auth && collection === 'api-keys' && id && rest.join('/') === 'usage' && method === 'GET') {
+      if (viewer) throw new ApiError(403, 'Admin or owner role required');
+      if (!uuid.test(id)) throw new ApiError(404, 'Not found');
+      const { rows } = await db.query(`
+        WITH today AS (SELECT (now() AT TIME ZONE 'UTC')::date AS day),
+        days AS (SELECT day - n AS day FROM today CROSS JOIN generate_series(0, 29) n),
+        counts AS (
+          SELECT (created_at AT TIME ZONE 'UTC')::date AS day, count(*)::int AS requests,
+            count(*) FILTER (WHERE status >= 400)::int AS errors
+          FROM api_request_logs CROSS JOIN today
+          WHERE merchant_id = $1 AND api_key_id = $2 AND created_at >= ((today.day - 29)::timestamp AT TIME ZONE 'UTC')
+          GROUP BY 1
+        )
+        SELECT days.day::text AS day, COALESCE(counts.requests, 0) AS requests, COALESCE(counts.errors, 0) AS errors
+        FROM api_keys CROSS JOIN days LEFT JOIN counts USING (day)
+        WHERE api_keys.merchant_id = $1 AND api_keys.id = $2 ORDER BY days.day`, [merchant, id]);
+      if (!rows.length) throw new ApiError(404, 'Not found');
+      return send(res, 200, { days: rows });
+    }
+    if (auth && resource === 'team-activity' && method === 'GET') {
+      if (viewer) throw new ApiError(403, 'Admin or owner role required');
+      const paging = page(searchParams);
+      const { rows } = await db.query(`
+        SELECT a.id, a.action, a.actor_id, a.target_id, a.created_at, u.email AS actor_email
+        FROM audit_log a LEFT JOIN merchant_members m ON m.merchant_id = a.merchant_id AND m.user_id = a.actor_id
+        LEFT JOIN users u ON u.id = m.user_id
+        WHERE a.merchant_id = $1 AND a.actor_kind = 'user' AND a.action LIKE 'member.%'
+        ORDER BY a.id DESC LIMIT $2 OFFSET $3`, [merchant, paging.limit + 1, paging.offset]);
       return send(res, 200, paginated(rows, paging));
     }
     if (collection === 'quotes' || collection === 'credit-notes') {
@@ -1189,18 +1219,18 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     res.setHeader('X-Request-Id', requestId);
     if (secure) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
     const method = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'].includes(req.method ?? '') ? req.method : 'OTHER';
-    let api: { merchant: string; resource: string } | undefined;
+    let api: { merchant: string; resource: string; key: string } | undefined;
     res.once('finish', () => {
       const duration = performance.now() - start;
       metrics.observe(res.statusCode, duration / 1000);
       log?.({ event: 'request', request_id: requestId, method, status: res.statusCode, duration_ms: Math.round(duration) });
       if (api) void db.query(`
-        INSERT INTO api_request_logs (id, merchant_id, method, route, status, duration_ms)
-        VALUES ($1, $2, $3, $4, $5, $6)
-      `, [requestId, api.merchant, method, '/api/v1/' + api.resource, res.statusCode, Math.round(duration)])
+        INSERT INTO api_request_logs (id, merchant_id, method, route, status, duration_ms, api_key_id)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
+      `, [requestId, api.merchant, method, '/api/v1/' + api.resource, res.statusCode, Math.round(duration), api.key])
         .catch(() => log?.({ event: 'api_request_log_failed', request_id: requestId }));
     });
-    void handle(req, res, (merchant, resource) => { api = { merchant, resource }; }).catch((error: unknown) => {
+    void handle(req, res, (merchant, resource, key) => { api = { merchant, resource, key }; }).catch((error: unknown) => {
       req.resume();
       const dashboard = req.url?.startsWith('/dashboard/v1/');
       const localized = dashboard || req.url?.startsWith('/portal/') || req.url?.startsWith('/checkout/') || req.url?.startsWith('/hosted-invoice/');

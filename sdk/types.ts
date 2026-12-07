@@ -9,6 +9,8 @@ export interface Schemas {
   CatalogPrice: { id: string; created_at: string; archived_at: string | null; product_id: string; amount_cents: number; currency: "BRL" | "USD" | "EUR" };
   Balance: { available_cents: string; pending_cents: string; currency: "BRL" };
   HostedInvoice: { charge_id: string; due_at: string; reminder_queued_at: string | null; url: string };
+  ApiKeyUsageDay: { day: string; requests: number; errors: number };
+  TeamActivity: { id: string; action: string; actor_id: string; actor_email: string | null; target_id: string; created_at: string };
   BalanceEntry: { id: string; kind: "capture" | "fee" | "refund" | "dispute" | "dispute_reversal" | "payout" | "split" | "split_refund" | "split_dispute" | "split_dispute_reversal"; source_id: string; charge_id: string | null; amount_cents: number; counter_account: string; counter_cents: number; available_at: string; created_at: string };
   Payout: { id: string; amount_cents: number; currency: "BRL"; created_at: string };
   Recipient: { id: string; name: string; created_at: string; available_cents: string; pending_cents: string };

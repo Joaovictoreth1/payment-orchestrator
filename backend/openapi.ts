@@ -63,6 +63,10 @@ const schemas = {
   CatalogPrice: shape({ ...catalogLifecycle, ...catalogPrice.properties }, ['id', 'product_id', 'amount_cents', 'currency', 'created_at', 'archived_at']),
   Balance: shape({ available_cents: text, pending_cents: text, currency: { const: 'BRL' } }, ['available_cents', 'pending_cents', 'currency']),
   HostedInvoice: shape({ charge_id: id, due_at: timestamp, reminder_queued_at: nullable(timestamp), url: text }),
+  ApiKeyUsageDay: shape({ day: { ...text, format: 'date' }, requests: { type: 'integer' }, errors: { type: 'integer' } },
+    ['day', 'requests', 'errors']),
+  TeamActivity: shape({ id: text, action: text, actor_id: id, actor_email: nullable(text), target_id: text, created_at: timestamp },
+    ['id', 'action', 'actor_id', 'actor_email', 'target_id', 'created_at']),
   BalanceEntry: shape({ id: text, kind: { enum: ['capture', 'fee', 'refund', 'dispute', 'dispute_reversal', 'payout', 'split', 'split_refund', 'split_dispute', 'split_dispute_reversal'] },
     source_id: id, charge_id: nullable(id), amount_cents: { type: 'integer' }, counter_account: text,
     counter_cents: { type: 'integer' }, available_at: timestamp, created_at: timestamp }),
@@ -308,6 +312,16 @@ export function openApi() {
         { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100, default: 25 } },
         { name: 'offset', in: 'query', schema: { type: 'integer', minimum: 0, maximum: 1_000_000, default: 0 } },
       ]),
+  };
+  paths['/dashboard/v1/api-keys/{id}/usage'] = {
+    get: dashboardOperation('Consultar requisições e erros por dia UTC de uma chave (proprietário ou administrador)', 200,
+      shape({ days: { type: 'array', items: ref('ApiKeyUsageDay'), minItems: 30, maxItems: 30 } }, ['days']), [customerId]),
+  };
+  paths['/dashboard/v1/team-activity'] = {
+    get: dashboardOperation('Listar alterações de acesso à equipe (proprietário ou administrador)', 200, paged(ref('TeamActivity')), [
+      { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100, default: 25 } },
+      { name: 'offset', in: 'query', schema: { type: 'integer', minimum: 0, maximum: 1_000_000, default: 0 } },
+    ]),
   };
   paths['/dashboard/v1/search'] = {
     get: dashboardOperation('Buscar cobranças, links e clientes deste lojista', 200, ref('DashboardSearch'), [
