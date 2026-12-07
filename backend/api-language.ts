@@ -3,7 +3,8 @@ import type { Language } from './language.ts';
 export const apiPortuguese: Readonly<Record<string, string>> = {
   'Active product not found': 'Produto ativo não encontrado.',
   'Active price not found': 'Preço ativo não encontrado.',
-  'Checkout requires BRL prices': 'O checkout requer preços em BRL.',
+  'Cart prices must use one currency': 'Os preços do carrinho devem usar uma única moeda.',
+  'Pix requires BRL prices': 'Pix requer preços em BRL.',
   'Invalid cart': 'Carrinho inválido.',
   'Invalid export cadence': 'Frequência de exportação inválida.',
   'CSV schedule limit reached': 'Limite de agendamentos CSV atingido.',

@@ -67,11 +67,18 @@ Crie um checkout hospedado via `POST /api/v1/checkout-sessions` com
 {"method":"CARD","line_items":[{"price_id":"f318bf6f-3a1f-4fb3-b764-e72937642241","quantity":2}]}
 ```
 
-O carrinho aceita até 20 preços ativos em BRL, sem repetição, e de 1 a 100
+O carrinho aceita até 20 preços ativos da mesma moeda (BRL, USD ou EUR), sem repetição, e de 1 a 100
 unidades por preço. O checkout guarda uma cópia dos itens e o total é calculado
 no servidor. Abra a `checkout_url` retornada para simular o pagamento com
 cartão ou Pix. Trate essa URL como privada: quem a tiver pode simular o
 pagamento. Chaves somente de leitura não recebem a URL.
+
+Pix aceita apenas BRL. Para cartões, o total do carrinho é convertido ao
+centavo mais próximo (meios centavos arredondados para cima) usando taxas
+fixas de teste: USD 1 = BRL 5,00 e EUR 1 = BRL 5,50. A sessão registra
+`brl_cents_per_unit`, `settlement_amount_cents` e `settlement_currency`.
+A cobrança e o extrato usam o valor convertido em BRL; reembolsos também são
+expressos em BRL. Essas taxas não representam cotações de mercado.
 
 ### Saldo e saques sandbox
 

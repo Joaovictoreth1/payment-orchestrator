@@ -12,7 +12,7 @@ type CatalogRow = {
 };
 type Product = CatalogRow & { name: string; description: string };
 export const catalogCurrencies = ['BRL', 'USD', 'EUR'] as const;
-type Currency = typeof catalogCurrencies[number];
+export type Currency = typeof catalogCurrencies[number];
 type Price = CatalogRow & { product_id: string; amount_cents: number; currency: Currency };
 
 export function isCatalogCurrency(value: unknown): value is Currency {

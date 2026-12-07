@@ -7,7 +7,7 @@ import { apiScopes, authenticateKey, authenticateSession, createApiKey, digest, 
 import { brandBadge, brandStyles, escapeHtml, readBranding, readableBrandText, saveBranding, validateBranding } from './branding.ts';
 import { archiveCatalog, createPrice, createProduct, isCatalogCurrency, listCatalog, readCatalog } from './catalog.ts';
 import { applyResult, createCharge, publicCharge, reviewCharge, type Charge, type Providers } from './charges.ts';
-import { checkoutInput, checkoutLines, checkoutResponse, createCheckoutSession, listCheckoutSessions, readCheckoutSession } from './checkout-sessions.ts';
+import { checkoutCart, checkoutInput, checkoutResponse, createCheckoutSession, listCheckoutSessions, readCheckoutSession } from './checkout-sessions.ts';
 import { couponCode, couponFields, saveCoupon } from './coupons.ts';
 import { createSchedule, disableSchedule, downloadExport, listExports, listSchedules } from './csv-exports.ts';
 import { transaction } from './db.ts';
@@ -164,7 +164,7 @@ function authCookie(req: IncomingMessage) {
 }
 
 function checkout(res: ServerResponse, charge: Charge, brand: Awaited<ReturnType<typeof readBranding>>, language: Language,
-  lines?: Awaited<ReturnType<typeof checkoutLines>>) {
+  order?: Awaited<ReturnType<typeof checkoutCart>>) {
   const en = language === 'en';
   const amount = (charge.amount_cents / 100).toLocaleString(language, { style: 'currency', currency: 'BRL' });
   const messages = en ? { pending: 'Awaiting payment', processing: 'Preparing payment', approved: 'Payment approved', declined: 'Payment declined',
@@ -185,9 +185,9 @@ function checkout(res: ServerResponse, charge: Charge, brand: Awaited<ReturnType
     : boleto ? `<div class="stack checkout-payment"><p>${en ? 'Due date' : 'Vencimento'}: <time datetime="${boleto.due_date}">${boleto.due_date}</time> (UTC)</p>
       <label>${en ? 'Payment line' : 'Linha digitável'}<input readonly value="${boleto.digitable_line}"></label>
       <label>${en ? 'Barcode' : 'Código de barras'}<input readonly value="${boleto.barcode}"></label></div>` : '';
-  const cart = lines ? `<h2>${en ? 'Order items' : 'Itens do pedido'}</h2><ul>${lines.map((line) =>
+  const cart = order ? `<h2>${en ? 'Order items' : 'Itens do pedido'}</h2><ul>${order.line_items.map((line) =>
     `<li>${line.quantity} × ${escapeHtml(line.name)} · ${(line.unit_amount_cents / 100).toLocaleString(language,
-      { style: 'currency', currency: 'BRL' })}</li>`).join('')}</ul>` : '';
+      { style: 'currency', currency: order.currency })}</li>`).join('')}</ul>` : '';
   send(res, 200, `<!doctype html><html lang="${language}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title><link rel="stylesheet" href="/assets/dashboard.css">${brandStyles(brand)}<main class="saas-shell"><section class="panel stack">${languageLinks(language)}${brandBadge(brand)}<h1>${title}</h1><p>${en ? 'No real money will move.' : 'Nenhum dinheiro será movimentado.'}</p>${cart}<p>${amount} · ${{ PIX: 'Pix', CARD: en ? 'Card' : 'Cartão', BOLETO: 'Boleto' }[charge.method]}</p><p role="status">${messages[charge.status]}</p>${details}${buttons}</section></main></html>`, media.html, 'no-referrer', true);
 }
 
@@ -329,16 +329,16 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         "SELECT *, boleto_expires_at <= statement_timestamp() AS boleto_is_due FROM charges WHERE id = $1 AND provider = 'sandbox'", [checkoutId]);
       const charge = rows[0];
       if (!charge) throw new ApiError(404, 'Not found');
-      const [brand, lines] = await Promise.all([readBranding(db, charge.merchant_id), checkoutLines(db, charge.merchant_id, charge.id)]);
+      const [brand, order] = await Promise.all([readBranding(db, charge.merchant_id), checkoutCart(db, charge.merchant_id, charge.id)]);
       if (method === 'GET') {
         const display = charge.boleto_is_due && ['pending', 'processing', 'unknown', 'requires_review'].includes(charge.status)
           ? { ...charge, status: 'expired' as const } : charge;
-        return checkout(res, display, brand, language, lines);
+        return checkout(res, display, brand, language, order);
       }
       const result = new URLSearchParams(await read(req, 'application/x-www-form-urlencoded')).get('outcome');
       if (result !== 'approved' && result !== 'declined') throw new ApiError(400, 'Invalid outcome');
       if (charge.status !== 'processing') await applyResult(db, charge, { status: result }, encryptionKey, baseUrl);
-      return checkout(res, (await db.query<Charge>('SELECT * FROM charges WHERE id = $1', [checkoutId])).rows[0], brand, language, lines);
+      return checkout(res, (await db.query<Charge>('SELECT * FROM charges WHERE id = $1', [checkoutId])).rows[0], brand, language, order);
     }
 
     const dashboard = path.startsWith('/dashboard/v1/');
@@ -607,7 +607,8 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         });
         if (result.error === 'conflict') throw new ApiError(409, 'Idempotency key already used with another request');
         if (result.error === 'price') throw new ApiError(404, 'Active price not found');
-        if (result.error === 'currency') throw new ApiError(400, 'Checkout requires BRL prices');
+        if (result.error === 'currency') throw new ApiError(400, 'Cart prices must use one currency');
+        if (result.error === 'pixCurrency') throw new ApiError(400, 'Pix requires BRL prices');
         if (result.error === 'amount') throw new ApiError(400, 'Invalid amount_cents');
         return send(res, result.created ? 201 : 200, checkoutResponse(result.session, baseUrl, encryptionKey, showUrl));
       }

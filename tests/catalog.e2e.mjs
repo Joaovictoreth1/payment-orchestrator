@@ -44,3 +44,25 @@ test('dashboard builds a two-item cart and approves its hosted sandbox checkout'
   await page.getByRole('button', { name: 'Simulate approval' }).click();
   await expect(page.getByRole('status')).toHaveText('Payment approved');
 });
+
+test('dashboard shows the price and BRL settlement for a USD cart', async ({ page }) => {
+  await page.goto('/app?signup=1&lang=en');
+  await page.getByLabel('Email', { exact: true }).fill(`fx-${randomUUID()}@example.test`);
+  await page.getByLabel('Password', { exact: true }).fill('sandbox-password-123');
+  await page.getByRole('button', { name: 'Create account', exact: true }).click();
+  await page.getByRole('button', { name: 'Catalog', exact: true }).click();
+  await page.getByLabel('Name', { exact: true }).fill('USD Tote');
+  await page.getByRole('button', { name: 'Add product' }).click();
+  await page.getByRole('combobox', { name: 'Product', exact: true }).selectOption({ label: 'USD Tote' });
+  await page.getByRole('combobox', { name: 'Currency', exact: true }).selectOption('USD');
+  await page.getByLabel('Amount in minor units').fill('400');
+  await page.getByRole('button', { name: 'Add price' }).click();
+  await page.getByRole('spinbutton', { name: /Quantity: USD Tote/ }).fill('2');
+  await page.getByRole('combobox', { name: 'Payment method' }).selectOption('CARD');
+  await page.getByRole('button', { name: 'Create checkout' }).click();
+  await expect(page.getByText('$8.00', { exact: true })).toBeVisible();
+  await expect(page.getByText(/Sandbox settlement: R\$40\.00/)).toBeVisible();
+  await page.getByRole('link', { name: 'Open checkout' }).click();
+  await expect(page.getByText(/2 × USD Tote · \$4\.00/)).toBeVisible();
+  await expect(page.getByText(/R\$40\.00/)).toBeVisible();
+});

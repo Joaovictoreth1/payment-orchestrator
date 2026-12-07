@@ -148,6 +148,7 @@ export const portuguese = {
   "Generated files": "Arquivos gerados",
   "No exports yet.": "Nenhuma exportação gerada.",
   "Export limited to 10,000 rows": "Exportação limitada a 10.000 linhas",
+  "Sandbox settlement:": "Liquidação de teste:",
   "Only the most recent exports are shown.": "Apenas as exportações mais recentes são exibidas.",
   "Daily export": "Exportação diária",
   "Weekly export": "Exportação semanal",

@@ -43,10 +43,12 @@ const checkoutInput = shape({ method: checkoutMethod, line_items: { type: 'array
   ['method', 'line_items']);
 const schemas = {
   CheckoutSession: shape({ id, charge_id: id, created_at: timestamp, method: checkoutMethod, status: { enum: statuses },
-    amount_cents: amount, currency: { const: 'BRL' }, checkout_url: nullable(text),
+    amount_cents: amount, currency: { enum: catalogCurrencies }, checkout_url: nullable(text),
+    settlement_currency: { const: 'BRL' }, settlement_amount_cents: amount, brl_cents_per_unit: { type: 'integer', minimum: 1 },
     line_items: { type: 'array', items: shape({ ...cartFields, name: text, unit_amount_cents: amount },
       ['price_id', 'quantity', 'name', 'unit_amount_cents']) } },
-  ['id', 'charge_id', 'created_at', 'method', 'status', 'amount_cents', 'currency', 'checkout_url', 'line_items']),
+  ['id', 'charge_id', 'created_at', 'method', 'status', 'amount_cents', 'currency', 'checkout_url', 'line_items',
+    'settlement_currency', 'settlement_amount_cents', 'brl_cents_per_unit']),
   CatalogProduct: shape({ ...catalogLifecycle, ...catalogProduct.properties }, ['id', 'name', 'description', 'created_at', 'archived_at']),
   CatalogPrice: shape({ ...catalogLifecycle, ...catalogPrice.properties }, ['id', 'product_id', 'amount_cents', 'currency', 'created_at', 'archived_at']),
   Balance: shape({ available_cents: text, pending_cents: text, currency: { const: 'BRL' } }, ['available_cents', 'pending_cents', 'currency']),

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { digest } from './auth.ts';
+import type { Currency } from './catalog.ts';
 import { createSandboxBillingCharge, type Charge } from './charges.ts';
 import { transaction } from './db.ts';
 import { sandboxCheckoutUrl } from './providers.ts';
@@ -8,12 +9,14 @@ import { audit, type Actor } from './teams.ts';
 import { queueEvent } from './webhooks.ts';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const brlCentsPerUnit: Record<Currency, number> = { BRL: 100, USD: 500, EUR: 550 };
 type Item = { price_id: string; quantity: number };
 type Line = Item & { name: string; unit_amount_cents: number };
 type Input = { method: 'CARD' | 'PIX'; line_items: Item[] };
 type Session = {
   id: string; charge_id: string; created_at: Date; line_items: Line[];
   method: Input['method']; status: Charge['status']; amount_cents: number; request_hash: string;
+  currency: Currency; brl_cents_per_unit: number;
 };
 
 export function checkoutInput(data: Record<string, unknown>): Input | undefined {
@@ -36,12 +39,15 @@ export function checkoutInput(data: Record<string, unknown>): Input | undefined 
   return { method: data.method, line_items: lines };
 }
 
-const select = `SELECT s.id, s.charge_id, s.created_at, s.line_items, s.request_hash, c.status, c.method, c.amount_cents
+const select = `SELECT s.id, s.charge_id, s.created_at, s.line_items, s.request_hash, s.currency,
+  s.brl_cents_per_unit, c.status, c.method, c.amount_cents
   FROM checkout_sessions s JOIN charges c ON c.id = s.charge_id AND c.merchant_id = s.merchant_id`;
 
 export function checkoutResponse(row: Session, baseUrl: string, secret: Buffer, showUrl: boolean) {
-  const { id, charge_id, created_at, line_items, method, status, amount_cents } = row;
-  return { id, charge_id, created_at, line_items, method, status, amount_cents, currency: 'BRL',
+  const { id, charge_id, created_at, line_items, method, status, currency, brl_cents_per_unit } = row;
+  const amount_cents = line_items.reduce((total, line) => total + line.quantity * line.unit_amount_cents, 0);
+  return { id, charge_id, created_at, line_items, method, status, amount_cents, currency,
+    settlement_currency: 'BRL', settlement_amount_cents: row.amount_cents, brl_cents_per_unit,
     checkout_url: showUrl && status === 'pending' ? sandboxCheckoutUrl(baseUrl, charge_id, secret) : null };
 }
 
@@ -54,9 +60,9 @@ export async function readCheckoutSession(db: Pool, merchant: string, id: string
   return (await db.query<Session>(`${select} WHERE s.merchant_id = $1 AND s.id = $2`, [merchant, id])).rows[0];
 }
 
-export async function checkoutLines(db: Pool, merchant: string, charge: string) {
-  return (await db.query<Pick<Session, 'line_items'>>(
-    'SELECT line_items FROM checkout_sessions WHERE merchant_id = $1 AND charge_id = $2', [merchant, charge])).rows[0]?.line_items;
+export async function checkoutCart(db: Pool, merchant: string, charge: string) {
+  return (await db.query<Pick<Session, 'line_items' | 'currency'>>(
+    'SELECT line_items, currency FROM checkout_sessions WHERE merchant_id = $1 AND charge_id = $2', [merchant, charge])).rows[0];
 }
 
 export function createCheckoutSession(db: Pool, merchant: string, key: string, input: Input, baseUrl: string, secret: Buffer,
@@ -67,24 +73,28 @@ export function createCheckoutSession(db: Pool, merchant: string, key: string, i
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`checkout:${merchant}:${key}`]);
     const { rows: [prior] } = await client.query<Session>(`${select} WHERE s.merchant_id = $1 AND s.request_key = $2`, [merchant, key]);
     if (prior) return prior.request_hash !== hash ? { error: 'conflict' as const } : { session: prior, created: false };
-    const { rows: prices } = await client.query<{ id: string; name: string; amount_cents: number; currency: string }>(`
+    const { rows: prices } = await client.query<{ id: string; name: string; amount_cents: number; currency: Currency }>(`
       SELECT p.id, products.name, p.amount_cents, p.currency FROM catalog_prices p
       JOIN catalog_products products ON products.merchant_id = p.merchant_id AND products.id = p.product_id
       WHERE p.merchant_id = $1 AND p.id = ANY($2::uuid[]) AND p.archived_at IS NULL
       AND products.archived_at IS NULL FOR SHARE OF p, products`, [merchant, input.line_items.map(({ price_id }) => price_id)]);
     if (prices.length !== input.line_items.length) return { error: 'price' as const };
-    if (prices.some(({ currency }) => currency !== 'BRL')) return { error: 'currency' as const };
+    const currency = prices[0].currency;
+    if (prices.some((price) => price.currency !== currency)) return { error: 'currency' as const };
+    if (currency !== 'BRL' && input.method === 'PIX') return { error: 'pixCurrency' as const };
     const byId = new Map(prices.map((price) => [price.id, price]));
     const lines = input.line_items.map((item) => {
       const price = byId.get(item.price_id)!;
       return { ...item, name: price.name, unit_amount_cents: price.amount_cents };
     });
     const amount = lines.reduce((total, line) => total + line.quantity * line.unit_amount_cents, 0);
-    if (amount > 100_000_000) return { error: 'amount' as const };
-    const charge = await createSandboxBillingCharge(client, baseUrl, merchant, null, amount, secret, input.method);
+    const rate = brlCentsPerUnit[currency];
+    const settlement = Math.floor((amount * rate + 50) / 100);
+    if (settlement > 100_000_000) return { error: 'amount' as const };
+    const charge = await createSandboxBillingCharge(client, baseUrl, merchant, null, settlement, secret, input.method);
     const id = randomUUID();
-    await client.query(`INSERT INTO checkout_sessions (id, merchant_id, charge_id, request_key, request_hash, line_items)
-      VALUES ($1, $2, $3, $4, $5, $6)`, [id, merchant, charge.id, key, hash, JSON.stringify(lines)]);
+    await client.query(`INSERT INTO checkout_sessions (id, merchant_id, charge_id, request_key, request_hash, line_items, currency, brl_cents_per_unit)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, [id, merchant, charge.id, key, hash, JSON.stringify(lines), currency, rate]);
     const { rows: [session] } = await client.query<Session>(`${select} WHERE s.merchant_id = $1 AND s.id = $2`, [merchant, id]);
     await audit(client, merchant, actor, 'checkout.session.created', id);
     await queueEvent(client, merchant, 'checkout.session.created', checkoutResponse(session, baseUrl, secret, false), charge.id);

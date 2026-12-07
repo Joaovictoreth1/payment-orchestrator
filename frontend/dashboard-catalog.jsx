@@ -1,8 +1,9 @@
 import { useRef } from 'react';
-import { currency, methods, statuses } from './dashboard-data.ts';
+import { methods, statuses } from './dashboard-data.ts';
 import { dashboardLocale, message } from './dashboard-language.ts';
 
 const currencies = ['BRL', 'USD', 'EUR'];
+const money = (cents, currency) => new Intl.NumberFormat(dashboardLocale(), { style: 'currency', currency }).format(cents / 100);
 
 function useCreate(onCreate, resource, fields) {
   const attempt = useRef(null);
@@ -26,7 +27,7 @@ export function Catalog({ data, busy, canWrite, onCreate, onArchive }) {
   const productById = new Map(data.products.map((product) => [product.id, product]));
   const active = data.products.filter((product) => !product.archived_at);
   const checkoutPrices = data.prices.filter((price) =>
-    price.currency === 'BRL' && !price.archived_at && productById.get(price.product_id)?.archived_at === null);
+    !price.archived_at && productById.get(price.product_id)?.archived_at === null);
   const submitProduct = useCreate(onCreate, 'catalog-products', (form) => ({
     name: form.get('name').trim(),
     description: form.get('description').trim(),
@@ -65,7 +66,7 @@ export function Catalog({ data, busy, canWrite, onCreate, onArchive }) {
       {canWrite && checkoutPrices.length > 0 && <form className="stack" onSubmit={submitCheckout}>
         <p>{message('Set a quantity for at least one price.')}</p>
         {checkoutPrices.map((price) => <label key={price.id}>
-          {message('Quantity')}: {productById.get(price.product_id).name} · {currency(price.amount_cents)}
+          {message('Quantity')}: {productById.get(price.product_id).name} · {money(price.amount_cents, price.currency)}
           <input name={price.id} type="number" min="0" max="100" step="1" />
         </label>)}
         <label>{message('Payment method')}<select name="method">
@@ -74,7 +75,9 @@ export function Catalog({ data, busy, canWrite, onCreate, onArchive }) {
         <button className="primary" disabled={busy}>{message('Create checkout')}</button>
       </form>}
       {data.sessions.length ? <ul>{data.sessions.map((session) => <li key={session.id}>
-        <strong>{currency(session.amount_cents)}</strong>{' · ' + statuses[session.status]}
+        <strong>{money(session.amount_cents, session.currency)}</strong>{' · ' + statuses[session.status]}
+        {session.currency !== session.settlement_currency && <p>{message('Sandbox settlement:')}{' '}
+          {money(session.settlement_amount_cents, session.settlement_currency)}</p>}
         <ul>{session.line_items.map((line) => <li key={line.price_id}>{line.quantity} × {line.name}</li>)}</ul>
         {session.checkout_url && <a href={session.checkout_url} rel="noreferrer">{message('Open checkout')}</a>}
       </li>)}</ul> : <p>{message('No checkout sessions yet.')}</p>}
@@ -92,8 +95,7 @@ export function Catalog({ data, busy, canWrite, onCreate, onArchive }) {
       {data.prices.length ? <ul>{data.prices.map((price) => {
         const product = productById.get(price.product_id);
         return <li key={price.id}>
-          <strong>{new Intl.NumberFormat(dashboardLocale(), { style: 'currency', currency: price.currency })
-            .format(price.amount_cents / 100)}</strong>{' · ' + (product?.name ?? price.product_id)}
+          <strong>{money(price.amount_cents, price.currency)}</strong>{' · ' + (product?.name ?? price.product_id)}
           {price.archived_at ? <p>{message('Archived')}</p> : product?.archived_at ? <p>{message('Archived with product')}</p> : canWrite && (
             <button type="button" className="secondary" disabled={busy}
               onClick={() => onArchive('catalog-prices', price.id)}>{message('Archive price')}</button>

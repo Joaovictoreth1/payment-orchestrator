@@ -453,7 +453,9 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
         assert.equal(response.status, 201);
         return { price: await response.json(), product };
       };
-      const [first, second, foreign] = await Promise.all([createLine('<Tote>', 1250), createLine('Pin', 500), createLine('USD price', 100, 'USD')]);
+      const [first, second, foreign, euro] = await Promise.all([
+        createLine('<Tote>', 1250), createLine('Pin', 500), createLine('USD price', 100, 'USD'), createLine('EUR price', 101, 'EUR'),
+      ]);
       const line_items = [{ price_id: first.price.id, quantity: 2 }, { price_id: second.price.id, quantity: 1 }];
       const createCart = (key = aKey.key, items = line_items, idempotency = 'cart') => request('/api/v1/checkout-sessions', {
         key, idempotency, body: { method: 'CARD', line_items: items },
@@ -461,7 +463,11 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
       assert.equal((await createCart(bKey.key)).status, 404);
       assert.equal((await createCart(readKey.key)).status, 403);
       assert.equal((await createCart(aKey.key, [line_items[0], line_items[0]])).status, 400);
-      assert.equal((await createCart(aKey.key, [{ price_id: foreign.price.id, quantity: 1 }])).status, 400);
+      const usdItems = [{ price_id: foreign.price.id, quantity: 1 }];
+      assert.equal((await createCart(aKey.key, [...line_items, ...usdItems])).status, 400);
+      assert.equal((await request('/api/v1/checkout-sessions', {
+        key: aKey.key, idempotency: 'invalid-pix', body: { method: 'PIX', line_items: usdItems },
+      })).status, 400);
       const responses = await Promise.all([createCart(), createCart()]);
       assert.deepEqual(responses.map(({ status }) => status).sort(), [200, 201]);
       const [cart, replay] = await Promise.all(responses.map((response) => response.json()));
@@ -482,6 +488,25 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
       const paid = await (await request(cartPath, { key: aKey.key })).json();
       assert.equal(paid.status, 'approved');
       assert.equal(paid.checkout_url, null);
+      for (const [price, currency, amount, rate, settlement] of [
+        [foreign.price, 'USD', 100, 500, 500], [euro.price, 'EUR', 101, 550, 556],
+      ] as const) {
+        const items = [{ price_id: price.id, quantity: 1 }];
+        const response = await createCart(aKey.key, items, currency);
+        assert.equal(response.status, 201);
+        const session = await response.json();
+        assert.deepEqual([session.currency, session.amount_cents, session.brl_cents_per_unit,
+          session.settlement_currency, session.settlement_amount_cents], [currency, amount, rate, 'BRL', settlement]);
+        const retry = await createCart(aKey.key, items, currency);
+        assert.equal(retry.status, 200);
+        assert.deepEqual(await retry.json(), session);
+        await getCheckout(session.checkout_url, 'approved');
+        const statement = await request('/api/v1/balance-entries', { key: aKey.key });
+        assert.equal(statement.status, 200);
+        const { items: entries } = await statement.json();
+        assert.equal(entries.find((entry: { charge_id: string; kind: string }) =>
+          entry.charge_id === session.charge_id && entry.kind === 'capture')?.amount_cents, settlement);
+      }
     });
     await t.test('scheduled CSV applies saved method and merchant filters', async () => {
       const path = '/dashboard/v1/csv-schedules';

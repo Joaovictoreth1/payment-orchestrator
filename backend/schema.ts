@@ -633,4 +633,9 @@ export const migrations = [
   );
   CREATE INDEX csv_exports_recent ON csv_exports (merchant_id, scheduled_at DESC, id DESC);
   ` },
+  { version: 1021, sql: `
+  ALTER TABLE checkout_sessions
+    ADD COLUMN currency text NOT NULL DEFAULT 'BRL' CHECK (currency IN ('BRL', 'USD', 'EUR')),
+    ADD COLUMN brl_cents_per_unit integer NOT NULL DEFAULT 100 CHECK (brl_cents_per_unit > 0);
+  ` },
 ];
