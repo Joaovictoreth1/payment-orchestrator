@@ -65,4 +65,22 @@ test('dashboard shows the price and BRL settlement for a USD cart', async ({ pag
   await page.getByRole('link', { name: 'Open checkout' }).click();
   await expect(page.getByText(/2 × USD Tote · \$4\.00/)).toBeVisible();
   await expect(page.getByText(/R\$40\.00/)).toBeVisible();
+
+  await page.goto('/app?lang=en');
+  await page.getByRole('button', { name: 'Catalog', exact: true }).click();
+  await page.getByLabel('Name', { exact: true }).fill('Taxed USD Tote');
+  await page.getByRole('button', { name: 'Add product' }).click();
+  await page.getByRole('combobox', { name: 'Product', exact: true }).selectOption({ label: 'Taxed USD Tote' });
+  await page.getByRole('combobox', { name: 'Currency', exact: true }).selectOption('USD');
+  await page.getByLabel('Amount in minor units').fill('400');
+  await page.getByLabel('Tax mode').selectOption('exclusive');
+  await page.getByLabel('Tax rate in basis points').fill('1250');
+  await page.getByRole('button', { name: 'Add price' }).click();
+  await page.getByRole('spinbutton', { name: /Quantity: Taxed USD Tote/ }).fill('2');
+  await page.getByRole('combobox', { name: 'Payment method' }).selectOption('CARD');
+  await page.getByRole('button', { name: 'Create checkout' }).click();
+  await expect(page.getByText('Tax: $1.00')).toBeVisible();
+  await page.getByRole('listitem').filter({ hasText: 'Tax: $1.00' }).getByRole('link', { name: 'Open checkout' }).click();
+  await expect(page.getByText('Tax: $1.00')).toBeVisible();
+  await expect(page.getByText(/R\$45\.00/)).toBeVisible();
 });

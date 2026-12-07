@@ -1,6 +1,7 @@
 import { useRef } from 'react';
 import { methods, statuses } from './dashboard-data.ts';
 import { dashboardLocale, message } from './dashboard-language.ts';
+import { TaxFields, taxFields } from './dashboard-tax.jsx';
 
 const currencies = ['BRL', 'USD', 'EUR'];
 const money = (cents, currency) => new Intl.NumberFormat(dashboardLocale(), { style: 'currency', currency }).format(cents / 100);
@@ -36,6 +37,7 @@ export function Catalog({ data, busy, canWrite, onCreate, onArchive }) {
     product_id: form.get('product_id'),
     amount_cents: Number(form.get('amount_cents')),
     currency: form.get('currency'),
+    ...taxFields(form),
   }));
   const submitCheckout = useCreate(onCreate, 'checkout-sessions', (form) => ({
     method: form.get('method'),
@@ -76,6 +78,7 @@ export function Catalog({ data, busy, canWrite, onCreate, onArchive }) {
       </form>}
       {data.sessions.length ? <ul>{data.sessions.map((session) => <li key={session.id}>
         <strong>{money(session.amount_cents, session.currency)}</strong>{' · ' + statuses[session.status]}
+        {session.tax_cents != null && <p>{message('Tax:')} {money(session.tax_cents, session.currency)}</p>}
         {session.currency !== session.settlement_currency && <p>{message('Sandbox settlement:')}{' '}
           {money(session.settlement_amount_cents, session.settlement_currency)}</p>}
         <ul>{session.line_items.map((line) => <li key={line.price_id}>{line.quantity} × {line.name}</li>)}</ul>
@@ -90,12 +93,14 @@ export function Catalog({ data, busy, canWrite, onCreate, onArchive }) {
         ))}</select></label>
         <label>{message('Currency')}<select name="currency">{currencies.map((code) => <option key={code}>{code}</option>)}</select></label>
         <label>{message('Amount in minor units')}<input name="amount_cents" type="number" required min="1" max="100000000" step="1" /></label>
+        <TaxFields />
         <button className="primary" disabled={busy}>{message('Add price')}</button>
       </form>}
       {data.prices.length ? <ul>{data.prices.map((price) => {
         const product = productById.get(price.product_id);
         return <li key={price.id}>
           <strong>{money(price.amount_cents, price.currency)}</strong>{' · ' + (product?.name ?? price.product_id)}
+          {price.tax_rate && <p>{price.tax_rate.mode === 'inclusive' ? message('Tax included') : message('Tax added')} · {price.tax_rate.basis_points / 100}%</p>}
           {price.archived_at ? <p>{message('Archived')}</p> : product?.archived_at ? <p>{message('Archived with product')}</p> : canWrite && (
             <button type="button" className="secondary" disabled={busy}
               onClick={() => onArchive('catalog-prices', price.id)}>{message('Archive price')}</button>

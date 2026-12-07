@@ -549,6 +549,46 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
           entry.charge_id === session.charge_id && entry.kind === 'capture')?.amount_cents, settlement);
       }
     });
+    await t.test('taxed quotes and catalog prices keep tax in source currency on invoices', async () => {
+      const quoteBody = { customer_id: customer.id, description: 'Taxed quote', amount_cents: 1000,
+        tax_rate: { mode: 'exclusive', basis_points: 2500 } };
+      const quoteKey = randomUUID();
+      const quoteRequest = (key: string, body = quoteBody) => request('/api/v1/quotes', { key, body, idempotency: quoteKey });
+      assert.equal((await quoteRequest(readKey.key)).status, 403);
+      assert.equal((await quoteRequest(bKey.key)).status, 404);
+      const response = await quoteRequest(aKey.key);
+      assert.equal(response.status, 201);
+      const quote = await response.json();
+      assert.deepEqual([quote.net_cents, quote.tax_cents, quote.total_cents], [1000, 250, 1250]);
+      assert.equal((await quoteRequest(aKey.key, { ...quoteBody, tax_rate: { mode: 'inclusive', basis_points: 2500 } })).status, 409);
+      const converted = await request(`/api/v1/quotes/${quote.id}/convert`, { key: aKey.key, method: 'POST' });
+      assert.equal(converted.status, 201);
+      const { charge_id } = await converted.json();
+      const charge = await (await request(`/api/v1/charges/${charge_id}`, { key: aKey.key })).json();
+      assert.equal(charge.amount_cents, 1250);
+      await getCheckout(charge.checkout_url, 'approved');
+      assert.match(await (await request(`/api/v1/invoices/${charge_id}`, { key: aKey.key })).text(), /Imposto: BRL 2\.50/);
+      assert.equal((await request(`/api/v1/invoices/${charge_id}`, { key: bKey.key })).status, 404);
+
+      const product = await (await request('/api/v1/catalog-products', {
+        key: aKey.key, idempotency: randomUUID(), body: { name: 'Taxed cart' },
+      })).json();
+      const makePrice = (mode: string) => request('/api/v1/catalog-prices', {
+        key: aKey.key, idempotency: randomUUID(), body: { product_id: product.id, amount_cents: 125, currency: 'USD',
+          tax_rate: { mode, basis_points: 2500 } },
+      });
+      assert.equal((await makePrice('wrong')).status, 400);
+      const priceResponse = await makePrice('inclusive');
+      assert.equal(priceResponse.status, 201);
+      const price = await priceResponse.json();
+      const cart = await request('/api/v1/checkout-sessions', { key: aKey.key, idempotency: randomUUID(),
+        body: { method: 'CARD', line_items: [{ price_id: price.id, quantity: 2 }] } });
+      assert.equal(cart.status, 201);
+      const session = await cart.json();
+      assert.deepEqual([session.amount_cents, session.tax_cents, session.settlement_amount_cents], [250, 50, 1250]);
+      await getCheckout(session.checkout_url, 'approved');
+      assert.match(await (await request(`/api/v1/invoices/${session.charge_id}`, { key: aKey.key })).text(), /Imposto: USD 0\.50/);
+    });
     await t.test('quote conversion consumes credits once and issues the sandbox invoice', async () => {
       const createBilling = (resource: string, amount_cents: number, idempotency: string, key = aKey.key) =>
         request(`/api/v1/${resource}`, { key, idempotency, body: { customer_id: customer.id, amount_cents, description: 'Sandbox consulting' } });

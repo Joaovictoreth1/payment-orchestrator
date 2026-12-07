@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { digest } from './auth.ts';
 import { transaction } from './db.ts';
+import type { TaxRate } from './tax.ts';
 import { audit, type Actor } from './teams.ts';
 import { queueEvent } from './webhooks.ts';
 
@@ -13,7 +14,7 @@ type CatalogRow = {
 type Product = CatalogRow & { name: string; description: string };
 export const catalogCurrencies = ['BRL', 'USD', 'EUR'] as const;
 export type Currency = typeof catalogCurrencies[number];
-type Price = CatalogRow & { product_id: string; amount_cents: number; currency: Currency };
+type Price = CatalogRow & { product_id: string; amount_cents: number; currency: Currency; tax_rate: TaxRate | null };
 
 export function isCatalogCurrency(value: unknown): value is Currency {
   return catalogCurrencies.some((currency) => currency === value);
@@ -29,7 +30,7 @@ const catalog = {
   },
   'catalog-prices': {
     table: 'catalog_prices',
-    fields: 'id, product_id, amount_cents, currency, created_at, archived_at',
+    fields: 'id, product_id, amount_cents, currency, created_at, archived_at, tax_rate',
     event: 'catalog.price',
   },
 } as const;
@@ -85,7 +86,7 @@ export function createProduct(db: Pool, merchant: string, key: string, input: Pi
   });
 }
 
-export function createPrice(db: Pool, merchant: string, key: string, input: Pick<Price, 'product_id' | 'amount_cents' | 'currency'>,
+export function createPrice(db: Pool, merchant: string, key: string, input: Pick<Price, 'product_id' | 'amount_cents' | 'currency'> & { tax_rate?: TaxRate },
   actor: Actor, authorize: Authorize) {
   return create(db, merchant, 'catalog-prices', key, input, actor, authorize, async (client) => {
     const { rowCount } = await client.query(`
@@ -93,8 +94,8 @@ export function createPrice(db: Pool, merchant: string, key: string, input: Pick
     [merchant, input.product_id]);
     if (!rowCount) return;
     const { rows: [price] } = await client.query<Price>(`
-      INSERT INTO catalog_prices (id, merchant_id, product_id, amount_cents, currency) VALUES ($1, $2, $3, $4, $5)
-      RETURNING ${catalog['catalog-prices'].fields}`, [randomUUID(), merchant, input.product_id, input.amount_cents, input.currency]);
+      INSERT INTO catalog_prices (id, merchant_id, product_id, amount_cents, currency, tax_rate) VALUES ($1, $2, $3, $4, $5, $6)
+      RETURNING ${catalog['catalog-prices'].fields}`, [randomUUID(), merchant, input.product_id, input.amount_cents, input.currency, input.tax_rate ?? null]);
     return price;
   });
 }

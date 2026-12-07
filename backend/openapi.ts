@@ -37,7 +37,10 @@ const customer = shape({ name: { type: 'string', maxLength: 120 }, email: { type
 const plan = shape({ name: { type: 'string', maxLength: 120 }, amount_cents: amount, interval: { enum: ['month', 'year'] },
   trial_days: { type: 'integer', minimum: 0, maximum: 365, default: 0 } }, ['name', 'amount_cents', 'interval']);
 const catalogProduct = shape({ name: { ...text, minLength: 1, maxLength: 120 }, description: { ...text, maxLength: 1000 } }, ['name']);
-const catalogPrice = shape({ product_id: id, amount_cents: amount, currency: { enum: catalogCurrencies } }, ['product_id', 'amount_cents', 'currency']);
+const taxRate = shape({ mode: { enum: ['inclusive', 'exclusive'] }, basis_points: { type: 'integer', minimum: 1, maximum: 10000 } },
+  ['mode', 'basis_points']);
+const taxCents = { type: 'integer', minimum: 0 };
+const catalogPrice = shape({ product_id: id, amount_cents: amount, currency: { enum: catalogCurrencies }, tax_rate: taxRate }, ['product_id', 'amount_cents', 'currency']);
 const catalogLifecycle = { id, created_at: timestamp, archived_at: nullable(timestamp) };
 const cartFields = { price_id: id, quantity: { type: 'integer', minimum: 1, maximum: 100 } };
 const cartItem = shape(cartFields, ['price_id', 'quantity']);
@@ -49,20 +52,22 @@ const quoteRequired = ['customer_id', 'description', 'amount_cents'];
 const quoteInput = shape(quoteFields, quoteRequired);
 const schemas = {
   Quote: shape({ id, ...quoteFields, created_at: timestamp, charge_id: nullable(id), credit_cents: { type: 'integer', minimum: 0 },
-    invoice_number: nullable(text) }, ['id', ...quoteRequired, 'created_at', 'charge_id', 'credit_cents', 'invoice_number']),
+    invoice_number: nullable(text), tax_rate: nullable(taxRate), net_cents: taxCents, tax_cents: taxCents, total_cents: amount },
+  ['id', ...quoteRequired, 'created_at', 'charge_id', 'credit_cents', 'invoice_number', 'tax_rate']),
   CreditNote: shape({ id, ...quoteFields, created_at: timestamp, remaining_cents: { type: 'integer', minimum: 0 } },
     ['id', ...quoteRequired, 'created_at', 'remaining_cents']),
   SavedCard: shape({ id, customer_id: id, fixture: { enum: cardFixtures }, last4: text, created_at: timestamp,
     revoked_at: nullable(timestamp) }, ['id', 'customer_id', 'fixture', 'last4', 'created_at', 'revoked_at']),
   CheckoutSession: shape({ id, charge_id: id, created_at: timestamp, method: checkoutMethod, status: { enum: statuses },
-    amount_cents: amount, currency: { enum: catalogCurrencies }, checkout_url: nullable(text),
+    amount_cents: amount, tax_cents: taxCents, currency: { enum: catalogCurrencies }, checkout_url: nullable(text),
     settlement_currency: { const: 'BRL' }, settlement_amount_cents: amount, brl_cents_per_unit: { type: 'integer', minimum: 1 },
-    line_items: { type: 'array', items: shape({ ...cartFields, name: text, unit_amount_cents: amount },
+    line_items: { type: 'array', items: shape({ ...cartFields, name: text, unit_amount_cents: amount, tax_rate: taxRate },
       ['price_id', 'quantity', 'name', 'unit_amount_cents']) } },
   ['id', 'charge_id', 'created_at', 'method', 'status', 'amount_cents', 'currency', 'checkout_url', 'line_items',
     'settlement_currency', 'settlement_amount_cents', 'brl_cents_per_unit']),
   CatalogProduct: shape({ ...catalogLifecycle, ...catalogProduct.properties }, ['id', 'name', 'description', 'created_at', 'archived_at']),
-  CatalogPrice: shape({ ...catalogLifecycle, ...catalogPrice.properties }, ['id', 'product_id', 'amount_cents', 'currency', 'created_at', 'archived_at']),
+  CatalogPrice: shape({ ...catalogLifecycle, ...catalogPrice.properties, tax_rate: nullable(taxRate) },
+    ['id', 'product_id', 'amount_cents', 'currency', 'created_at', 'archived_at']),
   Balance: shape({ available_cents: text, pending_cents: text, currency: { const: 'BRL' } }, ['available_cents', 'pending_cents', 'currency']),
   HostedInvoice: shape({ charge_id: id, due_at: timestamp, reminder_queued_at: nullable(timestamp), url: text }),
   WebhookEndpoint: shape({ id, url: { ...text, format: 'uri' }, created_at: timestamp, disabled_at: nullable(timestamp),
@@ -122,7 +127,7 @@ const coupon = shape({ code: { ...text, pattern: '^[A-Za-z0-9_-]{1,40}$' }, kind
 export const publicRoutes: Route[] = [
   { method: 'GET', resource: 'openapi.json', summary: 'Consultar a especificação', output: { type: 'object' }, anonymous: true },
   { method: 'GET', resource: 'quotes', summary: 'Listar orçamentos de teste', output: paged(ref('Quote')), paging: true },
-  { method: 'POST', resource: 'quotes', summary: 'Criar orçamento de teste', input: quoteInput, output: ref('Quote'),
+  { method: 'POST', resource: 'quotes', summary: 'Criar orçamento de teste', input: shape({ ...quoteFields, tax_rate: taxRate }, quoteRequired), output: ref('Quote'),
     codes: [200, 201], idempotency: true },
   { method: 'POST', resource: 'quotes/{id}/convert', summary: 'Converter orçamento em cobrança com faturamento no pagamento',
     output: ref('Quote'), codes: [200, 201] },

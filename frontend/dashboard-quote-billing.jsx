@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { currency } from './dashboard-data.ts';
 import { message } from './dashboard-language.ts';
 import { Pager } from './dashboard-payments.jsx';
+import { TaxFields, taxFields } from './dashboard-tax.jsx';
 
 function BillingForm({ title, resource, customers, busy, onWrite }) {
   const attempt = useRef(null);
@@ -9,7 +10,8 @@ function BillingForm({ title, resource, customers, busy, onWrite }) {
     event.preventDefault();
     const form = event.currentTarget;
     const fields = new FormData(form);
-    const input = { customer_id: fields.get('customer'), description: fields.get('description'), amount_cents: Number(fields.get('amount')) };
+    const input = { customer_id: fields.get('customer'), description: fields.get('description'),
+      amount_cents: Number(fields.get('amount')), ...taxFields(fields) };
     const fingerprint = JSON.stringify(input);
     if (attempt.current?.fingerprint !== fingerprint) attempt.current = { fingerprint, key: crypto.randomUUID() };
     if (await onWrite(resource, input, attempt.current.key)) {
@@ -23,6 +25,7 @@ function BillingForm({ title, resource, customers, busy, onWrite }) {
     </select></label>
     <label>{message('Description')}<input name="description" required maxLength={500} /></label>
     <label>{message('Amount in BRL cents')}<input name="amount" type="number" required min="1" max="100000000" step="1" /></label>
+    {resource === 'quotes' && <TaxFields />}
     <button className="primary" disabled={busy}>{title}</button>
   </form>;
 }
@@ -48,7 +51,8 @@ export function QuoteBilling({ data, busy, canWrite, onWrite, onCharge }) {
       <BillingForm title={message('Issue credit note')} resource="credit-notes" customers={data.customers} busy={busy} onWrite={onWrite} />
     </> : <p>{message('Add a customer before creating a quote or credit note.')}</p>)}
     <BillingRows title={message('Quotes')} rows={data.quotes}>{(row) => <>
-      <div><strong>{row.description}</strong><small>{names.get(row.customer_id) ?? row.customer_id} · {currency(row.amount_cents)}</small>
+      <div><strong>{row.description}</strong><small>{names.get(row.customer_id) ?? row.customer_id} · {currency(row.total_cents ?? row.amount_cents)}</small>
+        {row.tax_cents != null && <small>{message('Tax:')} {currency(row.tax_cents)}</small>}
         {!!row.credit_cents && <small>{message('Applied credit:')}{' '}{currency(row.credit_cents)}</small>}
         {row.invoice_number && <small>{message('Invoice number:')}{' '}{row.invoice_number}</small>}
       </div>

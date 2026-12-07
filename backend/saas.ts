@@ -7,7 +7,7 @@ import { apiScopes, authenticateKey, authenticateSession, createApiKey, digest, 
 import { brandBadge, brandStyles, escapeHtml, readBranding, readableBrandText, saveBranding, validateBranding } from './branding.ts';
 import { archiveCatalog, createPrice, createProduct, isCatalogCurrency, listCatalog, readCatalog } from './catalog.ts';
 import { applyResult, createCharge, publicCharge, reviewCharge, type Charge, type Providers } from './charges.ts';
-import { checkoutCart, checkoutInput, checkoutResponse, createCheckoutSession, listCheckoutSessions, readCheckoutSession } from './checkout-sessions.ts';
+import { cartTax, checkoutCart, checkoutInput, checkoutResponse, createCheckoutSession, listCheckoutSessions, readCheckoutSession } from './checkout-sessions.ts';
 import { couponCode, couponFields, saveCoupon } from './coupons.ts';
 import { createSchedule, disableSchedule, downloadExport, listExports, listSchedules } from './csv-exports.ts';
 import { transaction } from './db.ts';
@@ -30,6 +30,7 @@ import { apiMessage } from './api-language.ts';
 import { boletoDetails, pixCode, pixSvg } from './sandbox-payment.ts';
 import { cardFixtures, chargeSavedCard, listSavedCards, revokeCard, saveCard } from './saved-cards.ts';
 import { convertQuote, createQuoteBilling, listQuoteBilling } from './quote-billing.ts';
+import { isTaxRate, taxAmounts } from './tax.ts';
 import { createRecipient, listRecipients, validateSplits } from './splits.ts';
 import { createSubscription, planFields, scheduleCancellation, scheduleCancellationInTransaction, subscriptionFields } from './subscriptions.ts';
 import { acceptInvite, audit, changeMember, createInvite, type Actor } from './teams.ts';
@@ -187,9 +188,11 @@ function checkout(res: ServerResponse, charge: Charge, brand: Awaited<ReturnType
     : boleto ? `<div class="stack checkout-payment"><p>${en ? 'Due date' : 'Vencimento'}: <time datetime="${boleto.due_date}">${boleto.due_date}</time> (UTC)</p>
       <label>${en ? 'Payment line' : 'Linha digitável'}<input readonly value="${boleto.digitable_line}"></label>
       <label>${en ? 'Barcode' : 'Código de barras'}<input readonly value="${boleto.barcode}"></label></div>` : '';
+  const taxes = order && order.line_items.some((line) => line.tax_rate) ? cartTax(order.line_items) : null;
   const cart = order ? `<h2>${en ? 'Order items' : 'Itens do pedido'}</h2><ul>${order.line_items.map((line) =>
     `<li>${line.quantity} × ${escapeHtml(line.name)} · ${(line.unit_amount_cents / 100).toLocaleString(language,
-      { style: 'currency', currency: order.currency })}</li>`).join('')}</ul>` : '';
+      { style: 'currency', currency: order.currency })}</li>`).join('')}</ul>${taxes ? `<p>${en ? 'Tax' : 'Imposto'}: ${(taxes.tax_cents / 100).toLocaleString(language,
+        { style: 'currency', currency: order.currency })}</p>` : ''}` : '';
   send(res, 200, `<!doctype html><html lang="${language}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title><link rel="stylesheet" href="/assets/dashboard.css">${brandStyles(brand)}<main class="saas-shell"><section class="panel stack">${languageLinks(language)}${brandBadge(brand)}<h1>${title}</h1><p>${en ? 'No real money will move.' : 'Nenhum dinheiro será movimentado.'}</p>${cart}<p>${amount} · ${{ PIX: 'Pix', CARD: en ? 'Card' : 'Cartão', BOLETO: 'Boleto' }[charge.method]}</p><p role="status">${messages[charge.status]}</p>${details}${buttons}</section></main></html>`, media.html, 'no-referrer', true);
 }
 
@@ -334,7 +337,9 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
             : invoice.status === 'refunded' ? (en ? 'Refunded' : 'Reembolsada')
               : (en ? 'Payment unavailable' : 'Pagamento indisponível');
       const pay = invoice.can_pay ? `<a class="primary" href="${escapeHtml(sandboxCheckoutUrl(baseUrl, invoice.charge_id, encryptionKey))}?lang=${language}">${en ? 'Pay in sandbox' : 'Pagar no sandbox'}</a>` : '';
-      return send(res, 200, `<!doctype html><html lang="${language}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title><link rel="stylesheet" href="/assets/dashboard.css"><main class="saas-shell"><section class="panel stack">${languageLinks(language)}<h1>${title}</h1><p>${en ? 'No real money will move.' : 'Nenhum dinheiro será movimentado.'}</p><p>${amount}</p><p>${en ? 'Due date (UTC)' : 'Vencimento (UTC)'}: ${date}</p><p role="status">${status}</p><div class="actions">${pay}<a class="secondary" href="${path}/pdf">${en ? 'Download invoice PDF' : 'Baixar fatura PDF'}</a></div></section></main></html>`, media.html);
+      const taxes = invoice.tax_currency ? `<p>${en ? 'Tax' : 'Imposto'}: ${((invoice.tax_cents ?? 0) / 100).toLocaleString(language,
+        { style: 'currency', currency: invoice.tax_currency })}</p>` : '';
+      return send(res, 200, `<!doctype html><html lang="${language}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title><link rel="stylesheet" href="/assets/dashboard.css"><main class="saas-shell"><section class="panel stack">${languageLinks(language)}<h1>${title}</h1><p>${en ? 'No real money will move.' : 'Nenhum dinheiro será movimentado.'}</p><p>${amount}</p>${taxes}<p>${en ? 'Due date (UTC)' : 'Vencimento (UTC)'}: ${date}</p><p role="status">${status}</p><div class="actions">${pay}<a class="secondary" href="${path}/pdf">${en ? 'Download invoice PDF' : 'Baixar fatura PDF'}</a></div></section></main></html>`, media.html);
     }
     if (path.startsWith('/invoice/') && method === 'GET') {
       const charge = verifyInvoiceLink(encryptionKey, path.slice('/invoice/'.length));
@@ -651,12 +656,15 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       if (method === 'POST' && !id) {
         const key = req.headers['idempotency-key'];
         if (typeof key !== 'string' || !/^[\w.:-]{1,128}$/.test(key)) throw new ApiError(400, 'Valid Idempotency-Key required');
-        const { customer_id: customer, amount_cents: amount, description } = await json(req, ['customer_id', 'amount_cents', 'description']);
+        const { customer_id: customer, amount_cents: amount, description, tax_rate: taxRate } = await json(req,
+          ['customer_id', 'amount_cents', 'description', ...(collection === 'quotes' ? ['tax_rate'] : [])]);
         if (typeof customer !== 'string' || !uuid.test(customer)) throw new ApiError(400, 'Invalid customer_id');
         if (typeof amount !== 'number' || !Number.isInteger(amount) || amount < 1 || amount > 100_000_000) {
           throw new ApiError(400, 'Invalid amount_cents');
         }
-        const input = { customer_id: customer.toLowerCase(), amount_cents: amount, description: string(description, 'description', 500).trim() };
+        if (taxRate !== undefined && !isTaxRate(taxRate)) throw new ApiError(400, 'Invalid tax rate');
+        if (taxAmounts(amount, taxRate).total_cents > 100_000_000) throw new ApiError(400, 'Invalid amount_cents');
+        const input = { customer_id: customer.toLowerCase(), amount_cents: amount, description: string(description, 'description', 500).trim(), tax_rate: taxRate };
         if (!input.description) throw new ApiError(400, 'Invalid description');
         const result = await createQuoteBilling(db, merchant, collection, input, key, actor, authorize);
         if (result.error === 'missing') throw new ApiError(404, 'Not found');
@@ -756,7 +764,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
             const description = body.description === undefined ? '' : string(body.description, 'description', 1000, 0).trim();
             return createProduct(db, merchant, key, { name, description }, actor, authorize);
           }
-          const body = await json(req, ['product_id', 'amount_cents', 'currency']);
+          const body = await json(req, ['product_id', 'amount_cents', 'currency', 'tax_rate']);
           const product = body.product_id;
           if (typeof product !== 'string' || !uuid.test(product)) throw new ApiError(400, 'Invalid product_id');
           const amount = body.amount_cents;
@@ -764,7 +772,10 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
             throw new ApiError(400, 'Invalid amount_cents');
           }
           if (!isCatalogCurrency(body.currency)) throw new ApiError(400, 'Invalid currency');
-          return createPrice(db, merchant, key, { product_id: product.toLowerCase(), amount_cents: amount, currency: body.currency }, actor, authorize);
+          const taxRate = body.tax_rate;
+          if (taxRate !== undefined && !isTaxRate(taxRate)) throw new ApiError(400, 'Invalid tax rate');
+          return createPrice(db, merchant, key, { product_id: product.toLowerCase(), amount_cents: amount, currency: body.currency,
+            ...(taxRate ? { tax_rate: { mode: taxRate.mode, basis_points: taxRate.basis_points } } : {}) }, actor, authorize);
         })();
         if (result.error === 'missing') throw new ApiError(404, 'Active product not found');
         if (result.error === 'conflict') throw new ApiError(409, 'Idempotency key already used with another request');

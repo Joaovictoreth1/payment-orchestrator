@@ -738,4 +738,20 @@ export const migrations = [
     ADD COLUMN previous_secret_ciphertext text, ADD COLUMN previous_secret_until timestamptz,
     ADD CHECK ((previous_secret_ciphertext IS NULL) = (previous_secret_until IS NULL));
   ` },
+  { version: 1028, sql: `
+  ALTER TABLE catalog_prices ADD COLUMN tax_rate jsonb;
+  ALTER TABLE billing_quotes ADD COLUMN tax_rate jsonb;
+  ALTER TABLE billing_quotes DROP CONSTRAINT billing_quotes_check,
+    ADD CHECK (credit_cents BETWEEN 0 AND CASE WHEN tax_rate->>'mode' = 'exclusive'
+      THEN round(amount_cents::numeric * (10000 + (tax_rate->>'basis_points')::int) / 10000)
+      ELSE amount_cents END);
+  CREATE TABLE charge_tax (
+    merchant_id uuid NOT NULL, charge_id uuid NOT NULL,
+    currency text NOT NULL CHECK (currency IN ('BRL', 'USD', 'EUR')),
+    net_cents integer NOT NULL CHECK (net_cents >= 0),
+    tax_cents integer NOT NULL CHECK (tax_cents >= 0),
+    PRIMARY KEY (merchant_id, charge_id),
+    FOREIGN KEY (merchant_id, charge_id) REFERENCES charges (merchant_id, id)
+  );
+  ` },
 ];

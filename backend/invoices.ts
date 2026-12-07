@@ -1,10 +1,12 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
+import type { Currency } from './catalog.ts';
 import { transaction } from './db.ts';
 import { queueMail } from './email.ts';
 import { audit, type Actor } from './teams.ts';
 
-type Invoice = { number: string; charge_id: string; amount_cents: number; issued_at: Date };
+type InvoiceTax = { tax_currency: Currency | null; net_cents: number | null; tax_cents: number | null };
+type Invoice = { number: string; charge_id: string; amount_cents: number; issued_at: Date } & InvoiceTax;
 const sign = (key: Buffer, value: string, purpose: string) => createHmac('sha256', key).update(purpose + ':v1:' + value).digest('base64url');
 
 export function invoiceLink(baseUrl: string, key: Buffer, charge: string, now = Date.now(), purpose = 'invoice') {
@@ -21,14 +23,20 @@ export function verifyInvoiceLink(key: Buffer, token: string, now = Date.now(), 
 }
 
 export async function findInvoice(db: Pool, charge: string, merchant?: string) {
-  const { rows } = await db.query<Invoice>(`SELECT number, charge_id, amount_cents, issued_at FROM invoices
-    WHERE charge_id = $1 AND ($2::uuid IS NULL OR merchant_id = $2)`, [charge, merchant ?? null]);
+  const { rows } = await db.query<Invoice>(`
+    SELECT i.number, i.charge_id, i.amount_cents, i.issued_at, t.currency AS tax_currency, t.net_cents, t.tax_cents
+    FROM invoices i LEFT JOIN charge_tax t USING (merchant_id, charge_id)
+    WHERE i.charge_id = $1 AND ($2::uuid IS NULL OR i.merchant_id = $2)`, [charge, merchant ?? null]);
   return rows[0];
 }
 
 export function invoicePdf(invoice: Omit<Invoice, 'number'> & { number: string | null }) {
   const lines = ['ORQUESTRADOR - SANDBOX', invoice.number ? `Fatura de teste #${invoice.number}` : 'Cobranca de teste - nao quitada', `Cobranca: ${invoice.charge_id}`,
-    `Emissao UTC: ${invoice.issued_at.toISOString().slice(0, 10)}`, `Valor: BRL ${(invoice.amount_cents / 100).toFixed(2)}`,
+    `Emissao UTC: ${invoice.issued_at.toISOString().slice(0, 10)}`, `Valor a pagar: BRL ${(invoice.amount_cents / 100).toFixed(2)}`,
+    ...(invoice.tax_currency ? [
+      `Valor antes de impostos e creditos: ${invoice.tax_currency} ${((invoice.net_cents ?? 0) / 100).toFixed(2)}`,
+      `Imposto: ${invoice.tax_currency} ${((invoice.tax_cents ?? 0) / 100).toFixed(2)}`,
+    ] : []),
     'Sem valor fiscal e sem movimentacao de dinheiro real.'];
   const stream = `BT /F1 13 Tf 54 780 Td 25 TL ${lines.map((line) => `(${line}) Tj`).join(' T* ')} ET\n`;
   const objects = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
@@ -50,17 +58,18 @@ export function invoicePdf(invoice: Omit<Invoice, 'number'> & { number: string |
 type Hosted = {
   charge_id: string; amount_cents: number; number: string | null; status: string; can_pay: boolean;
   created_at: Date; issued_at: Date; due_at: Date; reminder_queued_at: Date | null;
-};
+} & InvoiceTax;
 export const hostedInvoicePath = 'hosted-invoice';
 const hostedStatuses = ['pending', 'approved', 'partially_refunded', 'refunded'];
 
 export async function findHostedInvoice(db: Pool | PoolClient, charge: string) {
   return (await db.query<Hosted>(`
     SELECT h.charge_id, c.amount_cents, c.status, h.created_at, h.due_at, h.reminder_queued_at,
-      i.number, COALESCE(i.issued_at, h.created_at) AS issued_at,
+      i.number, COALESCE(i.issued_at, h.created_at) AS issued_at, t.currency AS tax_currency, t.net_cents, t.tax_cents,
       c.status = 'pending' AND (c.boleto_expires_at IS NULL OR c.boleto_expires_at > now()) AS can_pay
     FROM hosted_invoices h JOIN charges c ON c.merchant_id = h.merchant_id AND c.id = h.charge_id
     LEFT JOIN invoices i ON i.merchant_id = h.merchant_id AND i.charge_id = h.charge_id
+    LEFT JOIN charge_tax t ON t.merchant_id = h.merchant_id AND t.charge_id = h.charge_id
     WHERE h.charge_id = $1`, [charge])).rows[0];
 }
 

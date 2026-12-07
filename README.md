@@ -100,6 +100,15 @@ Se o pagamento restante for recusado, inclusive após análise de risco, o
 crédito volta ao saldo do cliente; a cobrança recusada permanece no histórico.
 Créditos não se aplicam a cobranças avulsas nem assinaturas.
 
+### Impostos sandbox
+
+Preços do catálogo e orçamentos aceitam `tax_rate: { mode, basis_points }`.
+`inclusive` extrai o imposto do valor informado; `exclusive` o acrescenta.
+Por exemplo, 1250 pontos-base equivalem a 12,5%. O imposto é arredondado
+por linha de carrinho, após multiplicar pela quantidade. O checkout e a
+fatura mostram o valor do imposto na moeda original. Créditos de orçamento
+são aplicados após o cálculo do imposto. Estes valores não têm efeito fiscal.
+
 ### Filtros e rotação de webhooks
 
 Nas configurações do endpoint, proprietários e administradores podem selecionar
