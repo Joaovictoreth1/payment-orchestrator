@@ -80,6 +80,16 @@ fixas de teste: USD 1 = BRL 5,00 e EUR 1 = BRL 5,50. A sessão registra
 A cobrança e o extrato usam o valor convertido em BRL; reembolsos também são
 expressos em BRL. Essas taxas não representam cotações de mercado.
 
+Na ficha do cliente, proprietários e administradores podem salvar, revogar
+e cobrar cartões de teste. A API recebe apenas os identificadores fixos
+`visa` ou `mastercard` em `POST /api/v1/saved-cards`; não envie PAN,
+data de validade ou código de segurança. O ID retornado é um token interno,
+vinculado ao cliente e ao lojista. `POST /api/v1/saved-cards/{id}/charges`
+simula uma cobrança em BRL sem checkout quando as regras de risco permitem;
+cobranças em análise seguem o fluxo de revisão do painel. Ambas as operações
+POST exigem `Idempotency-Key`. Revogar um cartão impede novas cobranças,
+mas preserva o histórico e as respostas de tentativas anteriores.
+
 ### Saldo e saques sandbox
 
 `GET /api/v1/balance` retorna centavos disponíveis e pendentes como strings inteiras; `GET /api/v1/balance-entries` lista o extrato paginado. Cada lançamento tem uma contrapartida de mesmo valor e sinal oposto. Capturas, tarifas e reembolsos aprovados são lançados na própria transação da cobrança. Cobranças do provedor integrado não entram no saldo sandbox.

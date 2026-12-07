@@ -1,5 +1,6 @@
 import type { ApiScope } from './auth.ts';
 import { catalogCurrencies } from './catalog.ts';
+import { cardFixtures } from './saved-cards.ts';
 
 const amount = { type: 'integer', minimum: 1, maximum: 100_000_000 };
 const id = { type: 'string', format: 'uuid' };
@@ -42,6 +43,8 @@ const checkoutMethod = { enum: ['PIX', 'CARD'] };
 const checkoutInput = shape({ method: checkoutMethod, line_items: { type: 'array', items: cartItem, minItems: 1, maxItems: 20 } },
   ['method', 'line_items']);
 const schemas = {
+  SavedCard: shape({ id, customer_id: id, fixture: { enum: cardFixtures }, last4: text, created_at: timestamp,
+    revoked_at: nullable(timestamp) }, ['id', 'customer_id', 'fixture', 'last4', 'created_at', 'revoked_at']),
   CheckoutSession: shape({ id, charge_id: id, created_at: timestamp, method: checkoutMethod, status: { enum: statuses },
     amount_cents: amount, currency: { enum: catalogCurrencies }, checkout_url: nullable(text),
     settlement_currency: { const: 'BRL' }, settlement_amount_cents: amount, brl_cents_per_unit: { type: 'integer', minimum: 1 },
@@ -102,6 +105,13 @@ const coupon = shape({ code: { ...text, pattern: '^[A-Za-z0-9_-]{1,40}$' }, kind
   expires_at: nullable(timestamp) }, ['code', 'kind', 'value']);
 export const publicRoutes: Route[] = [
   { method: 'GET', resource: 'openapi.json', summary: 'Consultar a especificação', output: { type: 'object' }, anonymous: true },
+  { method: 'GET', resource: 'saved-cards', summary: 'Listar cartões de teste de um cliente', output: paged(ref('SavedCard')), paging: true },
+  { method: 'POST', resource: 'saved-cards', summary: 'Salvar um cartão de teste',
+    input: shape({ customer_id: id, fixture: { enum: cardFixtures } }, ['customer_id', 'fixture']),
+    output: ref('SavedCard'), codes: [200, 201], idempotency: true },
+  { method: 'DELETE', resource: 'saved-cards/{id}', summary: 'Revogar um cartão de teste', output: {}, codes: [204] },
+  { method: 'POST', resource: 'saved-cards/{id}/charges', summary: 'Cobrar um cartão de teste salvo',
+    input: shape({ amount_cents: amount }, ['amount_cents']), output: ref('Charge'), codes: [200, 201], idempotency: true },
   { method: 'GET', resource: 'checkout-sessions', summary: 'Listar sessões de checkout sandbox', output: paged(ref('CheckoutSession')), paging: true },
   { method: 'GET', resource: 'checkout-sessions/{id}', summary: 'Consultar sessão de checkout sandbox', output: ref('CheckoutSession') },
   { method: 'POST', resource: 'checkout-sessions', summary: 'Criar checkout sandbox com carrinho', input: checkoutInput,
@@ -176,7 +186,9 @@ export function scopeFor(route: Route): ApiScope {
   const resource = route.resource.split('/')[0];
   if (resource === 'catalog-products' || resource === 'catalog-prices') return 'catalog:write';
   if (resource === 'disputes' || route.resource.endsWith('/disputes')) return 'disputes:write';
-  if (resource === 'charges' || resource === 'payment-links' || resource === 'checkout-sessions') return 'charges:write';
+  if (resource === 'charges' || resource === 'payment-links' || resource === 'checkout-sessions'
+    || route.resource === 'saved-cards/{id}/charges') return 'charges:write';
+  if (resource === 'saved-cards') return 'customers:write';
   if (resource === 'customers') return 'customers:write';
   return 'billing:write';
 }
@@ -187,6 +199,9 @@ export function openApi() {
   for (const route of publicRoutes) {
     const parameters = [];
     if (route.resource.includes('{id}')) parameters.push({ name: 'id', in: 'path', required: true, schema: id });
+    if (route.resource === 'saved-cards' && route.method === 'GET') {
+      parameters.push({ name: 'customer_id', in: 'query', required: true, schema: id });
+    }
     if (route.paging) parameters.push(
       { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100, default: 25 } },
       { name: 'offset', in: 'query', schema: { type: 'integer', minimum: 0, maximum: 1_000_000, default: 0 } },

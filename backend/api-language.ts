@@ -42,6 +42,8 @@ export const apiPortuguese: Readonly<Record<string, string>> = {
   'Invalid coupon_code': 'Código do cupom inválido (coupon_code).',
   'Invalid credentials': 'Credenciais inválidas.',
   'Invalid customer_id': 'ID do cliente inválido (customer_id).',
+  'Invalid test card fixture': 'Selecione um cartão de teste válido.',
+  'Saved card revoked': 'O cartão salvo foi revogado.',
   'Invalid document': 'Documento inválido.',
   'Invalid email': 'E-mail inválido.',
   'Invalid evidence': 'Evidência inválida.',

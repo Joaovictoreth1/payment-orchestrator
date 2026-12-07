@@ -27,7 +27,7 @@ export function createPaymentClient({ baseUrl, apiKey, fetch: send = globalThis.
     throw new Error('Use HTTPS or a local sandbox URL');
   }
   async function request<K extends keyof Operations>(operation: K,
-    { id, page, body, key }: { id?: string; page?: Page; body?: Body<K>; key?: string } = {}): Promise<Result<K>> {
+    { id, page, body, key, customerId }: { id?: string; page?: Page; body?: Body<K>; key?: string; customerId?: string } = {}): Promise<Result<K>> {
     const [method, path] = operation.split(' ');
     if (path.includes('{id}') && (!id || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id))) {
       throw new Error('Expected a UUID');
@@ -35,6 +35,7 @@ export function createPaymentClient({ baseUrl, apiKey, fetch: send = globalThis.
     const url = new URL(path.replace('{id}', () => id ?? ''), root);
     if (page?.limit !== undefined) url.searchParams.set('limit', String(page.limit));
     if (page?.offset !== undefined) url.searchParams.set('offset', String(page.offset));
+    if (customerId !== undefined) url.searchParams.set('customer_id', customerId);
     const response = await send(url, { method, redirect: 'error', headers: {
       Authorization: `Bearer ${apiKey}`,
       ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
@@ -44,6 +45,13 @@ export function createPaymentClient({ baseUrl, apiKey, fetch: send = globalThis.
     return (response.status === 204 ? undefined : await response.json()) as Result<K>;
   }
   return {
+    savedCards: {
+      list: (customerId: string, page?: Page) => request('GET saved-cards', { customerId, page }),
+      create: (body: Body<'POST saved-cards'>, key: string) => request('POST saved-cards', { body, key }),
+      revoke: (id: string) => request('DELETE saved-cards/{id}', { id }),
+      charge: (id: string, body: Body<'POST saved-cards/{id}/charges'>, key: string) =>
+        request('POST saved-cards/{id}/charges', { id, body, key }),
+    },
     catalogProducts: {
       list: (page?: Page) => request('GET catalog-products', { page }),
       get: (id: string) => request('GET catalog-products/{id}', { id }),

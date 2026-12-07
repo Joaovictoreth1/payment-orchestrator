@@ -440,6 +440,45 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
       `, [endpoint.id, product.id]);
       assert.deepEqual(deliveries.map(({ type }) => type), ['catalog.product.archived', 'catalog.product.created']);
     });
+    await t.test('saved test cards reject card data and isolate token charges by merchant', async () => {
+      const path = '/api/v1/saved-cards';
+      const input = { customer_id: customer.id, fixture: 'visa' };
+      const createCard = (key = aKey.key, body = input) => request(path, { key, body, idempotency: 'test-card' });
+      assert.equal((await createCard(bKey.key)).status, 404);
+      assert.equal((await createCard(readKey.key)).status, 403);
+      assert.equal((await createCard(aKey.key, { ...input, fixture: 'unknown' })).status, 400);
+      assert.equal((await createCard(aKey.key, Object.assign({}, input, { card_number: '4242424242424242' }))).status, 400);
+      const responses = await Promise.all([createCard(), createCard()]);
+      assert.deepEqual(responses.map(({ status }) => status).sort(), [200, 201]);
+      const [card, duplicate] = await Promise.all(responses.map((response) => response.json()));
+      assert.deepEqual(card, duplicate);
+      assert.equal(card.last4, '4242');
+      assert.equal((await createCard(aKey.key, { ...input, fixture: 'mastercard' })).status, 409);
+      const list = `${path}?customer_id=${customer.id}`;
+      assert.deepEqual((await (await request(list, { key: bKey.key })).json()).items, []);
+      assert.deepEqual((await (await request(list, { key: readKey.key })).json()).items, [card]);
+      const cardPath = `${path}/${card.id}`;
+      const charge = (key = aKey.key, amount_cents = 2400, idempotency = 'charge-card') =>
+        request(`${cardPath}/charges`, { key, body: { amount_cents }, idempotency });
+      assert.equal((await charge(bKey.key)).status, 404);
+      assert.equal((await charge(readKey.key)).status, 403);
+      const charges = await Promise.all([charge(), charge()]);
+      assert.deepEqual(charges.map(({ status }) => status).sort(), [200, 201]);
+      const [paid, replay] = await Promise.all(charges.map((response) => response.json()));
+      assert.deepEqual(paid, replay);
+      assert.equal(paid.status, 'approved');
+      assert.equal(paid.provider, 'sandbox');
+      assert.equal(paid.customer_id, customer.id);
+      assert.equal(paid.checkout_url, null);
+      const entries = await db.query('SELECT amount_cents FROM balance_entries WHERE merchant_id = $1 AND charge_id = $2 AND kind = $3',
+        [a.id, paid.id, 'capture']);
+      assert.deepEqual(entries.rows, [{ amount_cents: 2400 }]);
+      assert.equal((await charge(aKey.key, 2500)).status, 409);
+      assert.equal((await request(cardPath, { key: bKey.key, method: 'DELETE' })).status, 404);
+      assert.equal((await request(cardPath, { key: aKey.key, method: 'DELETE' })).status, 204);
+      assert.equal((await charge(aKey.key, 2400, 'after-revocation')).status, 409);
+      assert.equal((await charge()).status, 200);
+    });
     await t.test('checkout snapshots multiple active prices and creates one sandbox charge', async () => {
       const createLine = async (name: string, amount_cents: number, currency = 'BRL') => {
         const productResponse = await request('/api/v1/catalog-products', {

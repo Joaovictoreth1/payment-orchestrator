@@ -638,4 +638,20 @@ export const migrations = [
     ADD COLUMN currency text NOT NULL DEFAULT 'BRL' CHECK (currency IN ('BRL', 'USD', 'EUR')),
     ADD COLUMN brl_cents_per_unit integer NOT NULL DEFAULT 100 CHECK (brl_cents_per_unit > 0);
   ` },
+  { version: 1022, sql: `
+  CREATE TABLE saved_cards (
+    merchant_id uuid NOT NULL, customer_id uuid NOT NULL, id uuid NOT NULL,
+    fixture text NOT NULL CHECK (fixture IN ('visa', 'mastercard')),
+    request_key text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), revoked_at timestamptz,
+    PRIMARY KEY (merchant_id, id), UNIQUE (merchant_id, request_key),
+    FOREIGN KEY (merchant_id, customer_id) REFERENCES customers (merchant_id, id)
+  );
+  CREATE INDEX saved_cards_customer ON saved_cards (merchant_id, customer_id, created_at DESC, id DESC);
+  CREATE TABLE saved_card_charges (
+    merchant_id uuid NOT NULL, card_id uuid NOT NULL, charge_id uuid NOT NULL,
+    request_key text NOT NULL, PRIMARY KEY (merchant_id, request_key),
+    FOREIGN KEY (merchant_id, card_id) REFERENCES saved_cards (merchant_id, id),
+    FOREIGN KEY (merchant_id, charge_id) REFERENCES charges (merchant_id, id)
+  );
+  ` },
 ];

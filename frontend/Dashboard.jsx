@@ -495,7 +495,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
       activeModal.kind === 'payment' && createElement(PaymentForm, { disabled: busy, onSubmit: submitPayment, customers: data?.customers, recipients: data?.recipients }),
       activeModal.kind === 'detail' && (selectedDetail?.row ? (screen === 'customers'
         ? createElement(CustomerDetails, { key: selected, row: selectedDetail.row, copy, busy,
-          merchantId: merchant.id, managePortal: canWrite })
+          merchantId: merchant.id, managePortal: canWrite, onCardCharge: reload })
         : createElement(PaymentDetails, { row: selectedDetail.row, copy,
           busy, onReview: canWrite ? (row, outcome) => run(async () => {
             await write(`${screen}/${row.id}/review`, { method: 'POST', data: { outcome } }); reload(); notify(message('Review decision recorded.'));

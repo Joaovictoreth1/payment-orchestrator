@@ -3,6 +3,7 @@ import { createElement, useEffect, useState } from 'react';
 import { api } from './dashboard-api.jsx';
 import { currency } from './dashboard-data.ts';
 import { Badge, dateTime, Pager } from './dashboard-payments.jsx';
+import { SavedCards } from './dashboard-saved-cards.jsx';
 
 export function Customers({ data, open, onCreate }) {
   const [index, setIndex] = useState(0);
@@ -19,7 +20,7 @@ export function Customers({ data, open, onCreate }) {
   </section>;
 }
 
-export function CustomerDetails({ row, merchantId, managePortal, copy, busy }) {
+export function CustomerDetails({ row, merchantId, managePortal, copy, busy, onCardCharge }) {
   const [offset, setOffset] = useState(0);
   const [result, setResult] = useState(null);
   const [portal, setPortal] = useState(null);
@@ -58,6 +59,7 @@ export function CustomerDetails({ row, merchantId, managePortal, copy, busy }) {
   const charges = !offset ? row.charges : current?.charges;
   return <>
     <h3>{row.name}</h3>
+    {managePortal && <SavedCards customerId={row.id} merchantId={merchantId} onCharge={onCardCharge} />}
     {managePortal && <div className="stack">
       <button className="secondary" disabled={busy || issuing} onClick={() => changeLink(portalPath, 'POST')}>{message('Create portal link')}</button>
       {portalError && <p role="alert" className="notice error">{portalError}</p>}

@@ -28,6 +28,7 @@ import { revenueAnalytics } from './revenue.ts';
 import { languageLinks, selectLanguage, type Language } from './language.ts';
 import { apiMessage } from './api-language.ts';
 import { boletoDetails, pixCode, pixSvg } from './sandbox-payment.ts';
+import { cardFixtures, chargeSavedCard, listSavedCards, revokeCard, saveCard } from './saved-cards.ts';
 import { createRecipient, listRecipients, validateSplits } from './splits.ts';
 import { createSubscription, planFields, scheduleCancellation, scheduleCancellationInTransaction, subscriptionFields } from './subscriptions.ts';
 import { acceptInvite, audit, changeMember, createInvite, type Actor } from './teams.ts';
@@ -584,6 +585,45 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3
       `, [merchant, paging.limit + 1, paging.offset]);
       return send(res, 200, paginated(rows, paging));
+    }
+    if (collection === 'saved-cards') {
+      const authorize = async (client: PoolClient) => {
+        if (auth) await requireIntegrationWriter(client, merchant, auth.user_id);
+      };
+      if (!id && method === 'GET') {
+        const customer = searchParams.get('customer_id');
+        if (!customer || !uuid.test(customer)) throw new ApiError(400, 'Invalid customer_id');
+        const paging = page(searchParams);
+        const cards = await listSavedCards(db, merchant, customer, paging.limit + 1, paging.offset);
+        return send(res, 200, paginated(cards, paging));
+      }
+      if (id && !rest.length && method === 'DELETE') {
+        if (!await revokeCard(db, merchant, id, actor, authorize)) throw new ApiError(404, 'Not found');
+        return send(res, 204, null);
+      }
+      if (method === 'POST' && (!id || (rest.length === 1 && rest[0] === 'charges'))) {
+        const key = req.headers['idempotency-key'];
+        if (typeof key !== 'string' || !/^[\w.:-]{1,128}$/.test(key)) throw new ApiError(400, 'Valid Idempotency-Key required');
+        if (!id) {
+          const { customer_id: customer, fixture } = await json(req, ['customer_id', 'fixture']);
+          if (typeof customer !== 'string' || !uuid.test(customer)) throw new ApiError(400, 'Invalid customer_id');
+          const supported = cardFixtures.find((item) => item === fixture);
+          if (!supported) throw new ApiError(400, 'Invalid test card fixture');
+          const result = await saveCard(db, merchant, customer.toLowerCase(), supported, key, actor, authorize);
+          if (result.error === 'missing') throw new ApiError(404, 'Not found');
+          if (result.error === 'conflict') throw new ApiError(409, 'Idempotency key already used with another request');
+          return send(res, result.created ? 201 : 200, result.card);
+        }
+        const { amount_cents: amount } = await json(req, ['amount_cents']);
+        if (typeof amount !== 'number' || !Number.isInteger(amount) || amount < 1 || amount > 100_000_000) {
+          throw new ApiError(400, 'Invalid amount_cents');
+        }
+        const result = await chargeSavedCard(db, merchant, id.toLowerCase(), amount, key, actor, authorize, baseUrl, encryptionKey);
+        if (result.error === 'missing') throw new ApiError(404, 'Not found');
+        if (result.error === 'conflict') throw new ApiError(409, 'Idempotency key already used with another request');
+        if (result.error === 'revoked') throw new ApiError(409, 'Saved card revoked');
+        return send(res, result.created ? 201 : 200, chargeResponse(result.charge));
+      }
     }
     if (collection === 'checkout-sessions' && !rest.length) {
       const showUrl = !viewer && (!keyAuth?.scopes || keyAuth.scopes.includes('charges:write'));
