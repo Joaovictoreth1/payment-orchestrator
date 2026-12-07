@@ -48,6 +48,24 @@ test('dashboard builds a two-item cart and approves its hosted sandbox checkout'
   await expect(page.getByText(/R\$30\.00/)).toBeVisible();
   await page.getByRole('button', { name: 'Simulate approval' }).click();
   await expect(page.getByRole('status')).toHaveText('Payment approved');
+
+  await page.goto('/app?lang=en');
+  await page.getByRole('button', { name: 'Catalog', exact: true }).click();
+  await page.getByLabel('Link name').fill('One weekend bundle');
+  await page.getByLabel('Available carts', { exact: true }).fill('1');
+  await page.getByLabel(/Items per cart: Tote/).fill('2');
+  await page.getByLabel(/Items per cart: Pin/).fill('1');
+  await page.getByLabel('Link tender').selectOption('CARD');
+  await page.getByRole('button', { name: 'Create catalog link' }).click();
+  await page.getByRole('link', { name: 'Open catalog link' }).click();
+  const offer = page.url();
+  await page.getByRole('button', { name: 'Continue to sandbox checkout' }).click();
+  await expect(page.getByText(/2 × Tote/)).toBeVisible();
+  await expect(page.getByText(/1 × Pin/)).toBeVisible();
+  await page.getByRole('button', { name: 'Simulate approval' }).click();
+  await expect(page.getByRole('status')).toHaveText('Payment approved');
+  await page.goto(offer);
+  await expect(page.getByRole('status')).toHaveText('Sold out');
 });
 
 test('dashboard shows the price and BRL settlement for a USD cart', async ({ page }) => {

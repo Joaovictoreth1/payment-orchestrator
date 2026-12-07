@@ -64,8 +64,11 @@ export async function applyResult(db: Pool, charge: Charge, result: ProviderResu
     const locked = await client.query<Charge>('SELECT * FROM charges WHERE id = $1 AND merchant_id = $2 FOR UPDATE', [charge.id, charge.merchant_id]);
     const old = locked.rows[0];
     if (!old || ['approved', 'declined', 'partially_refunded', 'refunded', 'expired'].includes(old.status)) return old;
-    if (old.boleto_expires_at && (await client.query<{ expired: boolean }>(
-      'SELECT $1::timestamptz <= clock_timestamp() AS expired', [old.boleto_expires_at])).rows[0].expired) {
+    if ((await client.query<{ expired: boolean }>(`
+      SELECT COALESCE($1::timestamptz <= clock_timestamp(), false) OR EXISTS (
+        SELECT 1 FROM catalog_link_reservations WHERE merchant_id = $2 AND charge_id = $3
+          AND released_at IS NULL AND expires_at <= clock_timestamp()
+      ) AS expired`, [old.boleto_expires_at, old.merchant_id, old.id])).rows[0].expired) {
       const { rows: [expired] } = await client.query<Charge>(`UPDATE charges SET status = 'expired', checkout_url = NULL, updated_at = now()
         WHERE id = $1 AND merchant_id = $2 RETURNING *`, [old.id, old.merchant_id]);
       await recordEvent(client, old.merchant_id, old.id, 'charge.expired');
@@ -266,5 +269,14 @@ export async function expireBoletoOne(db: Pool, encryptionKey: Buffer, baseUrl: 
     WHERE boleto_expires_at IS NOT NULL AND boleto_expires_at <= statement_timestamp()
       AND status IN ('processing','pending','unknown','requires_review')
     ORDER BY boleto_expires_at, id LIMIT 1`);
+  if (charge) await applyResult(db, charge, { status: 'expired' }, encryptionKey, baseUrl);
+}
+
+export async function expireCatalogCheckoutOne(db: Pool, encryptionKey: Buffer, baseUrl: string) {
+  const { rows: [charge] } = await db.query<Charge>(`SELECT c.* FROM catalog_link_reservations r
+    JOIN charges c ON c.merchant_id = r.merchant_id AND c.id = r.charge_id
+    WHERE r.released_at IS NULL AND r.expires_at <= clock_timestamp()
+      AND c.status IN ('pending','requires_review','processing','unknown')
+    ORDER BY r.expires_at, r.charge_id LIMIT 1`);
   if (charge) await applyResult(db, charge, { status: 'expired' }, encryptionKey, baseUrl);
 }

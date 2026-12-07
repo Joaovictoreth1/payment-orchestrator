@@ -29,6 +29,11 @@ export function Catalog({ data, busy, canWrite, onCreate, onArchive }) {
   const active = data.products.filter((product) => !product.archived_at);
   const checkoutPrices = data.prices.filter((price) =>
     !price.archived_at && productById.get(price.product_id)?.archived_at === null);
+  const priceById = new Map(data.prices.map((row) => [row.id, row]));
+  const cart = (form) => checkoutPrices.flatMap((price) => {
+    const quantity = Number(form.get(price.id));
+    return quantity ? [{ price_id: price.id, quantity }] : [];
+  });
   const submitProduct = useCreate(onCreate, 'catalog-products', (form) => ({
     name: form.get('name').trim(),
     description: form.get('description').trim(),
@@ -43,10 +48,11 @@ export function Catalog({ data, busy, canWrite, onCreate, onArchive }) {
     method: form.get('method'),
     ...(form.get('customer_id') ? { customer_id: form.get('customer_id') } : {}),
     ...(form.get('promotion_code') ? { promotion_code: form.get('promotion_code') } : {}),
-    line_items: checkoutPrices.flatMap((price) => {
-      const quantity = Number(form.get(price.id));
-      return quantity ? [{ price_id: price.id, quantity }] : [];
-    }),
+    line_items: cart(form),
+  }));
+  const submitLink = useCreate(onCreate, 'catalog-payment-links', (form) => ({
+    name: form.get('name').trim(), method: form.get('method'),
+    inventory_limit: Number(form.get('inventory_limit')), line_items: cart(form),
   }));
   const submitPromotion = useCreate(onCreate, 'promotion-codes', (form) => ({
     code: form.get('code'),
@@ -117,6 +123,31 @@ export function Catalog({ data, busy, canWrite, onCreate, onArchive }) {
         {row.archived_at ? <p>{message('Archived')}</p> : canWrite && <button type="button" className="secondary"
           disabled={busy} onClick={() => onArchive('promotion-codes', row.id)}>{message('Archive promotion code')}</button>}
       </li>)}</ul> : <p>{message('No promotion codes yet.')}</p>}
+    </section>
+    <section className="panel stack">
+      <h2>{message('Catalog payment links')}</h2>
+      {canWrite && checkoutPrices.length > 0 && <form className="stack" onSubmit={submitLink}>
+        <label>{message('Link name')}<input name="name" maxLength={120} required /></label>
+        <label>{message('Available carts')}<input name="inventory_limit" type="number" min="1" max="100000" required /></label>
+        {checkoutPrices.map((price) => <label key={price.id}>
+          {message('Items per cart')}: {productById.get(price.product_id).name} · {money(price.amount_cents, price.currency)}
+          <input name={price.id} type="number" min="0" max="100" step="1" />
+        </label>)}
+        <label>{message('Link tender')}<select name="method">
+          <option value="PIX">{methods.PIX}</option><option value="CARD">{methods.CARD}</option>
+        </select></label>
+        <button className="primary" disabled={busy}>{message('Create catalog link')}</button>
+      </form>}
+      {data.links.length ? <ul>{data.links.map((row) => <li key={row.id}>
+        <strong>{row.name}</strong>
+        <p>{message('Available carts')}: {row.remaining} / {row.inventory_limit}</p>
+        <ul>{row.line_items.map((line) => <li key={line.price_id}>
+          {line.quantity} × {productById.get(priceById.get(line.price_id)?.product_id)?.name ?? line.price_id}
+        </li>)}</ul>
+        {row.url && <a href={row.url} rel="noreferrer">{message('Open catalog link')}</a>}
+        {row.archived_at ? <p>{message('Archived')}</p> : canWrite && <button type="button" className="secondary" disabled={busy}
+          onClick={() => onArchive('catalog-payment-links', row.id)}>{message('Archive catalog link')}</button>}
+      </li>)}</ul> : <p>{message('No catalog payment links yet.')}</p>}
     </section>
     <section className="panel stack">
       <h2>{message('Prices')}</h2>

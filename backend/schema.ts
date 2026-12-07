@@ -870,4 +870,38 @@ export const migrations = [
     FOREIGN KEY (merchant_id, charge_id) REFERENCES charges (merchant_id, id)
   );
   ` },
+  { version: 1033, sql: `
+  CREATE TABLE catalog_payment_links (
+    id uuid PRIMARY KEY, merchant_id uuid NOT NULL REFERENCES merchants,
+    name text NOT NULL, method text NOT NULL CHECK (method IN ('CARD','PIX')),
+    line_items jsonb NOT NULL, inventory_limit integer NOT NULL CHECK (inventory_limit > 0),
+    remaining integer NOT NULL CHECK (remaining >= 0 AND remaining <= inventory_limit),
+    request_key text NOT NULL, request_hash text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp(), archived_at timestamptz,
+    UNIQUE (merchant_id, id), UNIQUE (merchant_id, request_key)
+  );
+  CREATE INDEX catalog_payment_links_merchant_created ON catalog_payment_links (merchant_id, created_at DESC, id DESC);
+  CREATE TABLE catalog_link_reservations (
+    merchant_id uuid NOT NULL, link_id uuid NOT NULL, charge_id uuid NOT NULL,
+    request_key uuid NOT NULL, expires_at timestamptz NOT NULL DEFAULT clock_timestamp() + interval '30 minutes', released_at timestamptz,
+    PRIMARY KEY (merchant_id, charge_id), UNIQUE (merchant_id, link_id, request_key),
+    FOREIGN KEY (merchant_id, link_id) REFERENCES catalog_payment_links (merchant_id, id),
+    FOREIGN KEY (merchant_id, charge_id) REFERENCES charges (merchant_id, id)
+  );
+  CREATE INDEX catalog_link_reservations_expiry ON catalog_link_reservations (expires_at, charge_id) WHERE released_at IS NULL;
+  CREATE FUNCTION restore_catalog_link_inventory() RETURNS trigger LANGUAGE plpgsql AS $inventory$
+  BEGIN
+    WITH released AS (
+      UPDATE catalog_link_reservations SET released_at = clock_timestamp()
+      WHERE merchant_id = NEW.merchant_id AND charge_id = NEW.id AND released_at IS NULL RETURNING merchant_id, link_id
+    )
+    UPDATE catalog_payment_links l SET remaining = remaining + 1 FROM released r
+    WHERE l.merchant_id = r.merchant_id AND l.id = r.link_id;
+    RETURN NEW;
+  END;
+  $inventory$;
+  CREATE TRIGGER restore_catalog_link_inventory AFTER UPDATE OF status ON charges FOR EACH ROW
+    WHEN (NEW.status IN ('declined', 'expired') AND OLD.status IS DISTINCT FROM NEW.status)
+    EXECUTE FUNCTION restore_catalog_link_inventory();
+  ` },
 ];

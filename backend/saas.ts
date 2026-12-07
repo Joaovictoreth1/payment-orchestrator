@@ -6,6 +6,8 @@ import type { Pool, PoolClient } from 'pg';
 import { apiScopes, authenticateKey, authenticateSession, createApiKey, digest, login, session, signup, type ApiScope, type Role } from './auth.ts';
 import { brandBadge, brandStyles, escapeHtml, readBranding, readableBrandText, saveBranding, validateBranding } from './branding.ts';
 import { archiveCatalog, createPrice, createProduct, isCatalogCurrency, listCatalog, readCatalog } from './catalog.ts';
+import { archiveCatalogLink, catalogLinkResponse, createCatalogLink, listCatalogLinks, publicCatalogLink,
+  redeemCatalogLink, validCatalogLink } from './catalog-links.ts';
 import { applyResult, createCharge, publicCharge, reviewCharge, type Charge, type Providers } from './charges.ts';
 import { cartTax, checkoutCart, checkoutInput, checkoutResponse, createCheckoutSession, listCheckoutSessions, readCheckoutSession } from './checkout-sessions.ts';
 import { couponCode, couponFields, saveCoupon } from './coupons.ts';
@@ -173,10 +175,10 @@ function checkout(res: ServerResponse, charge: Charge, brand: Awaited<ReturnType
   const en = language === 'en';
   const amount = (charge.amount_cents / 100).toLocaleString(language, { style: 'currency', currency: 'BRL' });
   const messages = en ? { pending: 'Awaiting payment', processing: 'Preparing payment', approved: 'Payment approved', declined: 'Payment declined',
-    unknown: 'Unknown status', requires_review: 'Payment under review', expired: 'Boleto expired',
+    unknown: 'Unknown status', requires_review: 'Payment under review', expired: charge.method === 'BOLETO' ? 'Boleto expired' : 'Payment expired',
     partially_refunded: 'Payment partly refunded', refunded: 'Payment refunded' }
     : { pending: 'Aguardando pagamento', processing: 'Preparando cobrança', approved: 'Pagamento aprovado', declined: 'Pagamento recusado', unknown: 'Status desconhecido',
-      requires_review: 'Pagamento em análise', expired: 'Boleto vencido',
+      requires_review: 'Pagamento em análise', expired: charge.method === 'BOLETO' ? 'Boleto vencido' : 'Pagamento expirado',
       partially_refunded: 'Pagamento parcialmente reembolsado', refunded: 'Pagamento reembolsado' };
   const title = en ? 'Sandbox checkout' : 'Checkout de teste';
   const pay = en ? { PIX: 'Simulate Pix payment', BOLETO: 'Simulate Boleto payment', CARD: 'Simulate approval' }
@@ -241,7 +243,8 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     }
     const requestedLanguage = searchParams.get('lang');
     const language = selectLanguage(requestedLanguage, req.headers.cookie, req.headers['accept-language']);
-    if (path === '/app' || path.startsWith('/checkout/') || path.startsWith('/portal/') || path.startsWith('/hosted-invoice/')) {
+    if (path === '/app' || path.startsWith('/checkout/') || path.startsWith('/portal/') || path.startsWith('/hosted-invoice/')
+      || path.startsWith('/catalog-pay/')) {
       res.setHeader('Content-Language', language);
       res.setHeader('Vary', 'Accept-Language, Cookie');
       if (method === 'GET' && (requestedLanguage === 'en' || requestedLanguage === 'pt-BR')) {
@@ -355,16 +358,44 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       if (!invoice) throw new ApiError(404, 'Invoice link invalid or expired');
       return sendInvoice(res, invoice);
     }
+    const [, linkId, mac] = /^\/catalog-pay\/([^./]+)\.([^/]+)$/.exec(path) ?? [];
+    if (linkId && uuid.test(linkId) && validCatalogLink(linkId, mac, encryptionKey) && (method === 'GET' || method === 'POST')) {
+      if (method === 'POST') {
+        if (req.headers.origin && req.headers.origin !== baseUrl) throw new ApiError(403, 'Invalid origin');
+        const attempt = new URLSearchParams(await read(req, 'application/x-www-form-urlencoded')).get('attempt');
+        if (!attempt || !uuid.test(attempt)) throw new ApiError(400, 'Invalid checkout attempt');
+        const result = await redeemCatalogLink(db, linkId, attempt, baseUrl, encryptionKey);
+        if (result.error === 'missing') throw new ApiError(404, 'Not found');
+        if (result.error === 'soldOut') throw new ApiError(409, 'Catalog payment link is sold out');
+        if (result.error === 'unavailable') throw new ApiError(409, 'Catalog payment link is unavailable');
+        res.setHeader('Location', `${sandboxCheckoutUrl(baseUrl, result.charge, encryptionKey)}?lang=${language}`);
+        return send(res, 303, null);
+      }
+      const link = await publicCatalogLink(db, linkId);
+      if (!link) throw new ApiError(404, 'Not found');
+      const en = language === 'en';
+      const name = escapeHtml(link.name);
+      const form = link.remaining ? `<form method="post"><input type="hidden" name="attempt" value="${randomUUID()}">
+        <button class="primary">${en ? 'Continue to sandbox checkout' : 'Continuar para o checkout de teste'}</button></form>`
+        : `<p role="status">${en ? 'Sold out' : 'Esgotado'}</p>`;
+      return send(res, 200, `<!doctype html><html lang="${language}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>${name}</title><link rel="stylesheet" href="/assets/dashboard.css"><main class="saas-shell"><section class="panel stack">
+        ${languageLinks(language)}<h1>${name}</h1><p>${en ? 'No real money will move.' : 'Nenhum dinheiro será movimentado.'}</p>
+        ${form}</section></main></html>`, media.html, 'strict-origin');
+    }
     const [, checkoutId, signature] = /^\/checkout\/([^./]+)\.([^/]+)$/.exec(path) ?? [];
     if (checkoutId && uuid.test(checkoutId) && validSandboxCheckout(checkoutId, signature, encryptionKey)
       && (method === 'GET' || method === 'POST')) {
-      const { rows } = await db.query<Charge & { boleto_is_due: boolean }>(
-        "SELECT *, boleto_expires_at <= statement_timestamp() AS boleto_is_due FROM charges WHERE id = $1 AND provider = 'sandbox'", [checkoutId]);
+      const { rows } = await db.query<Charge & { checkout_expired: boolean }>(`SELECT c.*,
+        COALESCE(c.boleto_expires_at <= clock_timestamp(), false) OR EXISTS (
+          SELECT 1 FROM catalog_link_reservations r WHERE r.merchant_id = c.merchant_id AND r.charge_id = c.id
+            AND r.released_at IS NULL AND r.expires_at <= clock_timestamp()
+        ) AS checkout_expired FROM charges c WHERE c.id = $1 AND c.provider = 'sandbox'`, [checkoutId]);
       const charge = rows[0];
       if (!charge) throw new ApiError(404, 'Not found');
       const [brand, order] = await Promise.all([readBranding(db, charge.merchant_id), checkoutCart(db, charge.merchant_id, charge.id)]);
       if (method === 'GET') {
-        const display = charge.boleto_is_due && ['pending', 'processing', 'unknown', 'requires_review'].includes(charge.status)
+        const display = charge.checkout_expired && ['pending', 'processing', 'unknown', 'requires_review'].includes(charge.status)
           ? { ...charge, status: 'expired' as const } : charge;
         return checkout(res, display, brand, language, order);
       }
@@ -747,6 +778,36 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         if (result.error === 'pixCurrency') throw new ApiError(400, 'Pix requires BRL prices');
         if (result.error === 'amount') throw new ApiError(400, 'Invalid amount_cents');
         return send(res, result.created ? 201 : 200, checkoutResponse(result.session, baseUrl, encryptionKey, showUrl));
+      }
+    }
+    if (collection === 'catalog-payment-links' && !rest.length) {
+      const share = !viewer && (!keyAuth?.scopes || keyAuth.scopes.includes('charges:write'));
+      if (method === 'GET' && !id) {
+        const paging = page(searchParams);
+        const { rows } = await listCatalogLinks(db, merchant, paging.limit + 1, paging.offset);
+        return send(res, 200, paginated(rows.map((row) => catalogLinkResponse(row, baseUrl, encryptionKey, share)), paging));
+      }
+      const authorize = async (client: PoolClient) => {
+        if (auth) await requireIntegrationWriter(client, merchant, auth.user_id);
+      };
+      if (method === 'POST' && !id) {
+        const key = req.headers['idempotency-key'];
+        if (typeof key !== 'string' || !/^[\w.:-]{1,128}$/.test(key)) throw new ApiError(400, 'Valid Idempotency-Key required');
+        const { name: raw, inventory_limit: inventory, method: paymentMethod, line_items } =
+          await json(req, ['name', 'inventory_limit', 'method', 'line_items']);
+        const name = typeof raw === 'string' ? raw.trim() : '';
+        const input = checkoutInput({ method: paymentMethod, line_items });
+        if (!input || !name || name.length > 120 || typeof inventory !== 'number' || !Number.isInteger(inventory)
+          || inventory < 1 || inventory > 100000) throw new ApiError(400, 'Invalid catalog payment link');
+        const result = await createCatalogLink(db, merchant, key, { ...input, name, inventory_limit: inventory }, actor, authorize);
+        if (result.error === 'conflict') throw new ApiError(409, 'Idempotency key already used with another request');
+        if (result.error === 'price') throw new ApiError(404, 'Active price not found');
+        if (result.error === 'currency') throw new ApiError(400, 'Invalid cart currency for payment method');
+        return send(res, result.created ? 201 : 200, catalogLinkResponse(result.item, baseUrl, encryptionKey, share));
+      }
+      if (method === 'DELETE' && id) {
+        if (!uuid.test(id) || !await archiveCatalogLink(db, merchant, id, actor, authorize)) throw new ApiError(404, 'Not found');
+        return send(res, 204, null);
       }
     }
     if (collection === 'promotion-codes' && !rest.length) {

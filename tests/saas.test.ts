@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import { test } from 'node:test';
 import pg from 'pg';
 import { digest } from '../backend/auth.ts';
-import { reconcileOne } from '../backend/charges.ts';
+import { expireCatalogCheckoutOne, reconcileOne } from '../backend/charges.ts';
 import { runCsvExport } from '../backend/csv-exports.ts';
 import { migrate, openDatabase } from '../backend/db.ts';
 import { sendMailOne, type MailSender } from '../backend/email.ts';
@@ -632,6 +632,76 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
       assert.deepEqual([session.amount_cents, session.tax_cents, session.settlement_amount_cents], [250, 50, 1250]);
       await getCheckout(session.checkout_url, 'approved');
       assert.match(await (await request(`/api/v1/invoices/${session.charge_id}`, { key: aKey.key })).text(), /Imposto: USD 0\.50/);
+    });
+    await t.test('catalog payment links reserve inventory across replicas and release it on decline or expiry', async (context) => {
+      const server = await launch();
+      context.after(server.close);
+      const second = await launch(replicaDb);
+      context.after(second.close);
+      const key = (await makeKey(a.cookie)).key;
+      const post = (path: string, body: object, token = key, idempotency: string = randomUUID()) =>
+        request(`/api/v1/${path}`, { key: token, idempotency, body }, server.base);
+      const product = await (await post('catalog-products', { name: 'Limited bundle' })).json();
+      const price = async (amount: number) => (await post('catalog-prices', {
+        product_id: product.id, amount_cents: amount, currency: 'BRL',
+      })).json();
+      const [first, extra] = await Promise.all([price(500), price(200)]);
+      const input = { name: 'Weekend bundle', method: 'CARD', inventory_limit: 1,
+        line_items: [{ price_id: first.id, quantity: 2 }, { price_id: extra.id, quantity: 1 }] };
+      const idempotency = randomUUID();
+      const create = (token: string) => post('catalog-payment-links', input, token, idempotency);
+      assert.equal((await create(readKey.key)).status, 403);
+      assert.equal((await create(bKey.key)).status, 404);
+      const created = await create(key);
+      assert.equal(created.status, 201);
+      const link = await created.json();
+      assert.equal((await create(key)).status, 200);
+      assert.equal((await post('catalog-payment-links', { ...input, inventory_limit: 2 }, key, idempotency)).status, 409);
+      const list = (token: string) => request('/api/v1/catalog-payment-links', { key: token }, server.base).then((res) => res.json());
+      assert.deepEqual((await list(bKey.key)).items, []);
+      assert.equal((await list(readKey.key)).items.find((row: { id: string }) => row.id === link.id).url, null);
+      const path = new URL(link.url).pathname;
+      assert.equal((await fetch(server.base + path.replace(/\.[^.]+$/, '.invalid'))).status, 404);
+      assert.equal((await fetch(server.base + path)).headers.get('referrer-policy'), 'strict-origin');
+      assert.equal((await fetch(server.base + path, {
+        method: 'POST', headers: { Origin: 'https://other.invalid' }, body: new URLSearchParams({ attempt: randomUUID() }),
+      })).status, 403);
+      const redeem = (attempt: string = randomUUID(), base = server.base) => fetch(base + path, {
+        method: 'POST', redirect: 'manual', body: new URLSearchParams({ attempt }),
+      });
+      const attempts = await Promise.all([server.base, second.base].map(async (base) => {
+        const attempt = randomUUID();
+        return { attempt, response: await redeem(attempt, base) };
+      }));
+      assert.deepEqual(attempts.map(({ response }) => response.status).sort(), [303, 409]);
+      const winner = attempts.find(({ response }) => response.status === 303)!;
+      const location = winner.response.headers.get('location')!;
+      assert.equal((await redeem(winner.attempt)).headers.get('location'), location);
+      const checkout = new URL(location).pathname;
+      const outcome = (url: string, value: string) => fetch(server.base + url, {
+        method: 'POST', body: new URLSearchParams({ outcome: value }),
+      });
+      assert.match(await (await fetch(server.base + checkout + '?lang=en')).text(), /R\$12\.00/);
+      await outcome(checkout, 'declined');
+      await outcome(checkout, 'declined');
+      const remaining = async () => (await list(key)).items.find((row: { id: string }) => row.id === link.id).remaining;
+      assert.equal(await remaining(), 1);
+      const held = await redeem();
+      assert.equal(held.status, 303);
+      const heldPath = new URL(held.headers.get('location')!).pathname;
+      await db.query("UPDATE catalog_link_reservations SET expires_at = now() - interval '1 second' WHERE link_id = $1 AND released_at IS NULL", [link.id]);
+      await Promise.all([expireCatalogCheckoutOne(db, encryptionKey, origin), outcome(heldPath, 'approved')]);
+      assert.match(await (await fetch(server.base + heldPath + '?lang=en')).text(), /Payment expired/);
+      assert.equal(await remaining(), 1);
+      const sale = await redeem();
+      assert.equal(sale.status, 303);
+      await outcome(new URL(sale.headers.get('location')!).pathname, 'approved');
+      assert.equal(await remaining(), 0);
+      assert.equal((await redeem()).status, 409);
+      const remove = (token: string) => request(`/api/v1/catalog-payment-links/${link.id}`, { key: token, method: 'DELETE' }, server.base);
+      assert.equal((await remove(bKey.key)).status, 404);
+      assert.equal((await remove(key)).status, 204);
+      assert.equal((await fetch(server.base + path)).status, 404);
     });
     await t.test('checkout promotion codes reserve one redemption per customer and release declines', async (context) => {
       const server = await launch();

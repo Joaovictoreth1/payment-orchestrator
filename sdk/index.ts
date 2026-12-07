@@ -84,6 +84,11 @@ export function createPaymentClient({ baseUrl, apiKey, fetch: send = globalThis.
       create: (body: Body<'POST promotion-codes'>, key: string) => request('POST promotion-codes', { body, key }),
       archive: (id: string) => request('DELETE promotion-codes/{id}', { id }),
     },
+    catalogPaymentLinks: {
+      list: (page?: Page) => request('GET catalog-payment-links', { page }),
+      create: (body: Body<'POST catalog-payment-links'>, key: string) => request('POST catalog-payment-links', { body, key }),
+      archive: (id: string) => request('DELETE catalog-payment-links/{id}', { id }),
+    },
     checkoutSessions: {
       list: (page?: Page) => request('GET checkout-sessions', { page }),
       get: (id: string) => request('GET checkout-sessions/{id}', { id }),

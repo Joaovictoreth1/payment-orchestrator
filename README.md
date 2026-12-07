@@ -84,6 +84,22 @@ a carrinhos BRL. A sessão informa `discount_cents` na moeda do carrinho.
 O limite do cupom é compartilhado com assinaturas e outros códigos associados.
 Uma sessão pendente reserva o resgate; recusa ou expiração o libera uma única vez.
 
+### Links de pagamento do catálogo
+
+Em **Catálogo**, escolha preços ativos, as quantidades por carrinho e quantos
+carrinhos podem ser vendidos. Um link assinado pode ser usado por vários
+compradores. Abrir o link não reduz o estoque: continuar para o checkout reserva
+um carrinho por 30 minutos. A aprovação consome a reserva; a recusa ou expiração
+devolve o carrinho. Arquivar o link bloqueia novas reservas sem invalidar os
+checkouts existentes. Arquivar um preço ou produto impede novas compras dele.
+
+A API oferece `GET /api/v1/catalog-payment-links` (`read`),
+`POST /api/v1/catalog-payment-links` com `Idempotency-Key`,
+e `DELETE /api/v1/catalog-payment-links/{id}` (ambos `charges:write`).
+Para criar, envie `name`, `method`, `line_items` e `inventory_limit`
+(número de carrinhos). O campo `remaining` exclui reservas e vendas.
+Os links avulsos de valor fixo em `/api/v1/payment-links` não mudam.
+
 Pix aceita apenas BRL. Para cartões, o total do carrinho é convertido ao
 centavo mais próximo (meios centavos arredondados para cima) usando taxas
 fixas de teste: USD 1 = BRL 5,00 e EUR 1 = BRL 5,50. A sessão registra

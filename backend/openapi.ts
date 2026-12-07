@@ -50,6 +50,10 @@ const catalogLifecycle = { id, created_at: timestamp, archived_at: nullable(time
 const cartFields = { price_id: id, quantity: { type: 'integer', minimum: 1, maximum: 100 } };
 const cartItem = shape(cartFields, ['price_id', 'quantity']);
 const checkoutMethod = { enum: ['PIX', 'CARD'] };
+const linkFields = { name: { ...text, minLength: 1, maxLength: 120 }, method: checkoutMethod,
+  line_items: { type: 'array', items: cartItem, minItems: 1, maxItems: 20 },
+  inventory_limit: { type: 'integer', minimum: 1, maximum: 100000 } };
+const linkRequired = ['name', 'method', 'line_items', 'inventory_limit'];
 const promotionFields = { coupon_id: id, code: { ...text, pattern: '^[A-Z0-9_-]{1,40}$' },
   per_customer_limit: { type: 'integer', minimum: 1, maximum: 10000 } };
 const checkoutInput = shape({ method: checkoutMethod, line_items: { type: 'array', items: cartItem, minItems: 1, maxItems: 20 },
@@ -59,6 +63,8 @@ const quoteFields = { customer_id: id, description: { ...text, minLength: 1, max
 const quoteRequired = ['customer_id', 'description', 'amount_cents'];
 const quoteInput = shape(quoteFields, quoteRequired);
 const schemas = {
+  CatalogPaymentLink: shape({ id, ...linkFields, remaining: { type: 'integer', minimum: 0 }, created_at: timestamp,
+    archived_at: nullable(timestamp), url: nullable(text) }, ['id', ...linkRequired, 'remaining', 'created_at', 'archived_at', 'url']),
   Quote: shape({ id, ...quoteFields, created_at: timestamp, charge_id: nullable(id), credit_cents: { type: 'integer', minimum: 0 },
     invoice_number: nullable(text), tax_rate: nullable(taxRate), net_cents: taxCents, tax_cents: taxCents, total_cents: amount },
   ['id', ...quoteRequired, 'created_at', 'charge_id', 'credit_cents', 'invoice_number', 'tax_rate']),
@@ -159,6 +165,10 @@ export const publicRoutes: Route[] = [
   { method: 'GET', resource: 'checkout-sessions/{id}', summary: 'Consultar sessão de checkout sandbox', output: ref('CheckoutSession') },
   { method: 'POST', resource: 'checkout-sessions', summary: 'Criar checkout sandbox com carrinho', input: checkoutInput,
     output: ref('CheckoutSession'), codes: [200, 201], idempotency: true },
+  { method: 'GET', resource: 'catalog-payment-links', summary: 'Listar links de pagamento do catálogo', output: paged(ref('CatalogPaymentLink')), paging: true },
+  { method: 'POST', resource: 'catalog-payment-links', summary: 'Criar link de pagamento com estoque por carrinho',
+    input: shape(linkFields, linkRequired), output: ref('CatalogPaymentLink'), codes: [200, 201], idempotency: true },
+  { method: 'DELETE', resource: 'catalog-payment-links/{id}', summary: 'Arquivar link de pagamento do catálogo', output: {}, codes: [204] },
   { method: 'GET', resource: 'promotion-codes', summary: 'Listar códigos promocionais', output: paged(ref('PromotionCode')), paging: true },
   { method: 'POST', resource: 'promotion-codes', summary: 'Criar código promocional para cupom existente',
     input: shape(promotionFields, ['coupon_id', 'code', 'per_customer_limit']), output: ref('PromotionCode'), codes: [200, 201], idempotency: true },
@@ -239,7 +249,7 @@ export function scopeFor(route: Route): ApiScope {
   const resource = route.resource.split('/')[0];
   if (resource === 'catalog-products' || resource === 'catalog-prices') return 'catalog:write';
   if (resource === 'disputes' || route.resource.endsWith('/disputes')) return 'disputes:write';
-  if (resource === 'charges' || resource === 'payment-links' || resource === 'checkout-sessions'
+  if (resource === 'charges' || resource === 'payment-links' || resource === 'checkout-sessions' || resource === 'catalog-payment-links'
     || route.resource === 'saved-cards/{id}/charges') return 'charges:write';
   if (resource === 'saved-cards') return 'customers:write';
   if (resource === 'customers') return 'customers:write';

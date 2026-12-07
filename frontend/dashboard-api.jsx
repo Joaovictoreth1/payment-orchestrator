@@ -35,13 +35,14 @@ export async function loadScreen(screen, signal) {
     return { ...entries, preferences };
   }
   if (screen === 'catalog') {
-    const [products, prices, sessions, customers, coupons, promotions] = await Promise.all([
+    const [products, prices, sessions, customers, coupons, promotions, links] = await Promise.all([
       collect('catalog-products', signal), collect('catalog-prices', signal), collect('checkout-sessions', signal),
       collect('customers', signal), collect('coupons', signal), collect('promotion-codes', signal),
+      collect('catalog-payment-links', signal),
     ]);
     return { products: products.items, prices: prices.items, sessions: sessions.items,
       customers: customers.items, coupons: coupons.items, promotions: promotions.items,
-      truncated: [products, prices, sessions, customers, coupons, promotions].some((result) => result.truncated) };
+      links: links.items, truncated: [products, prices, sessions, customers, coupons, promotions, links].some((result) => result.truncated) };
   }
   if (screen === 'ledger') {
     const [entries, balance, reports, settlement] = await Promise.all([

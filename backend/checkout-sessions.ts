@@ -89,48 +89,53 @@ export async function checkoutCart(db: Pool, merchant: string, charge: string) {
 
 export function createCheckoutSession(db: Pool, merchant: string, key: string, input: Input, baseUrl: string, secret: Buffer,
   actor: Actor, authorize: (client: PoolClient) => Promise<void>) {
-  const hash = digest(JSON.stringify(input));
   return transaction(db, async (client) => {
     await authorize(client);
-    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`checkout:${merchant}:${key}`]);
-    const { rows: [prior] } = await client.query<Session>(`${select} WHERE s.merchant_id = $1 AND s.request_key = $2`, [merchant, key]);
-    if (prior) return prior.request_hash !== hash ? { error: 'conflict' as const } : { session: prior, created: false };
-    const { rows: prices } = await client.query<{ id: string; name: string; amount_cents: number; currency: Currency; tax_rate: TaxRate | null }>(`
-      SELECT p.id, products.name, p.amount_cents, p.currency, p.tax_rate FROM catalog_prices p
-      JOIN catalog_products products ON products.merchant_id = p.merchant_id AND products.id = p.product_id
-      WHERE p.merchant_id = $1 AND p.id = ANY($2::uuid[]) AND p.archived_at IS NULL
-      AND products.archived_at IS NULL FOR SHARE OF p, products`, [merchant, input.line_items.map(({ price_id }) => price_id)]);
-    if (prices.length !== input.line_items.length) return { error: 'price' as const };
-    const currency = prices[0].currency;
-    if (prices.some((price) => price.currency !== currency)) return { error: 'currency' as const };
-    if (currency !== 'BRL' && input.method === 'PIX') return { error: 'pixCurrency' as const };
-    const byId = new Map(prices.map((price) => [price.id, price]));
-    const lines = input.line_items.map((item) => {
-      const price = byId.get(item.price_id)!;
-      return { ...item, name: price.name, unit_amount_cents: price.amount_cents, ...(price.tax_rate ? { tax_rate: price.tax_rate } : {}) };
-    });
-    const amounts = cartTax(lines);
-    const customer = input.customer_id;
-    const code = input.promotion_code;
-    if (customer && !(await client.query('SELECT 1 FROM customers WHERE merchant_id = $1 AND id = $2 FOR KEY SHARE',
-      [merchant, customer])).rowCount) return { error: 'customer' as const };
-    const promotion = code && customer ? await checkPromotion(client, merchant, code, customer, currency, amounts.total_cents) : undefined;
-    if (code && !promotion) return { error: 'promotion' as const };
-    const discount = promotion?.discount ?? 0;
-    const rate = brlCentsPerUnit[currency];
-    const settlement = Math.floor(((amounts.total_cents - discount) * rate + 50) / 100);
-    if (settlement > 100_000_000) return { error: 'amount' as const };
-    await client.query('SELECT lock_sandbox_balance($1)', [merchant]);
-    const charge = await createSandboxBillingCharge(client, baseUrl, merchant, customer ?? null, settlement, secret, input.method, false, settlement === 0);
-    if (promotion && customer && charge.status !== 'declined') await recordPromotion(client, merchant, customer, charge.id, promotion);
-    if (lines.some((line) => line.tax_rate)) await saveChargeTax(client, merchant, charge.id, currency, amounts);
-    const id = randomUUID();
-    await client.query(`INSERT INTO checkout_sessions (id, merchant_id, charge_id, request_key, request_hash, line_items, currency, brl_cents_per_unit,
-      promotion_code, discount_cents) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-    [id, merchant, charge.id, key, hash, JSON.stringify(lines), currency, rate, code ?? null, discount]);
-    const { rows: [session] } = await client.query<Session>(`${select} WHERE s.merchant_id = $1 AND s.id = $2`, [merchant, id]);
-    await audit(client, merchant, actor, 'checkout.session.created', id);
-    await queueEvent(client, merchant, 'checkout.session.created', checkoutResponse(session, baseUrl, secret, false), charge.id);
-    return { session, created: true };
+    return createCheckoutInTransaction(client, merchant, key, input, baseUrl, secret, actor);
   });
+}
+
+export async function createCheckoutInTransaction(client: PoolClient, merchant: string, key: string, input: Input, baseUrl: string,
+  secret: Buffer, actor: Actor) {
+  const hash = digest(JSON.stringify(input));
+  await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`checkout:${merchant}:${key}`]);
+  const { rows: [prior] } = await client.query<Session>(`${select} WHERE s.merchant_id = $1 AND s.request_key = $2`, [merchant, key]);
+  if (prior) return prior.request_hash !== hash ? { error: 'conflict' as const } : { session: prior, created: false };
+  const { rows: prices } = await client.query<{ id: string; name: string; amount_cents: number; currency: Currency; tax_rate: TaxRate | null }>(`
+    SELECT p.id, products.name, p.amount_cents, p.currency, p.tax_rate FROM catalog_prices p
+    JOIN catalog_products products ON products.merchant_id = p.merchant_id AND products.id = p.product_id
+    WHERE p.merchant_id = $1 AND p.id = ANY($2::uuid[]) AND p.archived_at IS NULL
+    AND products.archived_at IS NULL FOR SHARE OF p, products`, [merchant, input.line_items.map(({ price_id }) => price_id)]);
+  if (prices.length !== input.line_items.length) return { error: 'price' as const };
+  const currency = prices[0].currency;
+  if (prices.some((price) => price.currency !== currency)) return { error: 'currency' as const };
+  if (currency !== 'BRL' && input.method === 'PIX') return { error: 'pixCurrency' as const };
+  const byId = new Map(prices.map((price) => [price.id, price]));
+  const lines = input.line_items.map((item) => {
+    const price = byId.get(item.price_id)!;
+    return { ...item, name: price.name, unit_amount_cents: price.amount_cents, ...(price.tax_rate ? { tax_rate: price.tax_rate } : {}) };
+  });
+  const amounts = cartTax(lines);
+  const customer = input.customer_id;
+  const code = input.promotion_code;
+  if (customer && !(await client.query('SELECT 1 FROM customers WHERE merchant_id = $1 AND id = $2 FOR KEY SHARE',
+    [merchant, customer])).rowCount) return { error: 'customer' as const };
+  const promotion = code && customer ? await checkPromotion(client, merchant, code, customer, currency, amounts.total_cents) : undefined;
+  if (code && !promotion) return { error: 'promotion' as const };
+  const discount = promotion?.discount ?? 0;
+  const rate = brlCentsPerUnit[currency];
+  const settlement = Math.floor(((amounts.total_cents - discount) * rate + 50) / 100);
+  if (settlement > 100_000_000) return { error: 'amount' as const };
+  await client.query('SELECT lock_sandbox_balance($1)', [merchant]);
+  const charge = await createSandboxBillingCharge(client, baseUrl, merchant, customer ?? null, settlement, secret, input.method, false, settlement === 0);
+  if (promotion && customer && charge.status !== 'declined') await recordPromotion(client, merchant, customer, charge.id, promotion);
+  if (lines.some((line) => line.tax_rate)) await saveChargeTax(client, merchant, charge.id, currency, amounts);
+  const id = randomUUID();
+  await client.query(`INSERT INTO checkout_sessions (id, merchant_id, charge_id, request_key, request_hash, line_items, currency, brl_cents_per_unit,
+    promotion_code, discount_cents) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+  [id, merchant, charge.id, key, hash, JSON.stringify(lines), currency, rate, code ?? null, discount]);
+  const { rows: [session] } = await client.query<Session>(`${select} WHERE s.merchant_id = $1 AND s.id = $2`, [merchant, id]);
+  await audit(client, merchant, actor, 'checkout.session.created', id);
+  await queueEvent(client, merchant, 'checkout.session.created', checkoutResponse(session, baseUrl, secret, false), charge.id);
+  return { session, created: true };
 }
