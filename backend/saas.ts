@@ -26,7 +26,7 @@ import { parseBillingEmail } from './billing-email-render.ts';
 import { readBillingEmails, saveBillingEmail } from './billing-email-templates.ts';
 import { listDisputes, openDispute, updateDispute } from './disputes.ts';
 import { isMailbox } from './email.ts';
-import { findHostedInvoice, findInvoice, hostedInvoicePath, hostInvoice, invoicePdf, verifyInvoiceLink } from './invoices.ts';
+import { findHostedInvoice, findInvoice, hostedInvoicePath, hostInvoice, invoiceCheckoutLines, invoicePdf, verifyInvoiceLink } from './invoices.ts';
 import { balance, bankFixtures, createBankAccount, createPayout, listBankAccounts, payoutCadences,
   readPayoutSchedule, readSettlement, savePayoutSchedule, saveSettlement, statement } from './ledger.ts';
 import { authorizedMetric, createMetrics } from './metrics.ts';
@@ -408,14 +408,17 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
             : invoice.status === 'refunded' ? (en ? 'Refunded' : 'Reembolsada')
               : (en ? 'Payment unavailable' : 'Pagamento indisponível');
       const pay = invoice.can_pay ? `<a class="primary" href="${escapeHtml(sandboxCheckoutUrl(baseUrl, invoice.charge_id, encryptionKey))}?lang=${language}">${en ? 'Pay in sandbox' : 'Pagar no sandbox'}</a>` : '';
-      const taxes = invoice.tax_currency ? `<p>${en ? 'Tax' : 'Imposto'}: ${((invoice.tax_cents ?? 0) / 100).toLocaleString(language,
+      const taxes = invoice.tax_currency ? `<p>${en ? 'Subtotal before taxes and credits' : 'Subtotal antes de impostos e créditos'}:
+        ${((invoice.net_cents ?? 0) / 100).toLocaleString(language, { style: 'currency', currency: invoice.tax_currency })}</p>
+        <p>${en ? 'Tax' : 'Imposto'}: ${((invoice.tax_cents ?? 0) / 100).toLocaleString(language,
         { style: 'currency', currency: invoice.tax_currency })}</p>` : '';
+      const conversion = invoiceCheckoutLines(invoice, language).map((line) => `<p>${escapeHtml(line)}</p>`).join('');
       const taxId = invoice.tax_id ? `<p>${taxIdLabel(invoice.tax_id)}: ${escapeHtml(invoice.tax_id)}</p>` : '';
       const usage = invoice.period_start && invoice.period_end
         ? `<p>${en ? 'Usage' : 'Consumo'}: ${invoice.quantity} × ${((invoice.unit_amount_cents ?? 0) / 100).toLocaleString(language,
           { style: 'currency', currency: 'BRL' })}</p><p>${en ? 'Billing period (UTC)' : 'Período de faturamento (UTC)'}:
           ${invoice.period_start.toISOString()} — ${invoice.period_end.toISOString()}</p>` : '';
-      return send(res, 200, `<!doctype html><html lang="${language}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title><link rel="stylesheet" href="/assets/dashboard.css"><main class="saas-shell"><section class="panel stack">${languageLinks(language)}<h1>${title}</h1><p>${en ? 'No real money will move.' : 'Nenhum dinheiro será movimentado.'}</p><p>${amount}</p>${taxId}${taxes}${usage}<p>${en ? 'Due date (UTC)' : 'Vencimento (UTC)'}: ${date}</p><p role="status">${status}</p><div class="actions">${pay}<a class="secondary" href="${path}/pdf">${en ? 'Download invoice PDF' : 'Baixar fatura PDF'}</a></div></section></main></html>`, media.html);
+      return send(res, 200, `<!doctype html><html lang="${language}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title><link rel="stylesheet" href="/assets/dashboard.css"><main class="saas-shell"><section class="panel stack">${languageLinks(language)}<h1>${title}</h1><p>${en ? 'No real money will move.' : 'Nenhum dinheiro será movimentado.'}</p><p>${amount}</p>${taxId}${taxes}${conversion}${usage}<p>${en ? 'Due date (UTC)' : 'Vencimento (UTC)'}: ${date}</p><p role="status">${status}</p><div class="actions">${pay}<a class="secondary" href="${path}/pdf">${en ? 'Download invoice PDF' : 'Baixar fatura PDF'}</a></div></section></main></html>`, media.html);
     }
     if (path.startsWith('/invoice/') && method === 'GET') {
       const charge = verifyInvoiceLink(encryptionKey, path.slice('/invoice/'.length));

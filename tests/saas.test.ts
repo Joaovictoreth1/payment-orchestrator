@@ -509,6 +509,12 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
       assert.deepEqual([session.settlement_currency, session.settlement_amount_cents], ['USD', 110]);
       assert.equal((await update('EUR')).status, 409);
       await getCheckout(session.checkout_url, 'approved');
+      const invoice = await request(`/api/v1/invoices/${session.charge_id}`, { key: accountKey });
+      assert.equal(invoice.status, 200);
+      const pdf = await invoice.text();
+      assert.match(pdf, /Conversao cambial: EUR 1\.00 -> BRL 5\.50 -> USD 1\.10/);
+      assert.match(pdf, /Taxa de cambio: 1 EUR = BRL 5\.50; 1 USD = BRL 5\.00/);
+      assert.doesNotMatch(pdf, /Desconto promocional/);
       const lookup = async () => (await request('/api/v1/balance', { key: accountKey })).json();
       assert.deepEqual(await lookup(), { available_cents: '0', pending_cents: '110', currency: 'USD' });
       const rows = await (await request('/api/v1/balance-entries', { key: accountKey })).json();
@@ -726,7 +732,7 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
       assert.equal((await request(`/api/v1/promotion-codes/${promotion.id}`, { key: bKey.key, method: 'DELETE' }, server.base)).status, 404);
 
       const product = await (await post('catalog-products', { name: 'Promoted item' })).json();
-      const price = await (await post('catalog-prices', { product_id: product.id, amount_cents: 800, currency: 'USD' })).json();
+      const price = await (await post('catalog-prices', { product_id: product.id, amount_cents: 801, currency: 'EUR' })).json();
       const cart = { method: 'CARD', line_items: [{ price_id: price.id, quantity: 1 }], promotion_code: 'save25', customer_id: customer.id };
       const checkout = (idempotency = randomUUID()) => post('checkout-sessions', cart, key, idempotency);
       assert.equal((await post('checkout-sessions', { ...cart, customer_id: randomUUID() })).status, 404);
@@ -735,10 +741,21 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
       assert.deepEqual(attempts.map(({ response }) => response.status).sort(), [201, 409]);
       const winner = attempts.find(({ response }) => response.status === 201)!;
       const session = await winner.response.json();
-      assert.deepEqual([session.amount_cents, session.discount_cents, session.settlement_amount_cents], [600, 200, 3000]);
+      assert.deepEqual([session.amount_cents, session.discount_cents, session.settlement_amount_cents], [601, 200, 3306]);
       assert.equal((await checkout(winner.id)).status, 200);
       const signed = server.base + new URL(session.checkout_url).pathname;
       assert.match(await (await fetch(signed)).text(), /Desconto promocional/);
+      const hosted = await request(`/api/v1/invoices/${session.charge_id}/hosted`, { key, method: 'POST' }, server.base);
+      assert.equal(hosted.status, 201);
+      const invoicePath = new URL((await hosted.json()).url).pathname;
+      const html = await (await request(invoicePath + '?lang=en', {}, server.base)).text();
+      assert.match(html, /Promotion discount: EUR -2\.00/);
+      assert.match(html, /FX conversion: EUR 6\.01 → BRL 33\.06/);
+      assert.match(html, /FX rate: 1 EUR = BRL 5\.50/);
+      const pdf = await (await request(invoicePath + '/pdf', {}, server.base)).text();
+      assert.match(pdf, /Desconto promocional: EUR -2\.00/);
+      assert.match(pdf, /Conversao cambial: EUR 6\.01 -> BRL 33\.06/);
+      assert.match(pdf, /Taxa de cambio: 1 EUR = BRL 5\.50/);
       for (let i = 0; i < 2; i++) await fetch(signed, { method: 'POST', body: new URLSearchParams({ outcome: 'declined' }) });
       const counter = async () => (await db.query('SELECT redeemed FROM coupons WHERE id = $1', [coupon.id])).rows[0].redeemed;
       assert.equal(await counter(), 0);

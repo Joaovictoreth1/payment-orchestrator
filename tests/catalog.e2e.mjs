@@ -138,7 +138,12 @@ test('dashboard shows the price and BRL settlement for a USD cart', async ({ pag
   await page.getByRole('combobox', { name: 'Payment method' }).selectOption('CARD');
   await page.getByLabel('Customer (optional)').selectOption({ label: 'Promotion customer · promo-customer@example.test' });
   await page.getByLabel('Promotion code', { exact: true }).fill('SAVE20');
-  await page.getByRole('button', { name: 'Create checkout' }).click();
+  const [cartResponse] = await Promise.all([
+    page.waitForResponse((response) => response.url().endsWith('/dashboard/v1/checkout-sessions') && response.request().method() === 'POST'),
+    page.getByRole('button', { name: 'Create checkout' }).click(),
+  ]);
+  const { charge_id } = await cartResponse.json();
+  const merchant = (await cartResponse.request().allHeaders())['x-merchant-id'];
   await page.getByRole('listitem').filter({ hasText: 'Promotion discount: $1.80 · SAVE20' })
     .getByRole('link', { name: 'Open checkout' }).click();
   await expect(page.getByText('Promotion discount: $1.80')).toBeVisible();
@@ -146,4 +151,13 @@ test('dashboard shows the price and BRL settlement for a USD cart', async ({ pag
   await page.getByRole('button', { name: 'Email me a reminder' }).click();
   await expect(page.getByText('Sandbox checkout reminder requested.')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Email me a reminder' })).toHaveCount(0);
+  const hosted = await page.request.post(`/dashboard/v1/invoices/${charge_id}/hosted`, {
+    headers: { 'X-Merchant-Id': merchant },
+  });
+  expect(hosted.status()).toBe(201);
+  const invoice = new URL((await hosted.json()).url);
+  await page.goto(invoice.pathname + '?lang=en');
+  await expect(page.getByText('Promotion discount: USD -1.80')).toBeVisible();
+  await expect(page.getByText('FX conversion: USD 7.20 → BRL 36.00')).toBeVisible();
+  await expect(page.getByText('FX rate: 1 USD = BRL 5.00')).toBeVisible();
 });
