@@ -20,7 +20,7 @@ import { Quickstart } from './dashboard-quickstart.jsx';
 import { QuoteBilling } from './dashboard-quote-billing.jsx';
 import { RiskRules } from './dashboard-risk.jsx';
 import { SearchPalette, searchLabels } from './dashboard-search.jsx';
-import { Billing, BillingForm, ChangePlan, UsageRecords } from './dashboard-subscriptions.jsx';
+import { Billing, BillingForm, ChangePlan, PauseBilling, UsageRecords } from './dashboard-subscriptions.jsx';
 import { SandboxClock } from './dashboard-test-clock.jsx';
 import { SandboxOnboarding } from './dashboard-onboarding.jsx';
 import { SavedViews } from './dashboard-saved-views.jsx';
@@ -502,6 +502,11 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
           })}
           onCharge={(id) => navigate(() => ({ screen: 'charges', filters: emptyFilters, page: 0, selected: id }), true)} />}
         {data && ['plans', 'subscriptions'].includes(screen) && createElement(Billing, { key: screen, screen, data, busy,
+          onPause: can('subscriptions:manage') ? (row) => show({ kind: 'pause-subscription', title: message('Pause billing'), row }) : null,
+          onResume: can('subscriptions:manage') ? (row) => run(async () => {
+            await write(`subscriptions/${row.id}/resume`, { method: 'POST', key: crypto.randomUUID() });
+            reload(); notify(message('Billing resumed.'));
+          }) : null,
           onUsage: (row) => show({ kind: 'usage-records', title: message('Usage records'), row }),
           onChangePlan: can('subscriptions:manage') ? (row) => show({ kind: 'change-plan', title: message('Change plan'), row, plans: data.plans }) : null,
           onCharge: (id) => navigate(() => ({ screen: 'charges', filters: emptyFilters, page: 0, selected: id }), true),
@@ -634,6 +639,10 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
           await write(`subscriptions/${modal.row.id}/cancel`, { method: 'POST' });
           show(null); reload(); notify(message('Cancellation scheduled.'));
         })}>{message('Schedule cancellation')}</button></>,
+      activeModal.kind === 'pause-subscription' && <PauseBilling busy={busy} onSubmit={(data) => run(async () => {
+        await write(`subscriptions/${modal.row.id}/pause`, { method: 'POST', data, key: crypto.randomUUID() });
+        show(null); reload(); notify(message('Billing paused.'));
+      })} />,
       activeModal.kind === 'change-plan' && <ChangePlan key={modal.row.id} row={modal.row} plans={modal.plans} busy={busy}
         preview={(plan_id) => run(() => write(`subscriptions/${modal.row.id}/plan-change-preview`, { method: 'POST', data: { plan_id } }))}
         save={(plan_id, preview_token, key) => run(async () => {

@@ -139,6 +139,9 @@ export function createPaymentClient({ baseUrl, apiKey, fetch: send = globalThis.
       get: (id: string) => request('GET subscriptions/{id}', { id }),
       create: (body: Body<'POST subscriptions'>) => request('POST subscriptions', { body }),
       cancel: (id: string) => request('POST subscriptions/{id}/cancel', { id }),
+      pause: (id: string, body: Body<'POST subscriptions/{id}/pause'>, key: string) =>
+        request('POST subscriptions/{id}/pause', { id, body, key }),
+      resume: (id: string, key: string) => request('POST subscriptions/{id}/resume', { id, key }),
       previewPlanChange: (id: string, body: Body<'POST subscriptions/{id}/plan-change-preview'>) =>
         request('POST subscriptions/{id}/plan-change-preview', { id, body }),
       changePlan: (id: string, body: Body<'POST subscriptions/{id}/plan-changes'>, key: string) =>

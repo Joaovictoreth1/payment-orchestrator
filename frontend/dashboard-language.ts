@@ -1,4 +1,13 @@
 export const portuguese = {
+  "Pause billing": "Pausar cobrança",
+  "Resume billing": "Retomar cobrança",
+  "Billing paused": "Cobrança pausada",
+  "Billing paused.": "Cobrança pausada.",
+  "Billing resumed.": "Cobrança retomada.",
+  "Automatic resume:": "Retomada automática:",
+  "Automatic resume date and time (optional)": "Data e hora da retomada automática (opcional)",
+  "Billing and usage recording stop during the pause. Existing payments and usage are retained.": "Cobranças e registros de consumo param durante a pausa. Pagamentos e consumo existentes são preservados.",
+  "Confirm pause": "Confirmar pausa",
   'Email': 'E-mail',
   'of': 'de',
   'result(s)': 'resultado(s)',

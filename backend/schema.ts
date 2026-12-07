@@ -1056,4 +1056,16 @@ export const migrations = [
     ADD CHECK (status NOT IN ('awaiting_approval','rejected') OR requested_by IS NOT NULL),
     ADD CHECK (decided_by IS NULL OR decided_by <> requested_by);
   ` },
+  { version: 1048, sql: `
+  ALTER TABLE subscriptions ADD COLUMN paused_at timestamptz, ADD COLUMN resume_at timestamptz,
+    ADD CHECK (resume_at IS NULL OR (paused_at IS NOT NULL AND resume_at > paused_at)),
+    ADD CHECK (paused_at IS NULL OR (status = 'active' AND next_bill_at IS NOT NULL AND NOT cancel_at_period_end));
+  CREATE INDEX subscriptions_resume_due ON subscriptions (resume_at) WHERE resume_at IS NOT NULL;
+  CREATE TABLE subscription_pause_requests (
+    merchant_id uuid NOT NULL, subscription_id uuid NOT NULL, request_key text NOT NULL,
+    fingerprint text NOT NULL, response jsonb NOT NULL,
+    PRIMARY KEY (merchant_id, subscription_id, request_key),
+    FOREIGN KEY (merchant_id, subscription_id) REFERENCES subscriptions (merchant_id, id) ON DELETE CASCADE
+  );
+  ` },
 ];

@@ -35,6 +35,23 @@ test('English dashboard submits a charge after formatting the amount on blur', a
   await dialog.getByLabel('Refund reason (optional)').selectOption('duplicate');
   await dialog.getByRole('button', { name: 'Confirm refund' }).click();
   await expect(page.getByText('Refund submitted for a second approval.')).toBeVisible();
+  await page.keyboard.press('Escape');
+  const account = await (await page.request.get('/dashboard/v1/me')).json();
+  const headers = { 'X-Merchant-Id': account.id };
+  const create = async (resource, data) => {
+    const response = await page.request.post('/dashboard/v1/' + resource, { headers, data });
+    expect(response.status()).toBe(201);
+    return response.json();
+  };
+  const person = await create('customers', { name: 'Pause tester', email: 'pause@example.test' });
+  const plan = await create('plans', { name: 'Pause trial', interval: 'month', amount_cents: 1000, trial_days: 7 });
+  await create('subscriptions', { customer_id: person.id, plan_id: plan.id });
+  await page.getByRole('button', { name: 'Subscriptions', exact: true }).click();
+  await page.getByRole('button', { name: 'Pause billing' }).click();
+  await dialog.getByRole('button', { name: 'Confirm pause' }).click();
+  await expect(page.getByText('Billing paused', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Resume billing' }).click();
+  await expect(page.getByText('Billing resumed.', { exact: true })).toBeVisible();
 });
 
 test('English dashboard search, customer portal revocation and report schedule', async ({ page, request }) => {

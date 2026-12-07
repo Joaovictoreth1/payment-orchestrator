@@ -54,8 +54,8 @@ export async function portalPage(db: PoolClient, merchant: string, customer: str
   const charges = await db.query<{ amount_cents: number; status: string; created_at: Date }>(`
       SELECT amount_cents, status, created_at FROM charges WHERE merchant_id = $1 AND customer_id = $2
       ORDER BY created_at DESC, id DESC LIMIT $3 OFFSET $4`, [merchant, customer, pageSize + 1, chargesPage * pageSize]);
-  const subscriptions = await db.query<{ id: string; name: string; status: string; cancel_at_period_end: boolean }>(`
-      SELECT s.id, p.name, s.status, s.cancel_at_period_end FROM subscriptions s JOIN plans p ON p.merchant_id = s.merchant_id AND p.id = s.plan_id
+  const subscriptions = await db.query<{ id: string; name: string; status: string; cancel_at_period_end: boolean; paused_at: Date | null }>(`
+      SELECT s.id, p.name, s.status, s.cancel_at_period_end, s.paused_at FROM subscriptions s JOIN plans p ON p.merchant_id = s.merchant_id AND p.id = s.plan_id
       WHERE s.merchant_id = $1 AND s.customer_id = $2 ORDER BY s.created_at DESC, s.id DESC LIMIT $3 OFFSET $4`,
   [merchant, customer, pageSize + 1, subscriptionsPage * pageSize]);
   const invoices = await db.query<{ charge_id: string; number: string; amount_cents: number; issued_at: Date }>(`
@@ -86,7 +86,7 @@ export async function portalPage(db: PoolClient, merchant: string, customer: str
     requires_review: 'Em análise', expired: 'Vencida',
     partially_refunded: 'Parcialmente reembolsada', refunded: 'Reembolsada', unknown: 'Sem confirmação', active: 'Ativa', past_due: 'Em atraso', canceled: 'Cancelada' };
   const billing = subscriptions.rows.slice(0, pageSize).map((row) => `<li><div><strong>${escapeHtml(row.name)}</strong>
-      <small>${statuses[row.status]}${row.cancel_at_period_end && row.status !== 'canceled' ? en ? ' · Cancellation scheduled' : ' · Cancelamento agendado' : ''}</small></div>
+      <small>${row.paused_at ? (en ? 'Billing paused' : 'Cobrança pausada') : statuses[row.status]}${row.cancel_at_period_end && row.status !== 'canceled' ? en ? ' · Cancellation scheduled' : ' · Cancelamento agendado' : ''}</small></div>
       ${row.status !== 'canceled' && !row.cancel_at_period_end ? `<form method="post"><button class="secondary" name="subscription_id"
         value="${row.id}">${en ? 'Cancel at the end of the period' : 'Cancelar ao fim do período'}</button></form>` : ''}</li>`).join('');
   const history = charges.rows.slice(0, pageSize).map((row) => `<li><div><strong>${money(row.amount_cents)}</strong>

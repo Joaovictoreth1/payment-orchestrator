@@ -15,7 +15,7 @@ export function grantFor(method: string | undefined, resource: string): TeamGran
   if (method === 'POST') {
     if (resource === 'customers') return 'customers:create';
     if (resource === 'plans') return 'plans:create';
-    if (resource === 'subscriptions' || /^subscriptions\/[^/]+\/(cancel|plan-changes|plan-change-preview|usage-records)$/.test(resource)) {
+    if (resource === 'subscriptions' || /^subscriptions\/[^/]+\/(cancel|pause|resume|plan-changes|plan-change-preview|usage-records)$/.test(resource)) {
       return 'subscriptions:manage';
     }
     if (resource === 'catalog-products' || resource === 'catalog-prices') return 'catalog:edit';

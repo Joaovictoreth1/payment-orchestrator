@@ -8,7 +8,7 @@ import { queueOverdueInvoice } from '../backend/invoices.ts';
 import { matchPublicRoute, publicRoutes } from '../backend/openapi.ts';
 import { sandbox } from '../backend/providers.ts';
 import { createSaasServer } from '../backend/saas.ts';
-import { billSubscriptionOne, retrySubscriptionOne } from '../backend/subscriptions.ts';
+import { billSubscriptionOne, resumeSubscriptionOne, retrySubscriptionOne } from '../backend/subscriptions.ts';
 import { changeMember } from '../backend/teams.ts';
 
 const connection = process.env.TEST_DATABASE_URL;
@@ -787,6 +787,51 @@ test('teams enforce roles, one-use invites, tenant switching and append-only aud
       const { rowCount } = await db.query('SELECT 1 FROM email_outbox WHERE merchant_id = $1 AND id = $2',
         [a.id, 'invoice-overdue:' + standalone.id]);
       assert.equal(rowCount, 1);
+    });
+
+    await t.test('subscription pauses suspend billing until manual or scheduled resumption', async () => {
+      const plan = await item('plans', admin, { ...planData, trial_days: 2 });
+      const sub = await item('subscriptions', admin, { plan_id: plan.id, customer_id: customer.id });
+      const started = Date.parse(sub.next_bill_at) - 2 * 86_400_000;
+      const frozenAt = (days: number) => new Date(started + days * 86_400_000).toISOString();
+      const move = async (days: number) => assert.equal((await req('sandbox-test-clock', {
+        cookie: a.cookie, method: 'PUT', data: { frozen_at: frozenAt(days) },
+      })).status, 200);
+      const base = `subscriptions/${sub.id}`;
+      const idempotency = randomUUID();
+      const pause = (cookie: string, resume_at: string | null, retry = idempotency) =>
+        req(base + '/pause', { cookie, data: { resume_at }, idempotency: retry });
+      const readKey = await item('api-keys', admin, { name: 'Pause read only', scopes: ['read'] });
+      assert.equal((await req(base + '/pause', { key: readKey.key, data: {}, idempotency })).status, 403);
+      assert.equal((await pause(currentViewer, frozenAt(4))).status, 403);
+      assert.equal((await pause(b.cookie, frozenAt(4))).status, 404);
+      assert.equal((await pause(admin, frozenAt(-1))).status, 400);
+      const paused = await pause(admin, frozenAt(4));
+      assert.equal(paused.status, 200);
+      const state = await paused.json();
+      assert.equal(state.resume_at, frozenAt(4));
+      assert.deepEqual(await (await pause(admin, frozenAt(4))).json(), state);
+      assert.equal((await pause(admin, frozenAt(5))).status, 409);
+      await move(3);
+      assert.equal(await resumeSubscriptionOne(db), false);
+      await runBill();
+      assert.equal((await loadSubscription(sub.id)).current_charge_id, null);
+      await move(4);
+      assert.deepEqual((await Promise.all([resumeSubscriptionOne(db), resumeSubscriptionOne(db)])).sort(), [false, true]);
+      const resumed = await loadSubscription(sub.id);
+      assert.equal(resumed.paused_at, null);
+      assert.equal(resumed.next_bill_at, frozenAt(6));
+      assert.equal((await pause(admin, null, randomUUID())).status, 200);
+      await move(5);
+      const manual = () => req(base + '/resume', { cookie: admin, method: 'POST', idempotency: idempotency + '-resume' });
+      const response = await manual();
+      assert.equal(response.status, 200);
+      const itemState = await response.json();
+      assert.equal(itemState.next_bill_at, frozenAt(7));
+      assert.deepEqual(await (await manual()).json(), itemState);
+      const history = await db.query("SELECT action FROM audit_log WHERE merchant_id = $1 AND target_id = $2 ORDER BY id", [a.id, sub.id]);
+      assert.deepEqual(history.rows.map(({ action }) => action),
+        ['subscription.paused', 'subscription.resumed', 'subscription.paused', 'subscription.resumed']);
     });
 
     assert.equal((await req(`members/${adminAccount.user_id}`, { cookie: a.cookie, method: 'PATCH', data: { role: 'owner' } })).status, 204);

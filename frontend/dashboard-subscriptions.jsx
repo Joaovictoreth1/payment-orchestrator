@@ -4,7 +4,7 @@ import { api } from './dashboard-api.jsx';
 import { currency, parseBrl } from './dashboard-data.ts';
 import { dateTime, Pager } from './dashboard-payments.jsx';
 
-export function Billing({ screen, data, onCreate, onCancel, onChangePlan, onCharge, onUsage, busy }) {
+export function Billing({ screen, data, onCreate, onCancel, onChangePlan, onCharge, onUsage, onPause, onResume, busy }) {
   const plans = screen === 'plans';
   const [index, setIndex] = useState(0);
   const page = Math.min(index, Math.max(0, Math.ceil(data.items.length / 10) - 1));
@@ -19,24 +19,39 @@ export function Billing({ screen, data, onCreate, onCancel, onChangePlan, onChar
     {data.items.length ? <ul className="integration-list">{data.items.slice(page * 10, page * 10 + 10).map((row) => <li key={row.id}>
       <div><strong>{plans ? row.name : byPlan.get(row.plan_id)?.name ?? row.plan_id}</strong>
         <small>{plans ? `${currency(row.amount_cents)} / ${row.interval === 'month' ? message('month') : message('year')} · ${row.trial_days} ${message('trial day(s)')}`
-          : `${customers.get(row.customer_id) ?? row.customer_id} · ${row.next_bill_at ? dateTime(row.next_bill_at) : message('No next payment')}`}</small>
+          : `${customers.get(row.customer_id) ?? row.customer_id} · ${!row.paused_at && row.next_bill_at ? dateTime(row.next_bill_at) : message('No next payment')}`}</small>
+        {!plans && row.resume_at && <small>{message('Automatic resume:')} {dateTime(row.resume_at)}</small>}
         {!plans && row.cancel_at_period_end && row.status !== 'canceled' && <small>{message('Cancellation scheduled')}</small>}
         {!plans && row.coupon_code && <small>{message('Coupon:')} {row.coupon_code}</small>}
         {!plans && row.apply_credit && <small>{message('Applies available customer credit')}</small>}
         {!plans && row.dunning_at && <small>{message('Next attempt:') + " "}{dateTime(row.dunning_at)}</small>}</div>
       {plans && row.billing_mode === 'metered' && <span className="pill">{message('Metered billing')}</span>}
-      {!plans && <><span className="pill">{status[row.status]}</span><div className="actions">
+      {!plans && <><span className="pill">{row.paused_at ? message('Billing paused') : status[row.status]}</span><div className="actions">
         {byPlan.get(row.plan_id)?.billing_mode === 'metered' &&
           <button className="secondary" onClick={() => onUsage(row)}>{message('Usage records')}</button>}
         {row.current_charge_id && <button className="secondary" onClick={() => onCharge(row.current_charge_id)}>{message('View payment')}</button>}
-        {onChangePlan && row.status === 'active' && row.current_charge_id && !row.cancel_at_period_end && !row.coupon_code
+        {onChangePlan && !row.paused_at && row.status === 'active' && row.current_charge_id && !row.cancel_at_period_end && !row.coupon_code
           && byPlan.get(row.plan_id)?.billing_mode === 'fixed' &&
           <button className="secondary" onClick={() => onChangePlan(row)}>{message('Change plan')}</button>}
+        {onPause && !row.paused_at && row.status === 'active' && !row.cancel_at_period_end && <button className="secondary" disabled={busy} onClick={() => onPause(row)}>{message('Pause billing')}</button>}
+        {onResume && row.paused_at && <button className="secondary" disabled={busy} onClick={() => onResume(row)}>{message('Resume billing')}</button>}
         {onCancel && row.status !== 'canceled' && !row.cancel_at_period_end && <button className="secondary" disabled={busy} onClick={() => onCancel(row)}>{message('Cancel at the end of the period')}</button>}
       </div></>}
     </li>)}</ul> : <p className="empty">{plans ? message('No plans yet.') : message('No subscriptions yet.')}</p>}
     {createElement(Pager, { page, total: data.items.length, onPage: setIndex })}
   </section>;
+}
+
+export function PauseBilling({ busy, onSubmit }) {
+  return <form className="stack" onSubmit={(event) => {
+    event.preventDefault();
+    const date = new FormData(event.currentTarget).get('resume_at');
+    onSubmit({ resume_at: date ? new Date(date).toISOString() : null });
+  }}>
+    <p>{message('Billing and usage recording stop during the pause. Existing payments and usage are retained.')}</p>
+    <label>{message('Automatic resume date and time (optional)')}<input name="resume_at" type="datetime-local" /></label>
+    <button className="primary" disabled={busy}>{message('Confirm pause')}</button>
+  </form>;
 }
 
 export function BillingForm({ plans, data, onSubmit, busy }) {

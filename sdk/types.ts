@@ -38,7 +38,7 @@ export interface Schemas {
   Plan: { id: string; name: string; amount_cents: number; interval: "month" | "year"; trial_days: number; billing_mode: "fixed" | "metered"; created_at: string };
   UsageRecord: { id: string; subscription_id: string; period_number: number; quantity: number; recorded_at: string };
   Coupon: { id: string; code: string; kind: "percent" | "fixed"; value: number; periods: number | null; max_redemptions: number | null; redeemed: number; expires_at: string | null; archived_at: string | null; created_at: string };
-  Subscription: { id: string; plan_id: string; customer_id: string; current_charge_id: string | null; created_at: string; coupon_code: string | null; dunning_at: string | null; apply_credit: boolean; next_bill_at: string | null; status: "active" | "past_due" | "canceled"; cancel_at_period_end: boolean };
+  Subscription: { id: string; plan_id: string; customer_id: string; current_charge_id: string | null; created_at: string; coupon_code: string | null; dunning_at: string | null; apply_credit: boolean; paused_at: string | null; resume_at: string | null; next_bill_at: string | null; status: "active" | "past_due" | "canceled"; cancel_at_period_end: boolean };
   PlanChangePreview: { source_plan_id: string; target_plan_id: string; period_start: string; period_end: string; effective_at: string; adjustment_cents: number; preview_token: string };
   PlanChange: { id: string; source_plan_id: string; target_plan_id: string; period_start: string; period_end: string; effective_at: string; adjustment_cents: number; charge_id: string | null; credit_note_id: string | null };
   SandboxClock: { frozen_at: string | null; billing_at: string };
@@ -105,6 +105,8 @@ export interface Operations {
   'POST subscriptions': { body: { plan_id: string; customer_id: string; coupon_code?: string | null; apply_credit?: boolean }; result: Schemas["Subscription"] };
   'GET subscriptions/{id}': { body: never; result: Schemas["Subscription"] };
   'POST subscriptions/{id}/cancel': { body: never; result: Schemas["Subscription"] };
+  'POST subscriptions/{id}/pause': { body: { resume_at?: string | null }; result: Schemas["Subscription"] };
+  'POST subscriptions/{id}/resume': { body: never; result: Schemas["Subscription"] };
   'POST subscriptions/{id}/plan-change-preview': { body: { plan_id: string }; result: Schemas["PlanChangePreview"] };
   'POST subscriptions/{id}/plan-changes': { body: { plan_id: string; preview_token: string }; result: Schemas["PlanChange"] };
   'GET subscriptions/{id}/usage-records': { body: never; result: { items: Array<Schemas["UsageRecord"]>; next_offset: number | null } };

@@ -46,7 +46,7 @@ import { cardFixtures, chargeSavedCard, listSavedCards, replacePortalCard, revok
 import { convertQuote, createQuoteBilling, listQuoteBilling } from './quote-billing.ts';
 import { isTaxRate, taxAmounts } from './tax.ts';
 import { createRecipient, listRecipients, validateSplits } from './splits.ts';
-import { createSubscription, planFields, scheduleCancellation, scheduleCancellationInTransaction, subscriptionFields } from './subscriptions.ts';
+import { changeSubscriptionPause, createSubscription, planFields, scheduleCancellation, scheduleCancellationInTransaction, subscriptionFields } from './subscriptions.ts';
 import { listUsage, recordUsage } from './subscription-usage.ts';
 import { acceptInvite, audit, changeMember, createInvite, type Actor } from './teams.ts';
 import { advanceClock, readClock } from './test-clock.ts';
@@ -1272,6 +1272,25 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         if (result.error === 'limit') throw new ApiError(409, 'Usage amount exceeds the billing limit');
         return send(res, result.created ? 201 : 200, result.item);
       }
+    }
+    if (collection === 'subscriptions' && id && rest.length === 1 && method === 'POST' && (rest[0] === 'pause' || rest[0] === 'resume')) {
+      const action = rest[0];
+      const key = req.headers['idempotency-key'];
+      if (typeof key !== 'string' || !/^[\w.:-]{1,128}$/.test(key)) throw new ApiError(400, 'Valid Idempotency-Key required');
+      const date = action === 'pause' ? (await json(req, ['resume_at'])).resume_at : null;
+      let at = null;
+      if (date != null) {
+        if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(date))
+          throw new ApiError(400, 'Invalid subscription resume date');
+        at = new Date(date);
+        if (!Number.isFinite(at.getTime()) || at.toISOString() !== date) throw new ApiError(400, 'Invalid subscription resume date');
+      }
+      const result = await changeSubscriptionPause(db, merchant, id, action, at, key, actor, authorizeGranted);
+      if (result.error === 'missing') throw new ApiError(404, 'Not found');
+      if (result.error === 'conflict') throw new ApiError(409, 'Idempotency key already used with another request');
+      if (result.error === 'date') throw new ApiError(400, 'Invalid subscription resume date');
+      if (result.error === 'state') throw new ApiError(409, 'Subscription cannot be paused or resumed in its current state');
+      return send(res, 200, result.item);
     }
     if (collection === 'subscriptions' && id && rest.length === 1 && rest[0] === 'cancel' && method === 'POST') {
       const subscription = await scheduleCancellation(db, merchant, id, undefined, authorizeGranted);

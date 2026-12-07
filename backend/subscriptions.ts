@@ -8,14 +8,16 @@ import { queueMail } from './email.ts';
 import { sandboxCheckoutUrl } from './providers.ts';
 import { heldCancellationDue } from './subscription-calendar.ts';
 import { copyMeteredInvoice, periodUsage, saveMeteredInvoice } from './subscription-usage.ts';
+import { audit, type Actor } from './teams.ts';
 import { queueEvent } from './webhooks.ts';
 
 type Subscription = {
   id: string; plan_id: string; customer_id: string; status: 'active' | 'past_due' | 'canceled';
   cancel_at_period_end: boolean; next_bill_at: Date | null; created_at: Date; current_charge_id: string | null;
   coupon_code: string | null; dunning_at: Date | null; apply_credit: boolean;
+  paused_at: Date | null; resume_at: Date | null;
 };
-export const subscriptionFields = 'id, plan_id, customer_id, status, cancel_at_period_end, next_bill_at, created_at, current_charge_id, coupon_code, dunning_at, apply_credit';
+export const subscriptionFields = 'id, plan_id, customer_id, status, cancel_at_period_end, next_bill_at, created_at, current_charge_id, coupon_code, dunning_at, apply_credit, paused_at, resume_at';
 export const planFields = 'id, name, amount_cents, interval, trial_days, billing_mode, created_at';
 
 export async function createSubscription(db: Pool, merchant: string, plan: string, customer: string, code: string | null, applyCredit = false,
@@ -56,7 +58,10 @@ export async function scheduleCancellation(db: Pool, merchant: string, id: strin
 
 export async function scheduleCancellationInTransaction(client: PoolClient, merchant: string, id: string, customer?: string) {
     const { rows: [subscription] } = await client.query<Subscription>(`
-      UPDATE subscriptions SET cancel_at_period_end = true, cancel_requested_at = sandbox_billing_now($1)
+      UPDATE subscriptions SET cancel_at_period_end = true, cancel_requested_at = sandbox_billing_now($1),
+        next_bill_at = next_bill_at + COALESCE(sandbox_billing_now($1) - paused_at, interval '0'),
+        billing_anchor = billing_anchor + COALESCE(sandbox_billing_now($1) - paused_at, interval '0'),
+        paused_at = NULL, resume_at = NULL
       WHERE merchant_id = $1 AND id = $2
         AND ($3::uuid IS NULL OR customer_id = $3) AND NOT cancel_at_period_end AND status <> 'canceled' RETURNING ${subscriptionFields}`, [merchant, id, customer ?? null]);
     if (!subscription) return (await client.query<Subscription>(
@@ -64,6 +69,66 @@ export async function scheduleCancellationInTransaction(client: PoolClient, merc
        AND ($3::uuid IS NULL OR customer_id = $3)`, [merchant, id, customer ?? null])).rows[0];
     await queueEvent(client, merchant, 'subscription.cancel_scheduled', subscription, null);
     return subscription;
+}
+
+async function resumeInTransaction(client: PoolClient, merchant: string, id: string, automatic: boolean) {
+  const { rows: [subscription] } = await client.query<Subscription>(`
+    UPDATE subscriptions SET
+      billing_anchor = billing_anchor + (COALESCE(LEAST(resume_at, sandbox_billing_now($1)), sandbox_billing_now($1)) - paused_at),
+      next_bill_at = next_bill_at + (COALESCE(LEAST(resume_at, sandbox_billing_now($1)), sandbox_billing_now($1)) - paused_at),
+      paused_at = NULL, resume_at = NULL
+    WHERE merchant_id = $1 AND id = $2 AND paused_at IS NOT NULL
+      AND (NOT $3 OR resume_at <= sandbox_billing_now($1)) RETURNING ${subscriptionFields}`, [merchant, id, automatic]);
+  if (subscription) await queueEvent(client, merchant, 'subscription.resumed', subscription, null);
+  return subscription;
+}
+
+export function resumeSubscriptionOne(db: Pool) {
+  return transaction(db, async (client) => {
+    const { rows: [job] } = await client.query<{ merchant_id: string; id: string }>(`
+      SELECT merchant_id, id FROM subscriptions WHERE resume_at <= sandbox_billing_now(merchant_id)
+      ORDER BY resume_at, id LIMIT 1 FOR UPDATE SKIP LOCKED`);
+    if (!job) return false;
+    if (!await resumeInTransaction(client, job.merchant_id, job.id, true)) return false;
+    await audit(client, job.merchant_id, { kind: 'system', id: job.merchant_id, ip: null }, 'subscription.resumed', job.id);
+    return true;
+  });
+}
+
+export function changeSubscriptionPause(db: Pool, merchant: string, id: string, action: 'pause' | 'resume', at: Date | null,
+  requestKey: string, actor: Actor, authorize: (client: PoolClient) => Promise<void>) {
+  return transaction(db, async (client) => {
+    await authorize(client);
+    const locked = await client.query('SELECT 1 FROM subscriptions WHERE merchant_id = $1 AND id = $2 FOR UPDATE', [merchant, id]);
+    if (!locked.rowCount) return { error: 'missing' as const };
+    const fingerprint = JSON.stringify([action, at]);
+    const { rows: [prior] } = await client.query<{ fingerprint: string; response: Subscription }>(`
+      SELECT fingerprint, response FROM subscription_pause_requests
+      WHERE merchant_id = $1 AND subscription_id = $2 AND request_key = $3`, [merchant, id, requestKey]);
+    if (prior) return prior.fingerprint === fingerprint ? { item: prior.response } : { error: 'conflict' as const };
+    if (at) {
+      const { rows: [range] } = await client.query<{ valid: boolean }>(`
+        SELECT $2::timestamptz > sandbox_billing_now($1)
+          AND $2::timestamptz <= sandbox_billing_now($1) + interval '366 days' AS valid`, [merchant, at]);
+      if (!range.valid) return { error: 'date' as const };
+    }
+    const item = action === 'resume' ? await resumeInTransaction(client, merchant, id, false) :
+      (await client.query<Subscription>(`
+        UPDATE subscriptions s SET paused_at = sandbox_billing_now($1), resume_at = $3
+        WHERE s.merchant_id = $1 AND s.id = $2 AND s.paused_at IS NULL AND s.status = 'active'
+          AND NOT s.cancel_at_period_end AND s.dunning_at IS NULL AND s.next_bill_at > sandbox_billing_now($1)
+          AND (s.current_charge_id IS NULL OR EXISTS (
+            SELECT 1 FROM charges c WHERE c.merchant_id = $1 AND c.id = s.current_charge_id
+              AND c.status IN ('approved', 'partially_refunded', 'refunded')))
+        RETURNING ${subscriptionFields}`, [merchant, id, at])).rows[0];
+    if (!item) return { error: 'state' as const };
+    const event = action === 'pause' ? 'subscription.paused' : 'subscription.resumed';
+    if (action === 'pause') await queueEvent(client, merchant, event, item, null);
+    await audit(client, merchant, actor, event, id);
+    await client.query(`INSERT INTO subscription_pause_requests (merchant_id, subscription_id, request_key, fingerprint, response)
+      VALUES ($1, $2, $3, $4, $5)`, [merchant, id, requestKey, fingerprint, item]);
+    return { item };
+  });
 }
 
 async function closeOpenCharge(client: PoolClient, merchant: string, chargeId: string) {
@@ -98,7 +163,7 @@ export async function billSubscriptionOne(db: Pool, baseUrl: string, key: Buffer
           AND (s.cancel_requested_at IS NULL OR s.next_bill_at >= s.cancel_requested_at
             OR (c.status = 'requires_review' AND (${heldCancellationDue}))) AS due
       ) cancellation
-      WHERE s.next_bill_at <= sandbox_billing_now(s.merchant_id)
+      WHERE s.paused_at IS NULL AND s.next_bill_at <= sandbox_billing_now(s.merchant_id)
         AND (cancellation.due OR (s.dunning_at IS NULL AND c.status IS DISTINCT FROM 'requires_review'))
       ORDER BY s.next_bill_at, s.id LIMIT 1 FOR UPDATE OF s SKIP LOCKED`);
     if (!job) return false;

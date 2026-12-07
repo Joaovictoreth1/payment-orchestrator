@@ -507,11 +507,21 @@ Em **Comece aqui**, copie exemplos de criação de cobrança com curl, Node.js e
 | `POST /api/v1/subscriptions` | Cria uma assinatura com `plan_id` e `customer_id` do mesmo lojista. |
 | `GET /api/v1/subscriptions` / `GET /api/v1/subscriptions/:id` | Consulta assinaturas, próxima data e ID da cobrança do período atual. |
 | `POST /api/v1/subscriptions/:id/cancel` | Agenda cancelamento ao fim do período ou da avaliação; não requer corpo. Períodos já iniciados continuam elegíveis para faturamento mesmo se o worker estiver atrasado. Sem avaliação, o primeiro período é sempre faturado. |
+| `POST /api/v1/subscriptions/:id/pause` | Pausa uma assinatura ativa sem cobrança em aberto ou vencida. Aceita `resume_at` opcional (UTC ISO 8601 com milissegundos, até 366 dias no futuro). |
+| `POST /api/v1/subscriptions/:id/resume` | Retoma uma assinatura pausada; não requer corpo. |
 | `GET /api/v1/openapi.json` | Retorna a especificação OpenAPI 3.1 sem autenticação. A tela **Documentação da API** exibe o mesmo documento. |
 
 O worker gera uma cobrança Pix no sandbox no início de cada período, após a avaliação quando configurada. Use `GET /api/v1/charges/:id` para obter o checkout hospedado e simular o pagamento. Não há débito automático ou cartão armazenado. Se a cobrança do período atual for recusada, ou ficar em aberto até o próximo período, a assinatura passa de `active` para `past_due`; pagar a cobrança atual reativa a assinatura. O cancelamento programado impede novas cobranças a partir do próximo vencimento e muda o estado para `canceled`. Cada período, cobrança e avanço do calendário são registrados na mesma transação, com unicidade por assinatura e número do período. As datas mensais e anuais usam o calendário UTC ancorado no primeiro vencimento.
 
 Eventos disponíveis: `subscription.created`, `subscription.billed`, `subscription.past_due`, `subscription.active`, `subscription.cancel_scheduled` e `subscription.canceled`. O evento de faturamento inclui a cobrança gerada.
+
+Durante a pausa não há geração de novas cobranças nem registro de consumo; cobranças e
+consumo já registrados são preservados. A retomada desloca o calendário pelo tempo da
+pausa, sem cobrar períodos retroativos. Informar uma data faz o worker retomar
+automaticamente pelo relógio sandbox; sem data, use **Retomar cobrança** no painel
+ou no SDK. O cancelamento agendado encerra a pausa e mantém a espera pelo fim do
+período. As duas operações exigem `Idempotency-Key` e emitem os eventos
+`subscription.paused` e `subscription.resumed`.
 
 #### Relógio de teste
 

@@ -33,7 +33,7 @@ export function recordUsage(db: Pool, merchant: string, subscription: string, ke
     if (prior) return prior.quantity === quantity ? { item: prior, created: false } : { error: 'conflict' as const };
     if (job.billing_mode !== 'metered') return { error: 'fixed' as const };
     const { rows: [window] } = await client.query<{ open: boolean }>(`
-      SELECT status <> 'canceled' AND sandbox_billing_now($1) >= billing_anchor AND sandbox_billing_now($1) < next_bill_at AS open
+      SELECT status <> 'canceled' AND paused_at IS NULL AND sandbox_billing_now($1) >= billing_anchor AND sandbox_billing_now($1) < next_bill_at AS open
       FROM subscriptions WHERE merchant_id = $1 AND id = $2`, [merchant, subscription]);
     if (!window.open) return { error: 'closed' as const };
     const used = await periodUsage(client, merchant, subscription, job.period_number);

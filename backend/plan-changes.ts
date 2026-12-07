@@ -25,7 +25,7 @@ async function period(client: PoolClient, merchant: string, subscription: string
     SELECT s.plan_id AS source_plan_id, target.id AS target_plan_id, s.period_number, s.customer_id,
       p.period_start AS starts_at, s.next_bill_at AS ends_at, sandbox_billing_now(s.merchant_id) AS billing_now,
       source.amount_cents AS source_amount, target.amount_cents AS target_amount,
-      s.status = 'active' AND NOT s.cancel_at_period_end AND s.coupon_code IS NULL
+      s.status = 'active' AND s.paused_at IS NULL AND NOT s.cancel_at_period_end AND s.coupon_code IS NULL
         AND source.billing_mode = 'fixed' AND target.billing_mode = 'fixed' AND source.interval = target.interval
         AND source.id <> target.id AND c.status = 'approved' AND c.credit_cents = 0
         AND NOT EXISTS (SELECT FROM subscription_plan_changes ch WHERE ch.merchant_id = s.merchant_id
