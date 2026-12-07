@@ -33,11 +33,14 @@ export function exportCustomer(db: Pool, merchant: string, id: string, actor: Ac
     const quotes = await fetchRecords(linkedRecords.quotes);
     const credit_notes = await fetchRecords(linkedRecords.credit_notes);
     const saved_cards = await fetchRecords(linkedRecords.saved_cards);
+    const { rows: [billing_details] } = await client.query(`SELECT billing_name, billing_address FROM customer_billing_details
+      WHERE merchant_id = $1 AND customer_id = $2`, [merchant, id]);
     const { rows: disputes } = await client.query(`SELECT d.id, d.charge_id, d.status, d.evidence, d.created_at
       FROM disputes d JOIN charges c ON c.merchant_id = d.merchant_id AND c.id = d.charge_id
       WHERE c.merchant_id = $1 AND c.customer_id = $2 ORDER BY d.created_at, d.id`, [merchant, id]);
     await audit(client, merchant, actor, 'customer.data_exported', id);
-    return { item: { version: 1, exported_at: new Date(), customer, payments, subscriptions, quotes, credit_notes, saved_cards, disputes } };
+    return { item: { version: 1, exported_at: new Date(), customer, payments, subscriptions, quotes, credit_notes, saved_cards, disputes,
+      ...(billing_details ? { billing_details } : {}) } };
   });
 }
 
@@ -56,6 +59,7 @@ export function anonymizeCustomer(db: Pool, merchant: string, id: string, actor:
       WHERE merchant_id = $1 AND customer_id = $2 AND revoked_at IS NULL`, [...args, item.anonymized_at]);
     await client.query(`UPDATE saved_cards SET revoked_at = $3
       WHERE merchant_id = $1 AND customer_id = $2 AND revoked_at IS NULL`, [...args, item.anonymized_at]);
+    await client.query('DELETE FROM customer_billing_details WHERE merchant_id = $1 AND customer_id = $2', args);
     await client.query(`UPDATE charges SET payer_email = NULL
       WHERE merchant_id = $1 AND customer_id = $2 AND payer_email IS NOT NULL`, args);
     await client.query(`DELETE FROM charge_risk_signals r USING charges c

@@ -54,6 +54,24 @@ export function revokeCard(db: Pool, merchant: string, id: string, actor: Actor,
   });
 }
 
+export async function replacePortalCard(client: PoolClient, merchant: string, customer: string, id: string, fixture: Fixture, actor: Actor) {
+  const args = [merchant, customer, id];
+  const { rows: [old] } = await client.query<Card>(`SELECT * FROM saved_cards WHERE merchant_id = $1 AND customer_id = $2 AND id = $3
+    FOR UPDATE`, args);
+  if (!old) return false;
+  if (old.revoked_at) return Boolean((await client.query(`SELECT 1 FROM saved_cards
+    WHERE merchant_id = $1 AND customer_id = $2 AND replaces_id = $3 AND fixture = $4`, [...args, fixture])).rowCount);
+  if (old.fixture === fixture) return true;
+  const { rows: [revoked] } = await client.query<Card>(`UPDATE saved_cards SET revoked_at = clock_timestamp()
+    WHERE merchant_id = $1 AND customer_id = $2 AND id = $3 RETURNING *`, args);
+  const { rows: [replacement] } = await client.query<Card>(`INSERT INTO saved_cards (merchant_id, customer_id, id, fixture, request_key, replaces_id)
+    VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`, [merchant, customer, randomUUID(), fixture, randomUUID(), id]);
+  await audit(client, merchant, actor, 'saved_card.replaced', replacement.id);
+  await queueEvent(client, merchant, 'saved_card.revoked', publicCard(revoked), null);
+  await queueEvent(client, merchant, 'saved_card.created', publicCard(replacement), null);
+  return true;
+}
+
 export function chargeSavedCard(db: Pool, merchant: string, id: string, amount: number, key: string, actor: Actor,
   authorize: Authorize, baseUrl: string, secret: Buffer) {
   return transaction(db, async (client) => {

@@ -224,6 +224,17 @@ exigem proprietário e são auditadas. O SDK permite saques manuais com
 
 Em **Saldo e extrato → Relatórios por e-mail**, proprietários e administradores podem habilitar um resumo semanal (segunda-feira) ou mensal, à meia-noite UTC. O e-mail contém totais do extrato por tipo e receita líquida de reembolsos por método do período calendário encerrado, sem dados de pagadores. O destinatário é o e-mail do cadastro do lojista. O outbox recebe no máximo um relatório por lojista, frequência e período; após indisponibilidade o worker retoma períodos atrasados. É desativado por padrão e depende da configuração SMTP para entrega.
 
+### Histórico e preferências no portal do cliente
+
+Com um link ativo do portal, o cliente pode baixar os PDFs das suas faturas
+sandbox emitidas e trocar um cartão de teste salvo entre Visa (4242) e
+Mastercard (4444). A troca revoga o token antigo, gera um novo e registra os
+eventos de criação e revogação. Não são solicitados números de cartões reais.
+O nome e o endereço de cobrança são preferências separadas do cadastro e não
+alteram faturas já emitidas. O titular pode informar dados fictícios; as
+preferências são incluídas na exportação LGPD e excluídas na anonimização.
+A revogação do link também revoga o acesso aos PDFs pelo portal.
+
 ### Console de testes de webhook
 
 Proprietários e administradores podem enviar um evento de exemplo assinado

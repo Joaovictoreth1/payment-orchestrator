@@ -339,13 +339,49 @@ test('teams enforce roles, one-use invites, tenant switching and append-only aud
       const payment = await pay.json();
       const saved = { fixture: 'visa', customer_id: person.id };
       const save = () => req('saved-cards', { cookie: admin, data: saved, idempotency: randomUUID() });
-      assert.equal((await save()).status, 201);
+      const savedResponse = await save();
+      assert.equal(savedResponse.status, 201);
+      const card = await savedResponse.json();
       const grant = () => req(`${base}/portal`, { cookie: admin, method: 'POST' });
       const issued = await grant();
       assert.equal(issued.status, 201);
       const link = await issued.json();
-      const portal = () => fetch(app.url + new URL(link.url).pathname);
+      const portalUrl = app.url + new URL(link.url).pathname;
+      const portal = () => fetch(portalUrl);
       assert.equal((await portal()).status, 200);
+      const submit = (data: Record<string, string>, origin = serverOrigin) => fetch(portalUrl, {
+        method: 'POST', redirect: 'manual', headers: { Origin: origin }, body: new URLSearchParams(data),
+      });
+      const billing = { billing_name: '<Sandbox buyer>', billing_address: 'Sandbox Way 10' };
+      const serverOrigin = new URL(link.url).origin;
+      assert.equal((await submit(billing, 'https://other.example.test')).status, 403);
+      assert.equal((await submit({ ...billing, billing_address: ' ' })).status, 400);
+      assert.equal((await submit(billing)).status, 303);
+      assert.equal((await submit(billing)).status, 303);
+      assert.match(await (await portal()).text(), /&lt;Sandbox buyer&gt;/);
+      const replace = { card_id: card.id, fixture: 'mastercard' };
+      const otherCardResponse = await req('saved-cards', { cookie: admin, data: { ...saved, customer_id: customer.id }, idempotency: randomUUID() });
+      assert.equal(otherCardResponse.status, 201);
+      const otherCard = await otherCardResponse.json();
+      assert.equal((await submit({ ...replace, card_id: otherCard.id })).status, 404);
+      assert.equal((await submit(replace)).status, 303);
+      assert.equal((await submit(replace)).status, 303);
+      assert.match(await (await portal()).text(), /Mastercard · 4444/);
+      const invoice = (id: string) => fetch(portalUrl + '?invoice_pdf=' + id);
+      assert.equal((await invoice(payment.id)).status, 404);
+      const confirmPayment = (url: string) => fetch(app.url + new URL(url).pathname, {
+        method: 'POST', body: new URLSearchParams({ outcome: 'approved' }),
+      });
+      assert.equal((await confirmPayment(payment.checkout_url)).status, 200);
+      const pdf = await invoice(payment.id);
+      assert.equal(pdf.headers.get('content-type'), 'application/pdf');
+      assert.match(await pdf.text(), /^%PDF-1\.4/);
+      const alienPaymentResponse = await req('charges', { cookie: admin, idempotency: randomUUID(),
+        data: { amount_cents: 1700, customer_id: customer.id, method: 'PIX' } });
+      assert.equal(alienPaymentResponse.status, 201);
+      const alienPayment = await alienPaymentResponse.json();
+      assert.equal((await confirmPayment(alienPayment.checkout_url)).status, 200);
+      assert.equal((await invoice(alienPayment.id)).status, 404);
       const quote = { customer_id: person.id, amount_cents: 1000, description: 'private memo' };
       const createQuote = () => req('quotes', { cookie: admin, data: quote, idempotency: randomUUID() });
       assert.equal((await createQuote()).status, 201);
@@ -366,13 +402,16 @@ test('teams enforce roles, one-use invites, tenant switching and append-only aud
       assert.equal(exported.customer.document, person.document);
       assert.equal(exported.payments[0].id, payment.id);
       assert.equal(exported.quotes[0].description, 'private memo');
-      assert.equal(exported.saved_cards.length, 1);
+      assert.equal(exported.saved_cards.length, 2);
+      assert.deepEqual(exported.billing_details, billing);
       const erase = () => req(erasePath, { cookie: a.cookie, method: 'PUT' });
       const erasures = await Promise.all([erase(), erase()]);
       assert.deepEqual(erasures.map((entry) => entry.status), [200, 200]);
       const [first, second] = await Promise.all(erasures.map((entry) => entry.json()));
       assert.deepEqual(first, second);
       assert.equal((await portal()).status, 404);
+      assert.equal((await invoice(payment.id)).status, 404);
+      assert.equal((await submit(billing)).status, 404);
       assert.equal((await save()).status, 404);
       assert.equal((await grant()).status, 404);
       assert.equal((await createQuote()).status, 404);
@@ -383,10 +422,12 @@ test('teams enforce roles, one-use invites, tenant switching and append-only aud
       assert.equal(stored.anonymized_at, first.anonymized_at);
       assert.equal(stored.charges.items[0].id, payment.id);
       const history = await db.query(`SELECT action FROM audit_log WHERE merchant_id = $1 AND target_id = $2 ORDER BY id`, [a.id, person.id]);
-      assert.deepEqual(history.rows.map((row) => row.action), ['customer.portal_created', 'customer.data_exported', 'customer.anonymized']);
+      assert.deepEqual(history.rows.map((row) => row.action),
+        ['customer.portal_created', 'customer.billing_details_updated', 'customer.data_exported', 'customer.anonymized']);
       const erased = await (await req(exportPath, { cookie: a.cookie })).json();
       assert.equal(erased.quotes[0].description, '');
       assert.ok(erased.saved_cards[0].revoked_at);
+      assert.equal(erased.billing_details, undefined);
       assert.ok(!JSON.stringify(erased).includes(person.email));
       assert.equal((await (await req(`customers/${foreignCustomer.id}`, { cookie: b.cookie })).json()).email, foreignCustomer.email);
     });

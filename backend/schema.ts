@@ -1034,4 +1034,15 @@ export const migrations = [
   );
   CREATE INDEX webhook_test_requests_recent ON webhook_test_requests (merchant_id, created_at DESC);
   ` },
+  { version: 1046, sql: `
+  ALTER TABLE saved_cards ADD COLUMN replaces_id uuid,
+    ADD UNIQUE (merchant_id, replaces_id),
+    ADD FOREIGN KEY (merchant_id, replaces_id) REFERENCES saved_cards (merchant_id, id);
+  CREATE TABLE customer_billing_details (
+    merchant_id uuid NOT NULL, customer_id uuid NOT NULL, billing_name text NOT NULL, billing_address text NOT NULL,
+    PRIMARY KEY (merchant_id, customer_id),
+    FOREIGN KEY (merchant_id, customer_id) REFERENCES customers (merchant_id, id) ON DELETE CASCADE,
+    CHECK (char_length(billing_name) BETWEEN 1 AND 120 AND char_length(billing_address) BETWEEN 1 AND 500)
+  );
+  ` },
 ];

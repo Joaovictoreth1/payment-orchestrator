@@ -529,6 +529,26 @@ export function openApi() {
     delete: dashboardOperation('Revogar um link de portal (proprietário ou administrador)', 204, null,
       [customerId, { name: 'linkId', in: 'path', required: true, schema: id }, merchantId]),
   };
+  const portalToken = { name: 'token', in: 'path', required: true, schema: text };
+  const portalBillingFields = { billing_name: { ...text, minLength: 1, maxLength: 120 },
+    billing_address: { ...text, minLength: 1, maxLength: 500 } };
+  paths['/portal/{token}'] = {
+    get: { summary: 'Consultar o portal ou baixar a fatura sandbox do cliente', security: [], parameters: [
+      portalToken, { name: 'invoice_pdf', in: 'query', schema: id },
+      ...['charges_page', 'subscriptions_page', 'invoices_page', 'cards_page'].map((name) => ({
+        name, in: 'query', schema: { type: 'integer', minimum: 0, maximum: 9999 },
+      })),
+    ], responses: { 200: { description: 'Portal ou fatura PDF', content: { 'text/html': { schema: text },
+      'application/pdf': { schema: { ...text, format: 'binary' } } } }, 404: { description: 'Link inválido ou fatura não encontrada' } } },
+    post: { summary: 'Atualizar dados de cobrança, trocar cartão de teste ou agendar cancelamento', security: [], parameters: [
+      portalToken, { name: 'Origin', in: 'header', required: true, schema: text },
+    ], requestBody: { required: true, content: { 'application/x-www-form-urlencoded': { schema: { oneOf: [
+      shape(portalBillingFields, Object.keys(portalBillingFields)),
+      shape({ card_id: id, fixture: { enum: cardFixtures } }, ['card_id', 'fixture']),
+      shape({ subscription_id: id }, ['subscription_id']),
+    ] } } } }, responses: { 303: { description: 'Redireciona ao portal' }, 400: { description: 'Formulário inválido' },
+      403: { description: 'Origem inválida' }, 404: { description: 'Link ou recurso indisponível' } } },
+  };
   return {
     openapi: '3.1.0', info: { title: 'Orquestrador de Pagamentos', version: '1.0.0', description: 'API de pagamentos sandbox. Valores em centavos de BRL.' },
     security: [{ bearerAuth: [] }], paths,

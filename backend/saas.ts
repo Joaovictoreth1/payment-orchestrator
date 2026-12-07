@@ -29,7 +29,7 @@ import { listNotifications, markNotificationRead, parseNotificationPreferences, 
 import { matchPublicRoute, openApi, scopeFor } from './openapi.ts';
 import { changeOnboarding, onboardingSteps, readOnboarding } from './onboarding.ts';
 import { applyPlanChange, previewPlanChange } from './plan-changes.ts';
-import { activePortalLink, createPortalLink, portalLink, portalPage, verifyPortal } from './portal.ts';
+import { activePortalLink, createPortalLink, portalLink, portalPage, savePortalBilling, verifyPortal } from './portal.ts';
 import { sandboxCheckoutUrl, validMercadoSignature, validSandboxCheckout, type MercadoPago } from './providers.ts';
 import { databaseLimiter, limiter } from './rate-limit.ts';
 import { reportSettings, saveReportSettings } from './reports.ts';
@@ -41,7 +41,7 @@ import { createSavedView, listSavedViews, removeSavedView, savedViewInput } from
 import { languageLinks, selectLanguage, type Language } from './language.ts';
 import { apiMessage } from './api-language.ts';
 import { boletoDetails, pixCode, pixSvg } from './sandbox-payment.ts';
-import { cardFixtures, chargeSavedCard, listSavedCards, revokeCard, saveCard } from './saved-cards.ts';
+import { cardFixtures, chargeSavedCard, listSavedCards, replacePortalCard, revokeCard, saveCard } from './saved-cards.ts';
 import { convertQuote, createQuoteBilling, listQuoteBilling } from './quote-billing.ts';
 import { isTaxRate, taxAmounts } from './tax.ts';
 import { createRecipient, listRecipients, validateSplits } from './splits.ts';
@@ -293,19 +293,47 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       if (!context) throw new ApiError(404, 'Portal link invalid or expired');
       if (method === 'POST') {
         if (req.headers.origin !== baseUrl) throw new ApiError(403, 'Invalid origin');
-        const id = new URLSearchParams(await read(req, 'application/x-www-form-urlencoded')).get('subscription_id');
-        if (!id || !uuid.test(id)) throw new ApiError(400, 'Invalid subscription_id');
+        const form = new URLSearchParams(await read(req, 'application/x-www-form-urlencoded'));
+        const matches = (...keys: string[]) => form.size === keys.length && keys.every((key) => form.has(key));
+        const actor = { kind: 'system', id: context.id, ip } as const;
         await transaction(db, async (client) => {
+          const person = await client.query(`SELECT 1 FROM customers WHERE merchant_id = $1 AND id = $2
+            AND anonymized_at IS NULL FOR SHARE`, [context.merchant, context.customer]);
+          if (!person.rowCount) throw new ApiError(404, 'Portal link invalid or expired');
           if (!await activePortalLink(client, context)) throw new ApiError(404, 'Portal link invalid or expired');
-          if (!await scheduleCancellationInTransaction(client, context.merchant, id, context.customer)) throw new ApiError(404, 'Subscription not found');
+          if (matches('card_id', 'fixture')) {
+            const id = form.get('card_id')!;
+            const fixture = cardFixtures.find((value) => value === form.get('fixture'));
+            if (!uuid.test(id) || !fixture) throw new ApiError(400, 'Invalid portal form');
+            if (!await replacePortalCard(client, context.merchant, context.customer, id, fixture, actor)) throw new ApiError(404, 'Not found');
+          } else if (matches('billing_name', 'billing_address')) {
+            const name = form.get('billing_name')!.trim();
+            const address = form.get('billing_address')!.trim();
+            if (!name || name.length > 120 || !address || address.length > 500 || name.includes('\0') || address.includes('\0')) {
+              throw new ApiError(400, 'Invalid portal form');
+            }
+            await savePortalBilling(client, context.merchant, context.customer, name, address, actor);
+          } else {
+            const id = form.get('subscription_id');
+            if (!matches('subscription_id') || !id || !uuid.test(id)) throw new ApiError(400, 'Invalid subscription_id');
+            if (!await scheduleCancellationInTransaction(client, context.merchant, id, context.customer)) throw new ApiError(404, 'Subscription not found');
+          }
         });
         const redirect = new URLSearchParams();
-        for (const name of ['lang', 'charges_page', 'subscriptions_page']) {
+        for (const name of ['lang', 'charges_page', 'subscriptions_page', 'invoices_page', 'cards_page']) {
           const value = searchParams.get(name);
           if (value !== null && /^(?:en|pt-BR|\d{1,4})$/.test(value)) redirect.set(name, value);
         }
         res.setHeader('Location', path + (redirect.size ? '?' + redirect : ''));
         return send(res, 303, null);
+      }
+      const invoiceId = searchParams.get('invoice_pdf');
+      if (invoiceId !== null) {
+        const invoice = uuid.test(invoiceId) && await transaction(db, async (client) => {
+          if (await activePortalLink(client, context)) return findInvoice(client, invoiceId, context.merchant, context.customer);
+        });
+        if (!invoice) throw new ApiError(404, 'Not found');
+        return sendInvoice(res, invoice);
       }
       const portalPageNumber = (param: string) => {
         const value = searchParams.get(param) ?? '0';
@@ -314,7 +342,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       };
       const html = await transaction(db, async (client) => {
         if (await activePortalLink(client, context)) return await portalPage(client, context.merchant, context.customer, language,
-          portalPageNumber('charges_page'), portalPageNumber('subscriptions_page'));
+          portalPageNumber('charges_page'), portalPageNumber('subscriptions_page'), portalPageNumber('invoices_page'), portalPageNumber('cards_page'));
       });
       if (!html) throw new ApiError(404, 'Portal link invalid or expired');
       return send(res, 200, html, media.html, 'strict-origin', true);

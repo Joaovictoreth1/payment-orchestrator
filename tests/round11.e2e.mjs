@@ -77,6 +77,16 @@ test('English dashboard search, customer portal revocation and report schedule',
   await expect(open).toHaveCount(1);
   expect((await request.get(url)).status()).toBe(404);
   expect((await request.get(second)).status()).toBe(200);
+  const portal = await page.context().newPage();
+  await portal.goto(second + '?lang=en');
+  await expect(portal.getByRole('heading', { name: 'Invoice history' })).toBeVisible();
+  await portal.getByLabel('Billing name').fill('Sandbox Billing');
+  await portal.getByLabel('Billing address').fill('100 Sandbox Way');
+  await portal.getByRole('button', { name: 'Save billing details' }).click();
+  await expect(portal.getByLabel('Billing name')).toHaveValue('Sandbox Billing');
+  await portal.reload();
+  await expect(portal.getByLabel('Billing address')).toHaveValue('100 Sandbox Way');
+  await portal.close();
   const downloaded = page.waitForEvent('download');
   await dialog.getByRole('button', { name: 'Download customer JSON' }).click();
   const download = await downloaded;

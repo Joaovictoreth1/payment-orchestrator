@@ -23,13 +23,15 @@ export function verifyInvoiceLink(key: Buffer, token: string, now = Date.now(), 
   return charge;
 }
 
-export async function findInvoice(db: Pool, charge: string, merchant?: string) {
+export async function findInvoice(db: Pool | PoolClient, charge: string, merchant?: string, customer?: string) {
   const { rows } = await db.query<Invoice>(`
     SELECT i.number, i.charge_id, i.amount_cents, i.issued_at, t.currency AS tax_currency, t.net_cents, t.tax_cents,
       m.quantity, m.unit_amount_cents, m.period_start, m.period_end
     FROM invoices i LEFT JOIN charge_tax t USING (merchant_id, charge_id)
     LEFT JOIN metered_invoice_details m USING (merchant_id, charge_id)
-    WHERE i.charge_id = $1 AND ($2::uuid IS NULL OR i.merchant_id = $2)`, [charge, merchant ?? null]);
+    WHERE i.charge_id = $1 AND ($2::uuid IS NULL OR i.merchant_id = $2)
+      AND ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM charges c WHERE (c.merchant_id, c.id) = (i.merchant_id, i.charge_id)
+        AND c.customer_id = $3 AND c.provider = 'sandbox'))`, [charge, merchant ?? null, customer ?? null]);
   return rows[0];
 }
 
