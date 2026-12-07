@@ -80,22 +80,25 @@ export async function acceptInvite(db: Pool, secret: string, password: string | 
   });
 }
 
-export async function changeMember(db: Pool, merchant: string, actor: Actor, member: string, role: Role | null) {
+export async function changeMember(db: Pool, merchant: string, actor: Actor, member: string, role: Role | null, customRole: string | null = null) {
   return transaction(db, async (client) => {
     await lockMerchant(client, merchant);
     if (!await isOwner(client, merchant, actor.id)) return 'forbidden';
-    const { rows: [current] } = await client.query<{ role: Role }>(
-      'SELECT role FROM merchant_members WHERE merchant_id = $1 AND user_id = $2', [merchant, member],
+    const { rows: [current] } = await client.query<{ role: Role; custom_role_id: string | null }>(
+      'SELECT role, custom_role_id FROM merchant_members WHERE merchant_id = $1 AND user_id = $2', [merchant, member],
     );
     if (!current) return 'missing';
-    if (role === current.role) return;
+    if (role === current.role && customRole === current.custom_role_id) return;
+    if (customRole && !(await client.query('SELECT 1 FROM custom_team_roles WHERE merchant_id = $1 AND id = $2',
+      [merchant, customRole])).rowCount) return 'missing-role';
     if (current.role === 'owner' && role !== 'owner') {
       const { rows: [owners] } = await client.query<{ count: number }>(
         "SELECT count(*)::int FROM merchant_members WHERE merchant_id = $1 AND role = 'owner'", [merchant],
       );
       if (owners.count <= 1) return 'last-owner';
     }
-    if (role) await client.query('UPDATE merchant_members SET role = $3 WHERE merchant_id = $1 AND user_id = $2', [merchant, member, role]);
+    if (role) await client.query('UPDATE merchant_members SET role = $3, custom_role_id = $4 WHERE merchant_id = $1 AND user_id = $2',
+      [merchant, member, role, customRole]);
     else {
       await client.query('DELETE FROM merchant_members WHERE merchant_id = $1 AND user_id = $2', [merchant, member]);
       await client.query(`WITH revoked AS (
@@ -103,6 +106,6 @@ export async function changeMember(db: Pool, merchant: string, actor: Actor, mem
         AND email = (SELECT email FROM users WHERE id = $2) AND accepted_at IS NULL RETURNING id
       ) DELETE FROM email_outbox WHERE sent_at IS NULL AND id IN (SELECT 'invite:' || id FROM revoked)`, [merchant, member]);
     }
-    await audit(client, merchant, actor, role ? `member.role.${role}` : 'member.removed', member);
+    await audit(client, merchant, actor, customRole ? 'member.role.custom' : role ? `member.role.${role}` : 'member.removed', member);
   });
 }

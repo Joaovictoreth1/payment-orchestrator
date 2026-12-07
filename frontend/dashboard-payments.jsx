@@ -2,6 +2,7 @@ import { dashboardLocale, message } from './dashboard-language.ts';
 import { createElement, useEffect, useMemo, useRef, useState } from 'react';
 import { currency, emptyFilters, filterPayments, formatBrlInput, methods, parseBrl, paymentCsv, statuses, validatePayment } from './dashboard-data.ts';
 import { FieldError, fieldErrorProps, focusInvalid } from './dashboard-feedback.jsx';
+import { RecordLabels } from './dashboard-record-metadata.jsx';
 
 export const dateTime = (value) => new Date(value).toLocaleString(dashboardLocale(), { dateStyle: 'short', timeStyle: 'short' });
 
@@ -26,8 +27,9 @@ function download(rows, screen) {
   setTimeout(() => { link.remove(); URL.revokeObjectURL(url); }, 1000);
 }
 
-export function Payments({ data, screen, open, copy, onCreate, filters, index, onFilter, onReset, onPage }) {
+export function Payments({ data, screen, open, copy, onCreate, filters, index, onFilter, onReset, onPage, savedViews, onBulk }) {
   const [draft, setDraft] = useState(filters.query);
+  const [selection, setSelection] = useState([]);
   const timer = useRef(null);
   useEffect(() => {
     function sync() {
@@ -41,6 +43,12 @@ export function Payments({ data, screen, open, copy, onCreate, filters, index, o
   const links = screen === 'payment-links';
   const rows = useMemo(() => filterPayments(data.items, filters), [data.items, filters]);
   const page = Math.min(index, Math.max(0, Math.ceil(rows.length / 10) - 1));
+  const visible = rows.slice(page * 10, page * 10 + 10);
+  const selected = data.items.filter((row) => selection.includes(row.id));
+  const selectedIds = selected.map(({ id }) => id);
+  function toggle(ids, checked) {
+    setSelection(checked ? [...new Set([...selectedIds, ...ids])].slice(0, 20) : selectedIds.filter((id) => !ids.includes(id)));
+  }
   function change(event) {
     onFilter(event.target.name, event.target.value);
   }
@@ -56,7 +64,7 @@ export function Payments({ data, screen, open, copy, onCreate, filters, index, o
       <div className="actions"><button className="secondary" disabled={!rows.length} onClick={() => download(rows, screen)}>{message('↓ Export CSV')}</button>
         {onCreate && <button className="primary" onClick={onCreate}>{links ? message('+ New link') : message('+ New payment')}</button>}</div></div>
     <div className="filters">
-      <label>{message('Search')}<input type="search" name="query" value={draft} onChange={search} maxLength={128} placeholder={message('ID or provider')} /></label>
+      <label>{message('Search')}<input type="search" name="query" value={draft} onChange={search} maxLength={128} placeholder={links ? message('ID or provider') : message('ID, provider or tag:label')} /></label>
       <label>Status<select name="status" value={filters.status} onChange={change}><option value="">{message('All')}</option>
         {Object.entries(statuses).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>
       <label>{message('Method')}<select name="method" value={filters.method} onChange={change}><option value="">{message('All')}</option>
@@ -66,14 +74,33 @@ export function Payments({ data, screen, open, copy, onCreate, filters, index, o
       <label>{message('Sort')}<select name="sort" value={filters.sort} onChange={change}><option value="newest">{message('Newest first')}</option>
         <option value="oldest">{message('Oldest first')}</option><option value="highest">{message('Highest amount')}</option><option value="lowest">{message('Lowest amount')}</option></select></label>
     </div>
+    {savedViews?.({ ...filters, query: draft }, (apply) => {
+      clearTimeout(timer.current);
+      setDraft(apply.query ?? '');
+    })}
     <div className="results"><span>{rows.length} {message('result(s)')}{data.truncated ? ' ' + message('· filtering the 1,000 most recent records') : ''}</span>
       {(draft || Object.keys(filters).some((key) => filters[key] !== emptyFilters[key])) && <button className="text-button" onClick={() => {
         clearTimeout(timer.current); setDraft(''); onReset();
       }}>{message('Clear filters')}</button>}</div>
+    {!links && selected.length > 0 && <div className="actions" aria-label={message('Selected charge actions')}>
+      <span role="status">{selected.length} {message('selected (maximum 20)')}</span>
+      <button className="secondary" onClick={() => download(selected, screen)}>{message('Export selected')}</button>
+      {onBulk && <><button className="secondary" onClick={() => onBulk('tags', selectedIds)}>{message('Tag selected')}</button>
+        <button className="secondary" onClick={() => onBulk('refunds', selectedIds)}>{message('Refund selected')}</button></>}
+      <button className="text-button" onClick={() => setSelection([])}>{message('Clear selection')}</button>
+    </div>}
     {rows.length ? <div className="table-wrap" tabIndex="0" role="region" aria-label={links ? message('Payment links table') : message('Payments table')}>
-      <table><thead><tr><th scope="col">{message('Operation')}</th><th scope="col">{message('Amount')}</th><th scope="col">{message('Method')}</th><th scope="col">Status</th><th scope="col">{message('Actions')}</th></tr></thead>
-        <tbody>{rows.slice(page * 10, page * 10 + 10).map((row) => <tr key={row.id}>
-          <td><strong title={row.id}>#{row.id.slice(0, 8)}</strong><small>{dateTime(row.created_at)}</small></td>
+      <table><thead><tr>{!links && <th scope="col"><input type="checkbox" aria-label={message('Select charges on this page')}
+        checked={visible.every(({ id }) => selectedIds.includes(id))}
+        disabled={!visible.every(({ id }) => selectedIds.includes(id)) && new Set([...selectedIds, ...visible.map(({ id }) => id)]).size > 20}
+        onChange={(event) => toggle(visible.map(({ id }) => id), event.target.checked)} /></th>}
+        <th scope="col">{message('Operation')}</th><th scope="col">{message('Amount')}</th><th scope="col">{message('Method')}</th><th scope="col">Status</th><th scope="col">{message('Actions')}</th></tr></thead>
+        <tbody>{visible.map((row) => <tr key={row.id}>
+          {!links && <td><input type="checkbox" aria-label={`${message('Select charge')} ${row.id.slice(0, 8)}`}
+            checked={selectedIds.includes(row.id)} disabled={selected.length >= 20 && !selectedIds.includes(row.id)}
+            onChange={(event) => toggle([row.id], event.target.checked)} /></td>}
+          <td><strong title={row.id}>#{row.id.slice(0, 8)}</strong><small>{dateTime(row.created_at)}</small>
+            {row.tags?.length > 0 && <small>{row.tags.join(', ')}</small>}</td>
           <td><strong>{currency(row.amount_cents)}</strong></td><td>{methods[row.method]}</td><td>{createElement(Badge, { status: row.status })}</td>
           <td><div className="actions"><button className="secondary compact" aria-label={`${message('Details for')} ${row.id.slice(0, 8)}`} onClick={() => open(row)}>{message('Details')}</button>
             <button className="text-button compact" onClick={() => copy(links ? row.checkout_url : row.id)} disabled={links && !row.checkout_url}>{links ? message('Copy link') : message('Copy ID')}</button>
@@ -84,7 +111,7 @@ export function Payments({ data, screen, open, copy, onCreate, filters, index, o
   </section>;
 }
 
-export function PaymentForm({ onSubmit, disabled, customers = [], recipients = [] }) {
+export function PaymentForm({ onSubmit, disabled, customers = [], recipients = [], allowCredit }) {
   const [method, setMethod] = useState('PIX');
   const [provider, setProvider] = useState('sandbox');
   const [amount, setAmount] = useState('');
@@ -96,6 +123,7 @@ export function PaymentForm({ onSubmit, disabled, customers = [], recipients = [
   const [dueDays, setDueDays] = useState('3');
   const { cents, errors } = validatePayment(amount, method, provider, payerEmail);
   const shown = attempted ? errors : {};
+  const canApplyCredit = allowCredit && customer && provider === 'sandbox' && method !== 'BOLETO' && !splitRecipients.length;
   function submit(event) {
     event.preventDefault();
     setAttempted(true);
@@ -109,6 +137,7 @@ export function PaymentForm({ onSubmit, disabled, customers = [], recipients = [
     if (invalid) return;
     onSubmit({ amount_cents: cents, method, provider,
       ...(customer ? { customer_id: customer } : {}),
+      ...(canApplyCredit && form.has('apply_credit') ? { apply_credit: true } : {}),
       ...(method === 'BOLETO' ? { boleto_due_days: Number(dueDays) } : {}),
       ...(splits.length ? { splits } : {}),
       ...(method === 'PIX' && provider === 'mercado_pago' ? { payer_email: payerEmail.trim() } : {}) });
@@ -128,6 +157,7 @@ export function PaymentForm({ onSubmit, disabled, customers = [], recipients = [
     {customers.length > 0 && <label>{message('Customer (optional)')}<select value={customer} onChange={(event) => setCustomer(event.target.value)}>
       <option value="">{message('No customer')}</option>{customers.map((row) => <option key={row.id} value={row.id}>{row.name} · {row.email}</option>)}
     </select></label>}
+    {canApplyCredit && <label><input name="apply_credit" type="checkbox" />{message('Apply available customer credit')}</label>}
     {method === 'PIX' && provider === 'mercado_pago' && <label>{message('Payer test email')}<input name="payer_email" type="email" maxLength={254}
       value={payerEmail} onChange={(event) => setPayerEmail(event.target.value)} required {...fieldErrorProps('payer_email', shown)} />
       {createElement(FieldError, { name: 'payer_email', message: shown.payer_email })}</label>}
@@ -160,7 +190,43 @@ const eventLabels = {
   risk_blocked: message('Blocked by risk rule'), review_approved: message('Review approved'), review_declined: message('Review declined'),
 };
 
-export function PaymentDetails({ row, copy, onRefund, onDispute, onReview, busy }) {
+const refundReasonLabels = { duplicate: message('Duplicate payment'), requested_by_customer: message('Requested by customer'),
+  service_issue: message('Service issue'), other: message('Other reason') };
+const refundEventLabels = { 'refund.awaiting_approval': message('Refund awaiting approval'),
+  'refund.approval_granted': message('Second approval recorded'), 'refund.rejected': message('Refund rejected.') };
+
+export function BulkCharges({ action, ids, busy, result, onSubmit }) {
+  if (result) {
+    const problems = { missing: message('Payment not found'), balance: message('No refundable balance'),
+      unavailable: message('Refund provider unavailable'), conflict: message('Refund request conflict') };
+    const states = { ...statuses, pending: message('Pending with provider'), failed: message('Refund failed'),
+      awaiting_approval: message('Refund awaiting approval'), rejected: message('Refund rejected.') };
+    return <section className="stack"><h3>{message('Bulk refund results')}</h3><ul className="integration-list">
+      {result.map(({ charge_id, refund, error }) => <li key={charge_id}><code>{charge_id}</code>
+        {refund ? <span>{currency(refund.amount_cents)} · {states[refund.status]}</span> : <span>{problems[error]}</span>}</li>)}
+    </ul></section>;
+  }
+  const refund = action === 'refunds';
+  return <form className="stack" onSubmit={(event) => {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    const reason = fields.get('reason');
+    onSubmit(refund ? { charge_ids: ids, confirm: fields.has('confirm'), ...(reason ? { reason } : {}) }
+      : { charge_ids: ids, tag: fields.get('tag') });
+  }}>
+    <p>{ids.length} {message('selected charge(s)')}</p>
+    {refund ? <>
+      <p>{message('This requests the full remaining balance for each selected charge. Approval rules still apply.')}</p>
+      <label>{message('Refund reason (optional)')}<select name="reason"><option value="">{message('No reason')}</option>
+        {Object.entries(refundReasonLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+      <label><input type="checkbox" name="confirm" required />{message('I confirm these refund requests')}</label>
+    </> : <label>{message('Tag')}<input name="tag" required maxLength={32} pattern="[A-Za-z0-9][A-Za-z0-9_\-]{0,31}" /></label>}
+    <button className={refund ? 'danger' : 'primary'} disabled={busy}>{refund ? message('Confirm selected refunds') : message('Apply tag')}</button>
+  </form>;
+}
+
+export function PaymentDetails({ row, copy, onRefund, onDispute, onReview, onHostInvoice, onRefundDecision, currentUser, busy, onEditMetadata }) {
+  const [hosted, setHosted] = useState(null);
   const paid = ['approved', 'partially_refunded', 'refunded'].includes(row.status);
   const contestable = !row.dispute_status && row.provider === 'sandbox' && paid && row.amount_cents > row.refunded_cents && !row.pending_refund_cents;
   const refundBlocked = row.dispute_status === 'open' || row.dispute_status === 'lost';
@@ -176,13 +242,25 @@ export function PaymentDetails({ row, copy, onRefund, onDispute, onReview, busy 
       <div><dt>{message('Provider')}</dt><dd>{row.provider}</dd></div>
       <div><dt>{message('Idempotency key')}</dt><dd><code>{row.idempotency_key ?? message('Unavailable')}</code></dd></div>
       {row.customer_id && <div><dt>{message('Customer')}</dt><dd><code>{row.customer_id}</code></dd></div>}
+      {row.credit_cents > 0 && <div><dt>{['declined', 'expired'].includes(row.status) ? message('Credit restored') : message('Applied credit')}</dt>
+        <dd>{currency(row.credit_cents)}</dd></div>}
       {row.refunded_cents > 0 && <div><dt>{message('Total refunded')}</dt><dd>{currency(row.refunded_cents)}</dd></div>}
       {row.pending_refund_cents > 0 && <div><dt>{message('Pending refund')}</dt><dd>{currency(row.pending_refund_cents)}</dd></div>}
       {row.boleto && <div><dt>{message('Boleto due date (UTC)')}</dt><dd>{row.boleto.due_date}</dd></div>}
     </dl>
+    {row.kind === 'charge' && <RecordLabels row={row} onEdit={onEditMetadata} />}
+    {row.refund_approvals?.length > 0 && <section><h3>{message('Refunds awaiting approval')}</h3>
+      <ul className="integration-list">{row.refund_approvals.map((refund) => <li key={refund.id}>
+        <span>{currency(refund.amount_cents)}{refund.reason && ` · ${refundReasonLabels[refund.reason]}`}</span>
+        {onRefundDecision && refund.requested_by !== currentUser && <div className="actions">
+          <button disabled={busy} onClick={() => onRefundDecision(row, refund, 'approve')}>{message('Approve refund')}</button>
+          <button disabled={busy} onClick={() => onRefundDecision(row, refund, 'reject')}>{message('Reject refund')}</button>
+        </div>}
+      </li>)}</ul>
+    </section>}
     <h3>{message('Timeline')}</h3>
     <ol className="timeline">{(row.events ?? [{ id: 'created', type: 'created', created_at: row.created_at }]).map((event) => <li key={event.id}>
-      {eventLabels[event.type] ?? statuses[event.type] ?? event.type}
+      {eventLabels[event.type] ?? statuses[event.type] ?? refundEventLabels[event.type] ?? event.type}
       {event.type === 'refunded' && event.data?.amount_cents != null && ` · ${currency(event.data.amount_cents)}`}
       {event.data?.attempt != null && ` ${message('· Attempt')} ${event.data.attempt}${event.data.http_status ? ` (HTTP ${event.data.http_status})` : ''}`}
       <time dateTime={event.created_at}>{dateTime(event.created_at)}</time></li>)}</ol>
@@ -191,6 +269,11 @@ export function PaymentDetails({ row, copy, onRefund, onDispute, onReview, busy 
       <button className="secondary" onClick={() => onRefund(row)}>{message('Issue refund')}</button></div>}
     {paid && <div className="actions"><a className="secondary" href={`/dashboard/v1/invoices/${row.id}`}>{message('Download invoice PDF')}</a>
       {onDispute && contestable && <button className="secondary" onClick={() => onDispute(row)}>{message('Simulate dispute')}</button>}</div>}
+    {onHostInvoice && row.provider === 'sandbox' && (paid || row.status === 'pending') && <div className="actions">
+      <button className="secondary" disabled={busy} onClick={() => onHostInvoice(row, setHosted)}>{message('Create hosted invoice link')}</button>
+      {hosted && <><a className="secondary" href={hosted.url} target="_blank" rel="noreferrer">{message('Open hosted invoice')}</a>
+        <button className="secondary" onClick={() => copy(hosted.url)}>{message('Copy hosted invoice URL')}</button></>}
+    </div>}
     {row.checkout_url && <div className="actions"><a className="primary" href={row.checkout_url} target="_blank" rel="noreferrer">{message('Open checkout ↗')}</a>
       <button className="secondary" onClick={() => copy(row.checkout_url)}>{message('Copy checkout URL')}</button></div>}
   </>;
@@ -204,7 +287,7 @@ export function RefundForm({ row, onSubmit, disabled }) {
     event.preventDefault();
     const cents = amount.trim() ? parseBrl(amount) : undefined;
     if (cents === null || (cents !== undefined && (cents < 1 || cents > available))) { setInvalid(true); return; }
-    onSubmit(row, cents);
+    onSubmit(row, cents, new FormData(event.currentTarget).get('reason'));
   }}>
     <p>{message('Remaining refundable balance:') + " "}<strong>{currency(available)}</strong>.</p>
     <label>{message('Refund amount in Brazilian reais')}<input name="refund-amount" inputMode="decimal" placeholder={(available / 100).toFixed(2).replace('.', ',')}
@@ -212,6 +295,10 @@ export function RefundForm({ row, onSubmit, disabled }) {
       aria-invalid={invalid || undefined} aria-describedby="refund-help" /></label>
     <p id="refund-help" className={invalid ? 'notice error' : 'muted'} role={invalid ? 'alert' : undefined}>
       {invalid ? message('Enter a positive amount up to the remaining refundable balance.') : message('Leave blank to refund the full available balance.')}</p>
+    <label>{message('Refund reason (optional)')}<select name="reason">
+      <option value="">{message('No reason')}</option>
+      {Object.entries(refundReasonLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+    </select></label>
     <button className="primary" disabled={disabled}>{disabled ? message('Submitting…') : message('Confirm refund')}</button>
   </form>;
 }

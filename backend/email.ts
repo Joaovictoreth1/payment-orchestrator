@@ -36,9 +36,10 @@ export function smtp(url: string | undefined, from: string | undefined): MailSen
   };
 }
 
-export async function queueMail(client: PoolClient, key: Buffer, merchant: string, id: string, message: Message, expires?: Date) {
-  await client.query(`INSERT INTO email_outbox (id, merchant_id, message_ciphertext, expires_at) VALUES ($1, $2, $3, $4)
-    ON CONFLICT (id) DO NOTHING`, [id, merchant, encrypt(JSON.stringify(message), key, 'email:' + id), expires ?? null]);
+export async function queueMail(client: PoolClient, key: Buffer, merchant: string, id: string, message: Message, expires?: Date, trial?: string) {
+  if (message.to.endsWith('@anonymized.invalid')) return;
+  await client.query(`INSERT INTO email_outbox (id, merchant_id, message_ciphertext, expires_at, trial_subscription_id) VALUES ($1, $2, $3, $4, $5)
+    ON CONFLICT (id) DO NOTHING`, [id, merchant, encrypt(JSON.stringify(message), key, 'email:' + id), expires ?? null, trial ?? null]);
 }
 
 export async function sendMailOne(db: Pool, key: Buffer, send?: MailSender) {
@@ -47,6 +48,22 @@ export async function sendMailOne(db: Pool, key: Buffer, send?: MailSender) {
     WITH due AS (
       SELECT id FROM email_outbox WHERE sent_at IS NULL AND sending_at IS NULL AND attempts < 8
       AND next_attempt_at <= now() AND (expires_at IS NULL OR expires_at > now())
+      AND (checkout_recovery_id IS NULL OR EXISTS (
+        SELECT 1 FROM checkout_recovery r
+        JOIN charges c ON (c.merchant_id, c.id) = (r.merchant_id, r.charge_id)
+        JOIN customers p ON (p.merchant_id, p.id) = (r.merchant_id, r.customer_id)
+        WHERE r.charge_id = email_outbox.checkout_recovery_id AND c.status = 'pending' AND p.anonymized_at IS NULL
+          AND NOT EXISTS (SELECT 1 FROM checkout_recovery_unsubscribes u WHERE (u.merchant_id, u.customer_id) = (r.merchant_id, r.customer_id))
+      ))
+      AND (trial_subscription_id IS NULL OR EXISTS (
+        SELECT 1 FROM subscriptions s JOIN plans p ON (p.merchant_id, p.id) = (s.merchant_id, s.plan_id)
+        JOIN customers c ON (c.merchant_id, c.id) = (s.merchant_id, s.customer_id)
+        WHERE (s.merchant_id, s.id) = (email_outbox.merchant_id, email_outbox.trial_subscription_id)
+          AND s.status = 'active' AND s.period_number = 0 AND s.paused_at IS NULL
+          AND NOT s.cancel_at_period_end AND c.anonymized_at IS NULL
+          AND sandbox_billing_now(s.merchant_id) >= s.trial_ends_at - p.trial_reminder_days * interval '24 hours'
+          AND sandbox_billing_now(s.merchant_id) < s.trial_ends_at
+      ))
       ORDER BY next_attempt_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
     ) UPDATE email_outbox e SET attempts = e.attempts + 1, sending_at = clock_timestamp()
       FROM due WHERE e.id = due.id RETURNING e.id, e.attempts, e.message_ciphertext`);

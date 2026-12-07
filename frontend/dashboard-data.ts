@@ -2,19 +2,21 @@ import { dashboardLocale, message } from './dashboard-language.ts';
 type PaymentRow = {
   id: string; method: string; status: string; provider: string;
   amount_cents: number; created_at: string;
+  tags?: string[];
 };
 
 export const money = new Intl.NumberFormat(dashboardLocale(), { style: 'currency', currency: 'BRL' });
 export const currency = (cents: number) => money.format(cents / 100);
 const integerFormats = { en: new Intl.NumberFormat('en'), 'pt-BR': new Intl.NumberFormat('pt-BR') };
 
-export function exactCurrency(cents: string, language = dashboardLocale()) {
+export function exactCurrency(cents: string, language = dashboardLocale(), code = 'BRL') {
   const amount = BigInt(cents);
   const absolute = amount < 0n ? -amount : amount;
   const sign = amount < 0n ? '−' : '';
   const whole = (language === 'en' ? integerFormats.en : integerFormats['pt-BR']).format(absolute / 100n);
   const fraction = String(absolute % 100n).padStart(2, '0');
-  return language === 'en' ? `${sign}BRL ${whole}.${fraction}` : `${sign}R$ ${whole},${fraction}`;
+  return language === 'en' ? `${sign}${code} ${whole}.${fraction}`
+    : `${sign}${code === 'BRL' ? 'R$' : code} ${whole},${fraction}`;
 }
 
 const brlInput = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
@@ -30,8 +32,8 @@ export const emptyFilters = { query: '', status: '', method: '', from: '', to: '
 export const collectionPageSize = 100;
 const collectionLimit = 1000;
 
-const screens = ['overview', 'revenue', 'charges', 'payment-links', 'customers', 'plans', 'subscriptions', 'coupons', 'ledger', 'recipients', 'disputes', 'branding', 'risk-rules', 'quickstart',
-  'api-reference', 'api-keys', 'webhook-endpoints', 'webhook-deliveries', 'members', 'audit-log', 'settings'];
+const screens = ['overview', 'revenue', 'charges', 'payment-links', 'customers', 'catalog', 'quotes', 'plans', 'subscriptions', 'coupons', 'ledger', 'recipients', 'disputes', 'branding', 'risk-rules', 'quickstart',
+  'api-reference', 'api-keys', 'webhook-endpoints', 'webhook-deliveries', 'api-request-logs', 'csv-exports', 'members', 'team-activity', 'audit-log', 'notifications', 'settings'];
 const paymentScreen = (screen: string) => screen === 'charges' || screen === 'payment-links';
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const filterKeys = Object.keys(emptyFilters) as (keyof typeof emptyFilters)[];
@@ -136,7 +138,9 @@ export function filterPayments<T extends PaymentRow>(rows: T[], filters: typeof 
   const query = filters.query.trim().toLowerCase();
   return rows.filter((row) => {
     const day = localDay(new Date(row.created_at));
-    return (!query || [row.id, row.provider].some((field) => field.toLowerCase().includes(query)))
+    const matches = query.startsWith('tag:') ? row.tags?.includes(query.slice(4).trim())
+      : !query || [row.id, row.provider].some((field) => field.toLowerCase().includes(query));
+    return matches
       && (!filters.status || row.status === filters.status) && (!filters.method || row.method === filters.method)
       && (!filters.from || day >= filters.from) && (!filters.to || day <= filters.to);
   }).sort((a, b) => {

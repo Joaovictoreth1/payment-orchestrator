@@ -50,15 +50,324 @@ Em **Configurações → Autenticação em dois fatores**, digite a senha atual,
 
 Para consumir a API a partir de Node.js, veja o [SDK TypeScript](sdk/README.md).
 
+### Catálogo
+
+Gerencie produtos e preços na área **Catálogo** do painel ou nos recursos
+`/api/v1/catalog-products` e `/api/v1/catalog-prices`. A criação usa
+`Idempotency-Key`; para chaves com escopo, use `read` para consultas e
+`catalog:write` para criar ou arquivar itens. Um preço tem o ID do produto,
+`amount_cents` em unidades menores e a moeda `BRL`, `USD` ou `EUR`.
+Arquivar preserva o histórico e impede cadastrar novos preços no produto
+arquivado. As moedas do catálogo não alteram a moeda das cobranças.
+
+Crie um checkout hospedado via `POST /api/v1/checkout-sessions` com
+`Idempotency-Key` e o escopo `charges:write`:
+
+```json
+{"method":"CARD","line_items":[{"price_id":"f318bf6f-3a1f-4fb3-b764-e72937642241","quantity":2}]}
+```
+
+O carrinho aceita até 20 preços ativos da mesma moeda (BRL, USD ou EUR), sem repetição, e de 1 a 100
+unidades por preço. O checkout guarda uma cópia dos itens e o total é calculado
+no servidor. Abra a `checkout_url` retornada para simular o pagamento com
+cartão ou Pix. Trate essa URL como privada: quem a tiver pode simular o
+pagamento. Chaves somente de leitura não recebem a URL.
+
+Na área **Catálogo**, crie um código promocional a partir de um cupom existente.
+A API disponibiliza `GET /api/v1/promotion-codes` (`read`),
+`POST /api/v1/promotion-codes` e `DELETE /api/v1/promotion-codes/{id}`
+(`billing:write`). Para criar, envie `Idempotency-Key` e os campos
+`code`, `coupon_id` e `per_customer_limit`. Informe `promotion_code`
+e um `customer_id` do mesmo lojista ao criar a sessão de checkout.
+O desconto é aplicado ao total com impostos; cupons de valor fixo só se aplicam
+a carrinhos BRL. A sessão informa `discount_cents` na moeda do carrinho.
+O limite do cupom é compartilhado com assinaturas e outros códigos associados.
+Uma sessão pendente reserva o resgate; recusa ou expiração o libera uma única vez.
+
+### Links de pagamento do catálogo
+
+Em **Catálogo**, escolha preços ativos, as quantidades por carrinho e quantos
+carrinhos podem ser vendidos. Um link assinado pode ser usado por vários
+compradores. Abrir o link não reduz o estoque: continuar para o checkout reserva
+um carrinho por 30 minutos. A aprovação consome a reserva; a recusa ou expiração
+devolve o carrinho. Arquivar o link bloqueia novas reservas sem invalidar os
+checkouts existentes. Arquivar um preço ou produto impede novas compras dele.
+
+A API oferece `GET /api/v1/catalog-payment-links` (`read`),
+`POST /api/v1/catalog-payment-links` com `Idempotency-Key`,
+e `DELETE /api/v1/catalog-payment-links/{id}` (ambos `charges:write`).
+Para criar, envie `name`, `method`, `line_items` e `inventory_limit`
+(número de carrinhos). O campo `remaining` exclui reservas e vendas.
+Os links avulsos de valor fixo em `/api/v1/payment-links` não mudam.
+
+Pix aceita apenas BRL. Para cartões, o total do carrinho é convertido ao
+centavo mais próximo (meios centavos arredondados para cima) usando taxas
+fixas de teste: USD 1 = BRL 5,00 e EUR 1 = BRL 5,50. A sessão registra
+`brl_cents_per_unit`, `settlement_amount_cents` e `settlement_currency`.
+A cobrança e o extrato usam o valor convertido em BRL; reembolsos também são
+expressos em BRL. Essas taxas não representam cotações de mercado.
+
+Na ficha do cliente, proprietários e administradores podem salvar, revogar
+e cobrar cartões de teste. A API recebe apenas os identificadores fixos
+`visa` ou `mastercard` em `POST /api/v1/saved-cards`; não envie PAN,
+data de validade ou código de segurança. O ID retornado é um token interno,
+vinculado ao cliente e ao lojista. `POST /api/v1/saved-cards/{id}/charges`
+simula uma cobrança em BRL sem checkout quando as regras de risco permitem;
+cobranças em análise seguem o fluxo de revisão do painel. Ambas as operações
+POST exigem `Idempotency-Key`. Revogar um cartão impede novas cobranças,
+mas preserva o histórico e as respostas de tentativas anteriores.
+
+Em **Orçamentos e créditos**, emita notas de crédito sandbox e crie
+orçamentos em BRL para clientes do lojista. Converter um orçamento gera uma
+única cobrança Pix para o valor restante; a fatura PDF é emitida quando o
+pagamento for aprovado. Se o crédito cobrir o total, não há pagamento a
+simular. As notas mais antigas são aplicadas primeiro; saldos não utilizados
+ficam disponíveis para o próximo orçamento convertido do mesmo cliente.
+Se o pagamento restante for recusado, inclusive após análise de risco, o
+crédito volta ao saldo do cliente; a cobrança recusada permanece no histórico.
+
+### Crédito em cobranças e assinaturas
+
+Envie `apply_credit: true` na criação de uma cobrança Pix ou cartão sandbox
+com `customer_id` e sem repasses, ou na criação de uma assinatura sandbox.
+A opção também está nos formulários do painel. As notas de crédito mais antigas
+do cliente são aplicadas primeiro, após o desconto de cupom na assinatura.
+`amount_cents` na resposta da cobrança é o restante a pagar;
+`credit_cents` informa quanto foi aplicado. Crédito suficiente quita a fatura
+sem débito. Uma recusa libera o crédito reservado, e uma nova tentativa de
+assinatura recalcula o crédito disponível sobre o valor original do período.
+
+### Moeda de liquidação sandbox
+
+O proprietário pode escolher BRL, USD ou EUR em **Saldo e extrato**, antes
+do primeiro checkout de catálogo ou lançamento no extrato. Contas existentes
+usam BRL; a alteração fica bloqueada quando há histórico para não reinterpretar
+lançamentos ou alterar valores já exibidos. O saldo, o extrato, seu CSV e os
+saques exibem a moeda selecionada. Cobranças, reembolsos e receitas contábeis
+continuam em BRL. O câmbio é fixo e simulado: 1 USD = 5 BRL e 1 EUR = 5,50 BRL.
+Os lançamentos de cada cobrança convertem o saldo acumulado para evitar
+resíduos de arredondamento após estornos.
+
+### Impostos sandbox
+
+Preços do catálogo e orçamentos aceitam `tax_rate: { mode, basis_points }`.
+`inclusive` extrai o imposto do valor informado; `exclusive` o acrescenta.
+Por exemplo, 1250 pontos-base equivalem a 12,5%. O imposto é arredondado
+por linha de carrinho, após multiplicar pela quantidade. O checkout e a
+fatura mostram o valor do imposto na moeda original. Créditos de orçamento
+são aplicados após o cálculo do imposto. Estes valores não têm efeito fiscal.
+
+### Filtros e rotação de webhooks
+
+Nas configurações do endpoint, proprietários e administradores podem selecionar
+tipos exatos, como `charge.created`. Uma lista vazia recebe todos os tipos.
+Alterações afetam apenas eventos novos; entregas já enfileiradas podem ser
+reenviadas. O SDK permite listar a configuração com `client.webhookEndpoints.list()`.
+
+Durante a rotação (60 a 86.400 segundos), novas tentativas carregam a assinatura
+do novo segredo em `X-Payment-Signature` e a assinatura do segredo anterior em
+`X-Payment-Previous-Signature`. Use o cabeçalho correspondente ao segredo
+configurado no consumidor e valide o corpo bruto com `verifyWebhookSignature`.
+Após o prazo, apenas a assinatura nova é enviada. O novo segredo só é exibido
+no momento da rotação; não é possível iniciar outra durante a sobreposição.
+
+### Atividade da equipe e uso de chaves
+
+Em **Equipe**, o proprietário pode criar e editar **Funções personalizadas**
+e atribuí-las a membros que já aceitaram um convite. Uma função adiciona
+permissões ao papel de visualizador, não substitui as regras de proprietário
+e administrador. As opções são cadastro de clientes, gerenciamento de
+produtos e preços (não de links), criação de planos, ou gerenciamento de
+assinaturas. Chaves, reembolsos, saques e configurações não são delegados.
+Alterar a função afeta todos os membros que a usam; escolha **Visualizador**
+para remover as permissões adicionais de um membro. As alterações são auditadas.
+
+As rotas de gestão `/dashboard/v1/custom-roles` e
+`PATCH /dashboard/v1/members/{id}` requerem sessão de proprietário; não
+aceitam chaves de API. O OpenAPI documenta as operações e o SDK inclui
+o tipo `Schemas['CustomTeamRole']`.
+
+Proprietários e administradores podem consultar convites, mudanças de função
+e remoções na aba **Atividade da equipe**. A lista usa o histórico de auditoria
+sem expor endereços IP. Na aba **Chaves de API**, cada chave tem um gráfico
+dos últimos 30 dias UTC, com contagens de requisições autenticadas e erros
+HTTP (status 400 ou superior). As contagens por chave começam após a migração;
+requisições antigas não são atribuídas retroativamente.
+
+### Faturas hospedadas sandbox
+
+Um proprietário ou administrador pode criar um link de fatura no detalhe da
+cobrança. Na API, use `POST /api/v1/invoices/{id}/hosted` com `billing:write`
+(SDK: `client.invoices.host(id)`). O link assinado é válido por 30 dias e deve
+ser compartilhado apenas com o cliente. Ele abre uma página em português ou
+inglês com um PDF e, enquanto o pagamento estiver pendente, o checkout sandbox.
+O PDF autenticado existente continua disponível após a aprovação.
+
+Quando SMTP está configurado, uma fatura hospedada que estiver pendente sete
+dias depois da criação entra na fila de e-mail uma única vez, se houver um
+e-mail do pagador ou cliente. Boletos vencidos ou pagamentos finalizados não
+entram na fila. Nenhum desses fluxos movimenta dinheiro real.
+
 ### Saldo e saques sandbox
 
 `GET /api/v1/balance` retorna centavos disponíveis e pendentes como strings inteiras; `GET /api/v1/balance-entries` lista o extrato paginado. Cada lançamento tem uma contrapartida de mesmo valor e sinal oposto. Capturas, tarifas e reembolsos aprovados são lançados na própria transação da cobrança. Cobranças do provedor integrado não entram no saldo sandbox.
 
-`POST /api/v1/payouts` simula um saque imediato do saldo disponível, exige `Idempotency-Key` e escopo `payouts:write`, e emite `payout.created`. Não há conta bancária nem movimentação real. `SANDBOX_FEE_BPS` (padrão 0, arredondado para baixo ao centavo) e `SANDBOX_SETTLEMENT_SECONDS` (padrão 86400) valem para novas capturas; configure os mesmos valores em todas as réplicas. Cobranças e reembolsos sandbox anteriores são importados como já liquidados e sem tarifa. Reembolsos seguem a liquidação da captura original, mas não devolvem a tarifa. Um reembolso posterior a um saque pode deixar o saldo negativo, o que impede novos saques até o saldo se recompor.
+`POST /api/v1/payouts` simula um saque imediato do saldo disponível, exige `Idempotency-Key` e escopo `payouts:write`, e emite `payout.created`. Não há movimentação real. `SANDBOX_FEE_BPS` (padrão 0, arredondado para baixo ao centavo) e `SANDBOX_SETTLEMENT_SECONDS` (padrão 86400) valem para novas capturas; configure os mesmos valores em todas as réplicas. Cobranças e reembolsos sandbox anteriores são importados como já liquidados e sem tarifa. Reembolsos seguem a liquidação da captura original, mas não devolvem a tarifa. Um reembolso posterior a um saque pode deixar o saldo negativo, o que impede novos saques até o saldo se recompor.
 
-No painel, **Saldo e extrato** permite simular um saque e exportar os mil lançamentos mais recentes em CSV. Para habilitar saques automáticos de teste, informe os UUIDs dos lojistas em `SANDBOX_DAILY_PAYOUT_MERCHANTS`, separados por vírgulas (desativado por padrão). O worker verifica a lista a cada minuto e realiza no máximo um saque por lojista por dia UTC, quando houver saldo disponível, limitado a R$ 1.000.000,00. Usa o mesmo extrato e evento de webhook do saque manual.
+No painel, **Saldo e extrato** permite simular um saque e exportar os mil lançamentos mais recentes em CSV. O proprietário pode cadastrar contas fictícias (corrente ou poupança, sem número de conta ou credenciais) e selecionar frequência manual, diária ou semanal (segunda-feira), à meia-noite UTC. Saques mantêm o saldo mínimo na moeda de liquidação. Os automáticos retiram apenas o excedente, limitados a 100.000.000 de unidades mínimas por execução. Se não houver excedente, o worker aguarda a próxima data. Uma configuração explícita no painel substitui a lista legada `SANDBOX_DAILY_PAYOUT_MERCHANTS` para aquele lojista, inclusive no modo manual.
+
+As rotas de sessão `/dashboard/v1/sandbox-bank-accounts` e
+`/dashboard/v1/sandbox-payout-schedule` são documentadas no OpenAPI; alterações
+exigem proprietário e são auditadas. O SDK permite saques manuais com
+`client.payouts.create(body, key)`; a resposta inclui o destino marcado em
+`bank_account_id`, ou `null` se nenhum estiver configurado.
 
 Em **Saldo e extrato → Relatórios por e-mail**, proprietários e administradores podem habilitar um resumo semanal (segunda-feira) ou mensal, à meia-noite UTC. O e-mail contém totais do extrato por tipo e receita líquida de reembolsos por método do período calendário encerrado, sem dados de pagadores. O destinatário é o e-mail do cadastro do lojista. O outbox recebe no máximo um relatório por lojista, frequência e período; após indisponibilidade o worker retoma períodos atrasados. É desativado por padrão e depende da configuração SMTP para entrega.
+
+### Comparação de indicadores na visão geral
+
+Por padrão, a visão geral compara os últimos 30 dias com os 30 dias
+imediatamente anteriores. Selecione datas inicial e final em UTC para
+comparar períodos consecutivos do mesmo tamanho (até 366 dias). Os dois
+limites são inclusivos e o agrupamento usa a data de criação das cobranças
+e dos links, com seus estados atuais. O volume é bruto em BRL e pagamentos
+reembolsados ainda contam como aprovados; os gráficos de sete dias não
+mudam com o filtro. A rota de painel `GET /dashboard/v1/overview-kpis`
+aceita `from` e `to` juntos e o SDK exporta `Schemas['OverviewKpis']`.
+
+### Reembolsos parciais com segunda aprovação
+
+Informe um motivo opcional (`duplicate`, `requested_by_customer`,
+`service_issue` ou `other`) na solicitação. A mesma chave de idempotência
+deve manter o valor e o motivo originais.
+
+Em **Configurações → Aprovação de reembolsos**, o proprietário pode ativar
+um limite em centavos de BRL. Valores estritamente acima desse limite
+reservam saldo reembolsável e retornam `202 awaiting_approval` sem acionar
+o provedor. Outro proprietário ou administrador aprova ou rejeita nos
+detalhes da cobrança. As chaves de API podem solicitar, mas não decidir.
+Rejeitar libera a reserva, e a decisão fica na auditoria. Desativar o limite
+não aprova solicitações já pendentes.
+
+### Histórico e preferências no portal do cliente
+
+Com um link ativo do portal, o cliente pode baixar os PDFs das suas faturas
+sandbox emitidas e trocar um cartão de teste salvo entre Visa (4242) e
+Mastercard (4444). A troca revoga o token antigo, gera um novo e registra os
+eventos de criação e revogação. Não são solicitados números de cartões reais.
+O nome e o endereço de cobrança são preferências separadas do cadastro e não
+alteram faturas já emitidas. O titular pode informar dados fictícios; as
+preferências são incluídas na exportação LGPD e excluídas na anonimização.
+A revogação do link também revoga o acesso aos PDFs pelo portal.
+
+### Console de testes de webhook
+
+Proprietários e administradores podem enviar um evento de exemplo assinado
+para um endpoint ativo em **Webhooks → Testar webhook**. Informe qualquer tipo
+de evento com segmentos separados por pontos, como `charge.approved`.
+O teste ignora o filtro de eventos, leva `X-Payment-Test: true`, usa apenas
+IDs fictícios e não cria cobranças, notificações ou entregas reais.
+
+O console mostra o status HTTP e até 2 KiB do corpo como texto, ou uma indicação
+de falha de conexão. O transporte usa as mesmas restrições de HTTPS público e
+não segue redirecionamentos. Há até cinco envios por minuto por loja. A rota
+de painel `POST /dashboard/v1/webhook-endpoints/{id}/test` exige
+`Idempotency-Key`; repetir a chave e o mesmo pedido retorna o resultado
+registrado sem reenviar. O resultado (incluindo a prévia) fica armazenado
+para essa repetição. A auditoria registra `webhook.test_sent`, e o SDK
+expõe o tipo `Schemas['WebhookTestResult']`.
+
+### Redes permitidas para chaves de API
+
+Em **Chaves de API**, configure ou edite até 20 redes IPv4 ou IPv6 no formato
+CIDR. A lista vazia mantém o acesso sem restrição de rede. Máscaras `/0` não
+são aceitas; informe redes IPv4 com a notação IPv4, não IPv6 mapeado. As redes
+são armazenadas em forma canônica. Endereços fora da lista recebem
+`403 ip_not_allowed`, mesmo com chave e escopo válidos.
+
+O endereço vem da conexão e, quando configurado, da cadeia de proxies confiáveis
+em `TRUST_PROXY`; cabeçalhos de clientes diretos não substituem o endereço.
+Proprietários e administradores editam a lista, e as alterações geram
+`key.ip_allowlist_updated` na auditoria. O SDK exporta o tipo
+`Schemas['ApiKeyIpAllowlist']`; o gerenciamento exige sessão do painel.
+
+### Lembrete de checkout não concluído
+
+No checkout de catálogo associado a um cliente fictício, o comprador pode
+solicitar um e-mail de lembrete. O envio só ocorre se o pagamento ainda estiver
+pendente após uma hora e dentro de 24 horas após a criação do checkout, com
+SMTP sandbox configurado. Não há envio automático sem consentimento, nem
+lembretes para links com estoque reservado.
+
+Há no máximo um lembrete por checkout e um agendamento por cliente e loja a
+cada 24 horas. O e-mail contém o link assinado para retomar o checkout e um
+link separado para cancelar futuros lembretes da loja. Abrir o link de
+cancelamento não altera a preferência até confirmar. O agendamento fica
+visível em `recovery_opted_in_at` no objeto `CheckoutSession` da API e do SDK.
+
+### 3-D Secure no checkout sandbox
+
+Em um checkout hospedado de cartão, clique em **Usar cartão de teste com 3-D Secure**
+para simular a autenticação com o emissor. Não informe números de cartão nem
+códigos reais. Concluir o desafio aprova o pagamento; reprovar ou abandonar
+recusa o pagamento. O desafio permanece ativo se a página for fechada sem
+escolher um resultado, até ser concluído ou o checkout expirar. As opções
+diretas de aprovação e recusa continuam disponíveis para simulações sem desafio.
+
+O campo opcional `checkout_challenge` no objeto `Charge` (API e SDK) indica
+`pending`, `succeeded`, `failed` ou `abandoned`. A transição aparece nos
+eventos da cobrança; os webhooks `charge.updated` incluem o estado.
+
+### Visualizações pessoais do painel
+
+Em **Cobranças** ou **Clientes**, escolha os filtros, dê um nome e salve.
+Selecione uma visualização para reaplicar ou excluir. Cada membro, inclusive
+quem tem acesso somente de leitura, tem até 20 visualizações privadas por
+tela e por lojista. Elas não incluem resultados, páginas ou registros abertos;
+use termos de busca fictícios no sandbox. A filtragem mantém o limite do
+painel de 1.000 registros recentes.
+
+`GET /dashboard/v1/saved-views` lista as visualizações da sessão;
+`POST /dashboard/v1/saved-views` cria com `screen`, `name` e `filters`.
+Repetir a mesma criação retorna a visualização existente; reutilizar o nome
+com filtros diferentes retorna 409. `DELETE /dashboard/v1/saved-views/{id}`
+exclui de forma idempotente. Chaves de API não têm acesso a esses endpoints;
+o SDK exporta o tipo `Schemas['SavedDashboardView']`.
+
+### Reconhecimento de receita sandbox
+
+Em **Receita**, consulte o valor reconhecido e diferido no relógio de
+faturamento do lojista. O relatório distribui faturas pagas de assinaturas
+fixas e ajustes de plano pelo tempo decorrido no período de serviço.
+Faturas por consumo são reconhecidas no fim do período e faturas avulsas
+pagas, integralmente. Faturas pendentes não entram. O valor faturado em BRL
+inclui créditos aplicados e impostos cobrados, desconta reembolsos e não usa a
+moeda de liquidação. Valores negativos podem aparecer em ajustes de plano.
+
+O CSV exporta os mesmos totais por origem em centavos. A API exige escopo
+`read`: `GET /api/v1/revenue-recognition` e
+`GET /api/v1/revenue-recognition.csv` (SDK:
+`client.revenueRecognition.get()` e `client.revenueRecognition.csv()`).
+O painel permite a leitura por qualquer membro do lojista. É uma visão
+operacional do estado atual, não um demonstrativo fiscal ou contábil.
+
+### Verificação de lojista no sandbox
+
+Em **Configurações → Verificação sandbox**, o proprietário pode salvar três
+confirmações sobre perfil, identidade fictícia e termos de teste. Após concluir
+a lista, confirme a verificação. Não são solicitados nem armazenados documentos
+de identidade, números de conta ou dados reais da empresa.
+
+Os limites de saque (na menor unidade da moeda de liquidação) são 100.000 por
+operação e 250.000 por dia UTC antes da verificação, e 100.000.000 por operação
+e 200.000.000 por dia após a verificação. Saques manuais e automáticos compartilham
+os limites; a configuração do saldo mínimo continua valendo. Saques manuais acima
+do limite retornam `409 sandbox_payout_limit`.
+
+`GET /api/v1/sandbox-onboarding` (`read`) e
+`client.sandboxOnboarding.get()` consultam o estado e os limites do lojista.
+As alterações exigem sessão de proprietário e são auditadas. A confirmação
+emite `sandbox.onboarding_verified`. Trata-se de uma simulação, não de KYC real.
 
 ### Contestações, faturas e marca
 
@@ -133,6 +442,28 @@ Links sandbox são assinados e permitem simular o pagamento sem login: compartil
 
 Ao criar uma cobrança ou link, envie `customer_id` para associar um cliente do mesmo lojista. A associação não substitui o `payer_email` exigido pelo Pix do Mercado Pago. No painel, abra **Clientes** para consultar o histórico ou cadastre um cliente e selecione-o ao criar uma operação.
 
+#### Privacidade do cliente (LGPD)
+
+Em **Clientes → Ver histórico → Privacidade do cliente**, o proprietário pode
+baixar um JSON com o cadastro e os pagamentos, assinaturas, orçamentos, créditos,
+cartões fictícios e disputas vinculados. O arquivo contém dados pessoais:
+armazene e compartilhe apenas por canais autorizados.
+
+Após confirmação, a anonimização substitui nome e e-mail, limpa documento, e-mail
+do pagador, descrições de créditos/orçamentos e evidências de disputas vinculadas,
+remove sinais de risco vinculados e revoga os links do portal e os cartões salvos.
+Os registros financeiros, UUIDs e assinaturas existentes são mantidos; use o
+cancelamento de assinatura separadamente para encerrar faturamento. A operação
+não recupera e-mails já enviados ou em envio, entregas externas, arquivos
+baixados ou backups. Não é uma política completa de retenção ou conformidade.
+
+As rotas de sessão `GET /dashboard/v1/customers/{id}/data-export` e
+`PUT /dashboard/v1/customers/{id}/anonymize` exigem `X-Merchant-Id` e a função
+de proprietário; chaves de API não têm acesso. O OpenAPI e o SDK descrevem
+`CustomerDataExport` e `CustomerAnonymization`. A auditoria grava
+`customer.data_exported` e `customer.anonymized` sem incluir o conteúdo do
+cadastro. Repetir a anonimização devolve a data original.
+
 ```sh
 curl --fail-with-body "$BASE_URL/api/v1/charges/$CHARGE_ID/refunds" \
   -H "Authorization: Bearer $API_KEY" \
@@ -144,24 +475,209 @@ Envie `{}` para reembolsar todo o saldo disponível. Reembolsos aprovados mudam 
 
 ### Reenvio de webhook e início rápido
 
+No **Explorador de eventos**, filtre as entregas por tipo de evento e status,
+inspecione o payload e agende reenvios preservando o histórico original. O
+**Registro de requisições da API**, disponível para proprietários e
+administradores, mostra requisições de rotas reconhecidas e autenticadas
+por chave nos últimos 30 dias. O registro inclui o ID de `X-Request-Id`,
+o método, o modelo da rota, o status e a duração; não inclui chaves, IDs de
+recursos, parâmetros de consulta ou corpos. A gravação é assíncrona.
+
+Em **Notificações**, cada usuário pode escolher quais novos eventos de
+pagamentos, assinaturas e catálogo quer receber. As preferências e a
+marcação de leitura são pessoais e separadas por lojista. Alterar a
+preferência não remove notificações já recebidas.
+
+Em **Exportações CSV agendadas**, proprietários e administradores podem
+salvar um filtro pelo método de pagamento. A primeira execução é à meia-noite
+UTC seguinte; as demais são diárias ou semanais. Cada arquivo cobre as 24 ou
+168 horas anteriores, inclui apenas cobranças sandbox e tem limite de 10.000
+linhas. Desativar o agendamento preserva os arquivos já gerados.
+
 Na tela **Entregas**, **Reenviar** agenda uma nova entrega para um endpoint ativo, sem alterar a original. O evento mantém o ID e o corpo e recebe uma nova assinatura no envio. A rota `POST /dashboard/v1/webhook-deliveries/:id/resend` exige sessão do painel (não aceita chave de API) e permite até 10 novos reenvios por minuto por lojista. Se já houver um reenvio pendente para o mesmo evento e endpoint, a rota retorna esse reenvio com `200` em vez de criar outro com `201`.
 
+Em **Webhooks → Configurações do webhook**, administradores e proprietários
+podem ajustar o limite por endpoint (1–100; padrão: 10). Cada tentativa de
+entrega sem resposta 2xx conta como falha, incluindo novas tentativas do
+mesmo evento. Uma resposta 2xx zera a contagem; amostras do console não
+contam. Ao atingir o limite, o endpoint para de receber eventos e
+tentativas. O painel registra `webhook.auto_disabled` na auditoria e
+exibe um alerta no Centro de notificações para administradores e
+proprietários.
+
+Após corrigir o destino, use **Reativar endpoint** para zerar a contagem
+e retomar as entregas pendentes ainda elegíveis. Eventos gerados enquanto
+o endpoint estava desativado não são enfileirados para ele. Endpoints
+desativados manualmente não podem ser reativados por esse controle.
+O SDK expõe o limite, a contagem e o indicador de desativação automática
+em `webhookEndpoints.list()`. As alterações são exclusivas da sessão do
+painel: `PUT /dashboard/v1/webhook-endpoints/:id/failure-limit` e
+`POST /dashboard/v1/webhook-endpoints/:id/re-enable`.
+
 Em **Comece aqui**, copie exemplos de criação de cobrança com curl, Node.js e Python e de verificação de HMAC sobre o corpo bruto. Os exemplos usam `sk_test_...`, nunca uma chave real.
+
+### Ações em lote na lista de cobranças
+
+Selecione até 20 cobranças, inclusive em páginas diferentes. Use **Exportar
+selecionadas** para baixar somente os registros marcados. Administradores e
+proprietários também podem adicionar uma etiqueta ou confirmar o reembolso
+do saldo restante de cada cobrança. Aprovação por segundo operador, disputas
+e saldos reservados seguem as mesmas regras dos reembolsos individuais.
+
+Os endpoints `POST /api/v1/charge-batch-tags` e
+`POST /api/v1/charge-batch-refunds` recebem `charge_ids` sem duplicatas.
+Etiquetas usam até 32 caracteres ASCII (letras, números, `_` e `-`).
+Reembolsos requerem `confirm: true` e `Idempotency-Key`; a resposta mostra
+um resultado por ID. Consulte o detalhe de cada cobrança para acompanhar
+aprovações e processamento. Chaves precisam de `charges:write` para etiquetas
+ou `refunds:write` para reembolsos.
+
+### Etiquetas e metadados internos
+
+No detalhe de uma cobrança ou de um cliente, salve até 20 etiquetas e 20
+pares de chave e valor. As etiquetas são normalizadas para minúsculas e
+as chaves usam o mesmo alfabeto das etiquetas. Cada valor é texto de até
+256 caracteres. Não use os campos para dados pessoais ou de pagamento;
+eles não aparecem no checkout, nas faturas ou nos webhooks de pagamento.
+
+Use `tag:seguimento` nas buscas do painel ou `?tag=seguimento` nas listas
+paginadas `/api/v1/charges` e `/api/v1/customers`. A busca é exata e
+restrita ao lojista ativo. O `PUT /api/v1/{charges|customers}/:id/metadata`
+substitui o conjunto inteiro com `{"tags":["seguimento"],"metadata":{"canal":"loja"}}`;
+envie conjuntos vazios para limpar. O SDK disponibiliza `setMetadata` e
+filtro `tag`. O histórico de auditoria registra quem alterou o registro,
+sem copiar valores. Exportação e anonimização LGPD incluem esses campos.
+
+### CPF/CNPJ nas faturas
+
+No cadastro, use `tax_id` para CPF ou CNPJ (inclusive CNPJ alfanumérico).
+A API valida os dois dígitos verificadores e normaliza a pontuação.
+O campo legado `document` continua livre e não é impresso nas faturas.
+Para alterar ou remover o identificador, use o detalhe do cliente no painel
+ou `PUT /api/v1/customers/:id/tax-id` com `{"tax_id": "…"}` ou
+`{"tax_id": null}`; a operação requer `customers:write` e registra a mudança
+sem incluir o valor no log de auditoria.
+
+Faturas assinadas e PDFs usam o identificador atual do cliente, não uma
+cópia histórica. A anonimização LGPD remove o identificador também das
+faturas geradas novamente. Compartilhe links de fatura apenas com o cliente.
 
 ### Planos e assinaturas
 
 | Endpoint | Uso |
 |---|---|
-| `POST /api/v1/plans` | Cria um plano com `name`, `amount_cents`, `interval` (`month` ou `year`) e `trial_days` opcional (0–365). |
+| `POST /api/v1/plans` | Cria um plano com `name`, `amount_cents`, `interval` (`month` ou `year`), `trial_days` opcional (0–365) e `trial_reminder_days` opcional (1–duração do teste, ou `null` para desativar). |
 | `GET /api/v1/plans` / `GET /api/v1/plans/:id` | Lista ou consulta planos. |
 | `POST /api/v1/subscriptions` | Cria uma assinatura com `plan_id` e `customer_id` do mesmo lojista. |
 | `GET /api/v1/subscriptions` / `GET /api/v1/subscriptions/:id` | Consulta assinaturas, próxima data e ID da cobrança do período atual. |
 | `POST /api/v1/subscriptions/:id/cancel` | Agenda cancelamento ao fim do período ou da avaliação; não requer corpo. Períodos já iniciados continuam elegíveis para faturamento mesmo se o worker estiver atrasado. Sem avaliação, o primeiro período é sempre faturado. |
+| `POST /api/v1/subscriptions/:id/pause` | Pausa uma assinatura ativa sem cobrança em aberto ou vencida. Aceita `resume_at` opcional (UTC ISO 8601 com milissegundos, até 366 dias no futuro). |
+| `POST /api/v1/subscriptions/:id/resume` | Retoma uma assinatura pausada; não requer corpo. |
 | `GET /api/v1/openapi.json` | Retorna a especificação OpenAPI 3.1 sem autenticação. A tela **Documentação da API** exibe o mesmo documento. |
 
 O worker gera uma cobrança Pix no sandbox no início de cada período, após a avaliação quando configurada. Use `GET /api/v1/charges/:id` para obter o checkout hospedado e simular o pagamento. Não há débito automático ou cartão armazenado. Se a cobrança do período atual for recusada, ou ficar em aberto até o próximo período, a assinatura passa de `active` para `past_due`; pagar a cobrança atual reativa a assinatura. O cancelamento programado impede novas cobranças a partir do próximo vencimento e muda o estado para `canceled`. Cada período, cobrança e avanço do calendário são registrados na mesma transação, com unicidade por assinatura e número do período. As datas mensais e anuais usam o calendário UTC ancorado no primeiro vencimento.
 
 Eventos disponíveis: `subscription.created`, `subscription.billed`, `subscription.past_due`, `subscription.active`, `subscription.cancel_scheduled` e `subscription.canceled`. O evento de faturamento inclui a cobrança gerada.
+
+Durante a pausa não há geração de novas cobranças nem registro de consumo; cobranças e
+consumo já registrados são preservados. A retomada desloca o calendário pelo tempo da
+pausa, sem cobrar períodos retroativos. Informar uma data faz o worker retomar
+automaticamente pelo relógio sandbox; sem data, use **Retomar cobrança** no painel
+ou no SDK. O cancelamento agendado encerra a pausa e mantém a espera pelo fim do
+período. As duas operações exigem `Idempotency-Key` e emitem os eventos
+`subscription.paused` e `subscription.resumed`.
+
+Planos fixos e por consumo podem oferecer teste gratuito. O painel e o SDK
+mostram `trial_ends_at`. O primeiro período pago começa após o teste:
+planos fixos geram o checkout no início e planos por consumo só faturam ao
+fechar o primeiro período pago. Com SMTP configurado, o worker envia no
+máximo um lembrete por assinatura, por padrão três dias antes do fim (ou
+no início de um teste mais curto), usando o relógio sandbox e a fila
+criptografada. Cancelamentos, pausas e anonimização impedem o envio
+enquanto o lembrete não está elegível. Quando o lembrete entra na fila,
+é emitido `subscription.trial_ending`.
+
+Em **Configurações → Novas tentativas de cobrança de assinaturas**, o
+proprietário define até dez tentativas e o intervalo em horas de cada
+uma (1–720). A configuração padrão é uma tentativa após 24 horas, mais
+duas a cada 48 horas e cancelamento 48 horas após a última tentativa.
+Com zero tentativas, o prazo de cancelamento começa na recusa. O worker
+usa o relógio sandbox e preserva a programação iniciada na primeira
+recusa, mesmo que o lojista salve outra configuração. O
+`GET /api/v1/dunning-settings` usa o escopo `read`; o `PUT` usa
+`billing:write` e aceita `{"retry_hours":[24,48,48],"grace_hours":48}`.
+O SDK expõe `dunningSettings.get()` e `dunningSettings.update(input)`.
+
+Em **Configurações → Modelos de e-mail de cobrança**, o proprietário
+personaliza assunto, introdução e rodapé do comprovante e do lembrete de
+fatura em atraso. A prévia usa dados fictícios e mostra o resultado
+enquanto você edita; ela não envia e-mails. Use `{{amount}}` para o
+valor da cobrança em BRL e `{{charge_id}}` para o ID. As variáveis são
+substituídas uma única vez. Não há suporte a HTML: a mensagem é enviada
+em texto simples, a prévia não interpreta marcação e o link assinado e
+o aviso sandbox continuam no corpo. O botão de restauração altera só o
+rascunho; salve para aplicar aos próximos e-mails.
+
+`GET /api/v1/billing-email-templates` requer `read` e devolve ambos os
+modelos; `PUT` requer `billing:write` e grava um modelo com
+`{"kind":"receipt","subject":"Pagamento {{charge_id}}","intro":"Valor: {{amount}}","footer":"Obrigado!"}`.
+Use `"kind":"invoice"` para lembretes de atraso. O SDK expõe
+`billingEmailTemplates.list()` e `billingEmailTemplates.update(input)`.
+
+#### Relógio de teste
+
+Em **Configurações**, o proprietário pode congelar e avançar o tempo de
+faturamento sandbox de todo o lojista. Pela API, consulte
+`GET /api/v1/sandbox-test-clock` com escopo `read` e use
+`PUT /api/v1/sandbox-test-clock` com `billing:write` e
+`{ "frozen_at": "2030-01-01T12:00:00.000Z" }` (ajuste a data à janela
+permitida). O SDK oferece `sandboxTestClock.get()` e
+`sandboxTestClock.advance(body)`.
+
+Avance até 366 dias por chamada, sem retroceder nem voltar ao relógio
+real; reaplicar o mesmo instante não cria outro evento. Use um lojista
+dedicado a testes. O worker processa períodos e lembretes em segundo
+plano; o avanço não simula a aprovação dos pagamentos. Sessões de login,
+links assinados, vencimento de boleto, liquidação e envio efetivo de
+e-mail continuam seguindo o tempo real.
+
+#### Faturamento por consumo
+
+#### Alteração proporcional de plano
+
+No painel **Assinaturas**, selecione **Alterar plano** e confira a prévia
+antes de confirmar. Pela API, envie `plan_id` para
+`POST /api/v1/subscriptions/{id}/plan-change-preview`, depois o mesmo
+`plan_id` com o `preview_token` para `POST /api/v1/subscriptions/{id}/plan-changes`
+com `Idempotency-Key`. Ambos exigem `billing:write`. No SDK, use
+`subscriptions.previewPlanChange` e `subscriptions.changePlan`.
+
+A mudança entra em vigor na confirmação e mantém a data da próxima
+cobrança. O ajuste em BRL é a diferença entre os preços multiplicada
+pela fração restante do período na prévia, arredondada ao centavo mais
+próximo (meios centavos para longe de zero). Uma diferença positiva gera
+uma cobrança sandbox separada, sem débito automático; uma negativa emite
+uma nota de crédito para o cliente. A prévia vale por até dez minutos,
+sem ultrapassar o período atual. Apenas planos fixos com o mesmo intervalo
+são elegíveis: o período atual deve estar pago sem cupom, créditos ou
+reembolso e não pode ter outra mudança registrada nem cancelamento agendado.
+
+#### Faturamento por consumo
+
+Use `billing_mode: "metered"` em um plano ou selecione **Faturamento por consumo**
+no painel. `amount_cents` passa a ser o preço unitário em BRL. O período de consumo
+começa após a avaliação e a primeira cobrança só é criada no fim do período.
+Envie `POST /api/v1/subscriptions/:id/usage-records` com `{"quantity":3}`,
+`Idempotency-Key` e escopo `billing:write`. O registro entra no período aberto
+no momento da gravação, sem data retroativa; o limite de cobrança por período é
+100 milhões de centavos. Consulte o histórico com `GET` no mesmo caminho e
+escopo `read`, ou em **Assinaturas → Registros de consumo**.
+
+O worker fecha o período uma vez, multiplica as unidades pelo preço e aplica
+o cupom e o crédito configurados. A fatura hospedada e o PDF preservam a
+quantidade, o preço unitário e as datas UTC. Um período sem consumo não exige
+pagamento. O cancelamento no fim do período ainda fatura o consumo já registrado.
+As assinaturas por consumo não entram na projeção de MRR fixo.
 
 ## Equipes e auditoria
 

@@ -4,6 +4,7 @@ import { openApi } from '../backend/openapi.ts';
 function type(schema) {
   if (schema.$ref) return `Schemas[${JSON.stringify(schema.$ref.split('/').at(-1))}]`;
   if (schema.anyOf) return schema.anyOf.map(type).join(' | ');
+  if (schema.oneOf) return schema.oneOf.map(type).join(' | ');
   if ('const' in schema) return JSON.stringify(schema.const);
   if (schema.enum) return schema.enum.map((value) => JSON.stringify(value)).join(' | ');
   if (schema.type === 'array') return `Array<${type(schema.items)}>`;
@@ -21,6 +22,7 @@ function type(schema) {
     }
     return object;
   }
+  if (schema.type === 'object' && typeof schema.additionalProperties === 'object') return `Record<string, ${type(schema.additionalProperties)}>`;
   return ({ integer: 'number', number: 'number', boolean: 'boolean', string: 'string', null: 'null', object: 'Record<string, unknown>' })[schema.type] ?? 'unknown';
 }
 
@@ -31,11 +33,15 @@ for (const [name, schema] of Object.entries(spec.components.schemas)) {
 }
 lines.push('}', '', 'export interface Operations {');
 for (const [path, operations] of Object.entries(spec.paths)) {
-  if (!/^\/api\/v1\/(charges|payment-links|refunds|customers|plans|subscriptions|coupons)(\/|$)/.test(path)) continue;
+  if (!/^\/api\/v1\/(charges|charge-batch-tags|charge-batch-refunds|payment-links|refunds|customers|plans|subscriptions|coupons|promotion-codes|catalog-products|catalog-prices|catalog-payment-links|checkout-sessions|saved-cards|quotes|credit-notes)(\/|$)/.test(path)
+    && path !== '/api/v1/invoices/{id}/hosted' && path !== '/api/v1/webhook-endpoints'
+    && path !== '/api/v1/sandbox-test-clock' && path !== '/api/v1/sandbox-onboarding' && path !== '/api/v1/payouts'
+    && path !== '/api/v1/dunning-settings' && path !== '/api/v1/billing-email-templates'
+    && path !== '/api/v1/revenue-recognition' && path !== '/api/v1/revenue-recognition.csv') continue;
   for (const [method, operation] of Object.entries(operations)) {
     const input = operation.requestBody?.content['application/json'].schema;
     const response = Object.entries(operation.responses).find(([status]) => status.startsWith('2'))[1];
-    const output = response.content?.['application/json'].schema;
+    const output = Object.values(response.content ?? {})[0]?.schema;
     lines.push(`  '${method.toUpperCase()} ${path.slice('/api/v1/'.length)}': { body: ${input ? type(input) : 'never'}; result: ${output ? type(output) : 'void'} };`);
   }
 }

@@ -15,7 +15,7 @@ const valid = await verifyWebhookSignature(secret, signatureHeader, rawRequestBo
 ```
 
 O cliente cobre cobranças, links de pagamento, reembolsos, clientes, planos,
-assinaturas e cupons. Use a URL retornada em `link.checkout_url` para abrir o
+assinaturas, cupons e catálogo (`catalogProducts` e `catalogPrices`). Use a URL retornada em `link.checkout_url` para abrir o
 checkout quando ela estiver disponível.
 
 As listagens retornam `items` e `next_offset`. Use o deslocamento retornado

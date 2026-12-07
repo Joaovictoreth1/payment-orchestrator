@@ -2,15 +2,18 @@ import { isIP } from 'node:net';
 import { join } from 'node:path';
 
 import { migrate, openDatabase } from './db.ts';
-import { expireBoletoOne, reconcileOne } from './charges.ts';
+import { expireBoletoOne, expireCatalogCheckoutOne, reconcileOne } from './charges.ts';
+import { runCsvExport } from './csv-exports.ts';
 import { sendMailOne, smtp } from './email.ts';
-import { configureSandboxLedger, runScheduledPayout, scheduledPayoutMerchants } from './ledger.ts';
+import { queueOverdueInvoice } from './invoices.ts';
+import { configureSandboxLedger, runConfiguredPayout, runScheduledPayout, scheduledPayoutMerchants } from './ledger.ts';
 import { createMetrics } from './metrics.ts';
 import { MercadoPago, sandbox } from './providers.ts';
 import { reconcileRefundOne } from './refunds.ts';
 import { queueScheduledReport } from './reports.ts';
 import { createSaasServer } from './saas.ts';
-import { billSubscriptionOne, retrySubscriptionOne } from './subscriptions.ts';
+import { billSubscriptionOne, resumeSubscriptionOne, retrySubscriptionOne } from './subscriptions.ts';
+import { queueTrialReminder } from './subscription-trials.ts';
 import { parseTrustProxy } from './trusted-proxy.ts';
 import { pruneRateLimitWindows } from './rate-limit.ts';
 import { deliverOne } from './webhooks.ts';
@@ -66,6 +69,14 @@ server.listen(Number(port), host, () => {
 let stopping = false;
 let lastPayoutSweep = 0;
 let lastRateLimitSweep = 0;
+let lastRequestLogSweep = 0;
+async function sweepApiRequestLogs() {
+  if (Date.now() - lastRequestLogSweep < 60_000) return;
+  lastRequestLogSweep = Date.now();
+  await db.query(`DELETE FROM api_request_logs WHERE id IN (
+    SELECT id FROM api_request_logs WHERE created_at < now() - interval '30 days' ORDER BY created_at LIMIT 10000
+  )`);
+}
 async function sweepRateLimits() {
   if (rateLimitStore !== 'postgres' || Date.now() - lastRateLimitSweep < 60_000) return;
   lastRateLimitSweep = Date.now();
@@ -81,8 +92,10 @@ async function sweepPayouts() {
 }
 const stopWorker = startWorker(async () => {
   const results = await Promise.allSettled([deliverOne(db, encryptionKey), reconcileOne(db, providers, encryptionKey, baseUrl), reconcileRefundOne(db, providers),
-    billSubscriptionOne(db, baseUrl, encryptionKey), retrySubscriptionOne(db, baseUrl, encryptionKey),
-    sweepPayouts(), expireBoletoOne(db, encryptionKey, baseUrl), sweepRateLimits(), queueScheduledReport(db, encryptionKey)]);
+    billSubscriptionOne(db, baseUrl, encryptionKey), resumeSubscriptionOne(db), retrySubscriptionOne(db, baseUrl, encryptionKey),
+    sweepPayouts(), runConfiguredPayout(db), expireBoletoOne(db, encryptionKey, baseUrl), sweepRateLimits(), queueScheduledReport(db, encryptionKey),
+    sweepApiRequestLogs(), runCsvExport(db), expireCatalogCheckoutOne(db, encryptionKey, baseUrl),
+    mail && queueOverdueInvoice(db, baseUrl, encryptionKey), mail && queueTrialReminder(db, encryptionKey)]);
   if (results.some(({ status }) => status === 'rejected')) log({ event: 'worker_error' });
   else metrics.tick();
 }, async () => {

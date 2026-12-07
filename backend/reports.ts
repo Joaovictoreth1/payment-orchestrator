@@ -36,9 +36,9 @@ export async function queueScheduledReport(db: Pool, key: Buffer) {
       ORDER BY r.next_at, r.merchant_id LIMIT 1 FOR UPDATE OF r SKIP LOCKED`);
     if (!job) return false;
     if (isMailbox(job.email)) {
-      const { rows: statement } = await client.query<{ kind: string; count: string; cents: string }>(`
-        SELECT kind, count(*) AS count, sum(amount_cents)::text AS cents FROM balance_entries
-        WHERE merchant_id = $1 AND created_at >= $2 AND created_at < $3 GROUP BY kind ORDER BY kind`, [job.merchant_id, job.starts, job.ends]);
+      const { rows: statement } = await client.query<{ kind: string; count: string; cents: string; currency: string }>(`
+        SELECT kind, currency, count(*) AS count, sum(COALESCE(settlement_cents, amount_cents))::text AS cents FROM balance_entries
+        WHERE merchant_id = $1 AND created_at >= $2 AND created_at < $3 GROUP BY kind, currency ORDER BY kind, currency`, [job.merchant_id, job.starts, job.ends]);
       const { rows: revenue } = await client.query<{ method: string; cents: string }>(`
         SELECT c.method, sum(e.amount_cents)::text AS cents
         FROM balance_entries e JOIN charges c ON c.merchant_id = e.merchant_id AND c.id = e.charge_id
@@ -48,8 +48,8 @@ export async function queueScheduledReport(db: Pool, key: Buffer) {
       const ends = job.ends.toISOString().slice(0, 10);
       await queueMail(client, key, job.merchant_id, `report:${job.merchant_id}:${job.cadence}:${ends}`, {
         to: job.email, subject: 'Extrato e receita sandbox · Orquestrador',
-        text: [`Período UTC: ${starts} até ${ends} (exclusive). Sem dinheiro real.`, '', 'Extrato (lançamentos · centavos BRL):',
-          ...statement.map(({ kind, count, cents }) => `${kind}: ${count} · ${cents}`),
+        text: [`Período UTC: ${starts} até ${ends} (exclusive). Sem dinheiro real.`, '', 'Extrato (lançamentos · unidades mínimas):',
+          ...statement.map(({ kind, count, cents, currency }) => `${kind}: ${count} · ${cents} ${currency}`),
           ...(statement.length ? [] : ['Sem lançamentos.']), '', 'Receita líquida de reembolsos (centavos BRL):',
           ...revenue.map(({ method, cents }) => `${method}: ${cents}`), ...(revenue.length ? [] : ['Sem receita.'])].join('\n'),
       });

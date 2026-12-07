@@ -254,7 +254,8 @@ test('launch routes, account step-up, delivery and health telemetry', { skip: !c
   const webhookHeaders = { authorization: 'Bearer ' + webhookKey.key };
   const webhooks = await request('/api/v1/webhook-endpoints', 'GET', undefined, webhookHeaders);
   assert.equal(webhooks.status, 200);
-  assert.deepEqual(await webhooks.json(), [{ id: scopedEndpoint.id, url: 'https://hooks.example.test/', created_at: scopedEndpoint.created_at, disabled_at: null }]);
+  assert.deepEqual(await webhooks.json(), [{ id: scopedEndpoint.id, url: 'https://hooks.example.test/', created_at: scopedEndpoint.created_at,
+    disabled_at: null, event_types: [], previous_secret_until: null, failure_limit: 10, consecutive_failures: 1, auto_disabled: false }]);
   assert.equal((await request('/api/v1/webhook-endpoints', 'POST', { url: 'https://example.test/new' }, webhookHeaders)).status, 404);
   const listed = await (await request('/dashboard/v1/api-keys', 'GET', undefined, merchant)).json();
   assert.deepEqual(listed.find((row: { id: string }) => row.id === limitedKey.id).scopes, ['read']);

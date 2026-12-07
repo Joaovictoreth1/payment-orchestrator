@@ -548,4 +548,584 @@ export const migrations = [
   { version: 1015, sql: `
   ALTER TABLE invite_mail_quota ADD COLUMN emailed boolean NOT NULL DEFAULT true;
   ` },
+  { version: 1016, sql: `
+  ALTER TABLE api_keys DROP CONSTRAINT api_keys_scopes,
+    ADD CONSTRAINT api_keys_scopes CHECK (scopes IS NULL OR (cardinality(scopes) > 0
+      AND scopes <@ ARRAY['read','charges:write','refunds:write','customers:write','billing:write','webhooks:read',
+        'payouts:write','disputes:write','recipients:write','catalog:write']::text[]));
+  CREATE TABLE catalog_products (
+    id uuid PRIMARY KEY, merchant_id uuid NOT NULL REFERENCES merchants ON DELETE CASCADE,
+    name text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 120),
+    description text NOT NULL CHECK (char_length(description) <= 1000),
+    created_at timestamptz NOT NULL DEFAULT now(), archived_at timestamptz,
+    UNIQUE (merchant_id, id)
+  );
+  CREATE INDEX catalog_products_merchant_created ON catalog_products (merchant_id, created_at DESC, id DESC);
+  CREATE TABLE catalog_prices (
+    id uuid PRIMARY KEY, merchant_id uuid NOT NULL, product_id uuid NOT NULL,
+    amount_cents integer NOT NULL CHECK (amount_cents BETWEEN 1 AND 100000000),
+    currency text NOT NULL CHECK (currency IN ('BRL', 'USD', 'EUR')),
+    created_at timestamptz NOT NULL DEFAULT now(), archived_at timestamptz,
+    FOREIGN KEY (merchant_id, product_id) REFERENCES catalog_products (merchant_id, id) ON DELETE CASCADE,
+    UNIQUE (merchant_id, id)
+  );
+  CREATE INDEX catalog_prices_product_created ON catalog_prices (merchant_id, product_id, created_at DESC, id DESC);
+  CREATE INDEX catalog_prices_merchant_created ON catalog_prices (merchant_id, created_at DESC, id DESC);
+  CREATE TABLE catalog_requests (
+    merchant_id uuid NOT NULL REFERENCES merchants ON DELETE CASCADE,
+    resource text NOT NULL CHECK (resource IN ('catalog-products', 'catalog-prices')),
+    request_key text NOT NULL, request_hash text NOT NULL,
+    response jsonb NOT NULL,
+    PRIMARY KEY (merchant_id, resource, request_key)
+  );
+  ` },
+  { version: 1017, sql: `
+  CREATE TABLE checkout_sessions (
+    id uuid PRIMARY KEY, merchant_id uuid NOT NULL REFERENCES merchants ON DELETE CASCADE,
+    charge_id uuid NOT NULL UNIQUE,
+    request_key text NOT NULL, request_hash text NOT NULL,
+    line_items jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now(),
+    FOREIGN KEY (merchant_id, charge_id) REFERENCES charges (merchant_id, id) ON DELETE CASCADE,
+    UNIQUE (merchant_id, request_key)
+  );
+  CREATE INDEX checkout_sessions_merchant_created ON checkout_sessions (merchant_id, created_at DESC, id DESC);
+  ` },
+  { version: 1018, sql: `
+  CREATE TABLE api_request_logs (
+    id uuid PRIMARY KEY, merchant_id uuid NOT NULL REFERENCES merchants ON DELETE CASCADE,
+    method text NOT NULL, route text NOT NULL, status integer NOT NULL,
+    duration_ms integer NOT NULL CHECK (duration_ms >= 0),
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp()
+  );
+  CREATE INDEX api_request_logs_recent ON api_request_logs (merchant_id, created_at DESC, id DESC);
+  CREATE INDEX api_request_logs_expiry ON api_request_logs (created_at);
+  ` },
+  { version: 1019, sql: `
+  CREATE TABLE notification_preferences (
+    merchant_id uuid NOT NULL, user_id uuid NOT NULL,
+    payments boolean NOT NULL, billing boolean NOT NULL, catalog boolean NOT NULL,
+    PRIMARY KEY (merchant_id, user_id),
+    FOREIGN KEY (merchant_id, user_id) REFERENCES merchant_members ON DELETE CASCADE
+  );
+  CREATE TABLE notifications (
+    merchant_id uuid NOT NULL, user_id uuid NOT NULL, id uuid NOT NULL,
+    event_type text NOT NULL, target_id uuid NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp(), read_at timestamptz,
+    PRIMARY KEY (merchant_id, user_id, id),
+    FOREIGN KEY (merchant_id, user_id) REFERENCES merchant_members ON DELETE CASCADE
+  );
+  CREATE INDEX notifications_recent ON notifications (merchant_id, user_id, created_at DESC, id DESC);
+  ` },
+  { version: 1020, sql: `
+  CREATE TABLE csv_schedules (
+    merchant_id uuid NOT NULL REFERENCES merchants ON DELETE CASCADE, id uuid NOT NULL,
+    request_key text NOT NULL, name text NOT NULL, method text CHECK (method IN ('PIX','CARD','BOLETO')),
+    cadence text NOT NULL CHECK (cadence IN ('daily','weekly')),
+    next_at timestamptz NOT NULL, disabled_at timestamptz,
+    PRIMARY KEY (merchant_id, id), UNIQUE (merchant_id, request_key)
+  );
+  CREATE INDEX csv_schedules_due ON csv_schedules (next_at) WHERE disabled_at IS NULL;
+  CREATE TABLE csv_exports (
+    merchant_id uuid NOT NULL, schedule_id uuid NOT NULL, id uuid NOT NULL, scheduled_at timestamptz NOT NULL,
+    row_count integer NOT NULL CHECK (row_count BETWEEN 0 AND 10000), truncated boolean NOT NULL, content text NOT NULL,
+    PRIMARY KEY (merchant_id, id), UNIQUE (merchant_id, schedule_id, scheduled_at),
+    FOREIGN KEY (merchant_id, schedule_id) REFERENCES csv_schedules ON DELETE CASCADE
+  );
+  CREATE INDEX csv_exports_recent ON csv_exports (merchant_id, scheduled_at DESC, id DESC);
+  ` },
+  { version: 1021, sql: `
+  ALTER TABLE checkout_sessions
+    ADD COLUMN currency text NOT NULL DEFAULT 'BRL' CHECK (currency IN ('BRL', 'USD', 'EUR')),
+    ADD COLUMN brl_cents_per_unit integer NOT NULL DEFAULT 100 CHECK (brl_cents_per_unit > 0);
+  ` },
+  { version: 1022, sql: `
+  CREATE TABLE saved_cards (
+    merchant_id uuid NOT NULL, customer_id uuid NOT NULL, id uuid NOT NULL,
+    fixture text NOT NULL CHECK (fixture IN ('visa', 'mastercard')),
+    request_key text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), revoked_at timestamptz,
+    PRIMARY KEY (merchant_id, id), UNIQUE (merchant_id, request_key),
+    FOREIGN KEY (merchant_id, customer_id) REFERENCES customers (merchant_id, id)
+  );
+  CREATE INDEX saved_cards_customer ON saved_cards (merchant_id, customer_id, created_at DESC, id DESC);
+  CREATE TABLE saved_card_charges (
+    merchant_id uuid NOT NULL, card_id uuid NOT NULL, charge_id uuid NOT NULL,
+    request_key text NOT NULL, PRIMARY KEY (merchant_id, request_key),
+    FOREIGN KEY (merchant_id, card_id) REFERENCES saved_cards (merchant_id, id),
+    FOREIGN KEY (merchant_id, charge_id) REFERENCES charges (merchant_id, id)
+  );
+  ` },
+  { version: 1023, sql: `
+  CREATE TABLE billing_quotes (
+    merchant_id uuid NOT NULL, id uuid NOT NULL, customer_id uuid NOT NULL, request_key text NOT NULL,
+    description text NOT NULL, amount_cents integer NOT NULL CHECK (amount_cents BETWEEN 1 AND 100000000),
+    created_at timestamptz NOT NULL DEFAULT now(), charge_id uuid, credit_cents integer NOT NULL DEFAULT 0,
+    PRIMARY KEY (merchant_id, id), UNIQUE (merchant_id, request_key), UNIQUE (merchant_id, charge_id),
+    CHECK (credit_cents BETWEEN 0 AND amount_cents),
+    FOREIGN KEY (merchant_id, customer_id) REFERENCES customers (merchant_id, id),
+    FOREIGN KEY (merchant_id, charge_id) REFERENCES charges (merchant_id, id)
+  );
+  CREATE INDEX billing_quotes_recent ON billing_quotes (merchant_id, created_at DESC, id DESC);
+  CREATE TABLE credit_notes (
+    merchant_id uuid NOT NULL, id uuid NOT NULL, customer_id uuid NOT NULL, request_key text NOT NULL,
+    description text NOT NULL, amount_cents integer NOT NULL CHECK (amount_cents BETWEEN 1 AND 100000000),
+    remaining_cents integer NOT NULL CHECK (remaining_cents BETWEEN 0 AND amount_cents),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (merchant_id, id), UNIQUE (merchant_id, request_key),
+    FOREIGN KEY (merchant_id, customer_id) REFERENCES customers (merchant_id, id)
+  );
+  CREATE INDEX credit_notes_recent ON credit_notes (merchant_id, created_at DESC, id DESC);
+  CREATE INDEX credit_notes_available ON credit_notes (merchant_id, customer_id, created_at, id) WHERE remaining_cents > 0;
+  CREATE TABLE quote_credit_applications (
+    merchant_id uuid NOT NULL, quote_id uuid NOT NULL, credit_note_id uuid NOT NULL,
+    amount_cents integer NOT NULL CHECK (amount_cents > 0),
+    PRIMARY KEY (merchant_id, quote_id, credit_note_id),
+    FOREIGN KEY (merchant_id, quote_id) REFERENCES billing_quotes (merchant_id, id),
+    FOREIGN KEY (merchant_id, credit_note_id) REFERENCES credit_notes (merchant_id, id)
+  );
+  ` },
+  { version: 1024, sql: `
+  CREATE FUNCTION restore_quote_credit(target_merchant uuid, target_charge uuid) RETURNS void
+  LANGUAGE plpgsql AS $restore$
+  DECLARE target_quote uuid; application record;
+  BEGIN
+    UPDATE billing_quotes SET credit_cents = 0
+      WHERE merchant_id = target_merchant AND charge_id = target_charge AND credit_cents > 0
+      RETURNING id INTO target_quote;
+    IF NOT FOUND THEN RETURN; END IF;
+    FOR application IN
+      SELECT n.id, a.amount_cents FROM quote_credit_applications a
+      JOIN credit_notes n ON n.merchant_id = a.merchant_id AND n.id = a.credit_note_id
+      WHERE a.merchant_id = target_merchant AND a.quote_id = target_quote
+      ORDER BY n.created_at, n.id FOR UPDATE OF n
+    LOOP
+      UPDATE credit_notes SET remaining_cents = remaining_cents + application.amount_cents
+        WHERE merchant_id = target_merchant AND id = application.id;
+    END LOOP;
+  END
+  $restore$;
+
+  CREATE FUNCTION restore_declined_quote_credit() RETURNS trigger LANGUAGE plpgsql AS $decline$
+  BEGIN
+    PERFORM restore_quote_credit(NEW.merchant_id, NEW.id);
+    RETURN NEW;
+  END
+  $decline$;
+  CREATE TRIGGER restore_declined_quote_credit AFTER UPDATE OF status ON charges FOR EACH ROW
+    WHEN (OLD.status IS DISTINCT FROM NEW.status AND NEW.status = 'declined')
+    EXECUTE FUNCTION restore_declined_quote_credit();
+
+  SELECT restore_quote_credit(q.merchant_id, q.charge_id) FROM billing_quotes q
+    JOIN charges c ON c.merchant_id = q.merchant_id AND c.id = q.charge_id
+    WHERE c.status = 'declined' AND q.credit_cents > 0;
+  ` },
+  { version: 1025, sql: `
+  CREATE TABLE hosted_invoices (
+    merchant_id uuid NOT NULL, charge_id uuid NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp(), due_at timestamptz NOT NULL,
+    reminder_queued_at timestamptz,
+    PRIMARY KEY (merchant_id, charge_id),
+    FOREIGN KEY (merchant_id, charge_id) REFERENCES charges (merchant_id, id)
+  );
+  CREATE INDEX hosted_invoices_overdue ON hosted_invoices (due_at, merchant_id, charge_id) WHERE reminder_queued_at IS NULL;
+  ` },
+  { version: 1026, sql: `
+  ALTER TABLE api_request_logs ADD COLUMN api_key_id uuid;
+  CREATE INDEX api_request_logs_key_usage ON api_request_logs (merchant_id, api_key_id, created_at)
+    WHERE api_key_id IS NOT NULL;
+  ` },
+  { version: 1027, sql: `
+  ALTER TABLE webhook_endpoints ADD COLUMN event_types text[] NOT NULL DEFAULT '{}',
+    ADD COLUMN previous_secret_ciphertext text, ADD COLUMN previous_secret_until timestamptz,
+    ADD CHECK ((previous_secret_ciphertext IS NULL) = (previous_secret_until IS NULL));
+  ` },
+  { version: 1028, sql: `
+  ALTER TABLE catalog_prices ADD COLUMN tax_rate jsonb;
+  ALTER TABLE billing_quotes ADD COLUMN tax_rate jsonb;
+  ALTER TABLE billing_quotes DROP CONSTRAINT billing_quotes_check,
+    ADD CHECK (credit_cents BETWEEN 0 AND CASE WHEN tax_rate->>'mode' = 'exclusive'
+      THEN round(amount_cents::numeric * (10000 + (tax_rate->>'basis_points')::int) / 10000)
+      ELSE amount_cents END);
+  CREATE TABLE charge_tax (
+    merchant_id uuid NOT NULL, charge_id uuid NOT NULL,
+    currency text NOT NULL CHECK (currency IN ('BRL', 'USD', 'EUR')),
+    net_cents integer NOT NULL CHECK (net_cents >= 0),
+    tax_cents integer NOT NULL CHECK (tax_cents >= 0),
+    PRIMARY KEY (merchant_id, charge_id),
+    FOREIGN KEY (merchant_id, charge_id) REFERENCES charges (merchant_id, id)
+  );
+  ` },
+  { version: 1029, sql: `
+  ALTER TABLE merchants ADD COLUMN settlement_currency text NOT NULL DEFAULT 'BRL'
+    CHECK (settlement_currency IN ('BRL', 'USD', 'EUR'));
+  ALTER TABLE balance_entries ADD COLUMN currency text NOT NULL DEFAULT 'BRL',
+    ADD COLUMN settlement_cents integer;
+  ALTER TABLE payouts ADD COLUMN currency text NOT NULL DEFAULT 'BRL';
+  CREATE INDEX balance_entries_settlement_charge ON balance_entries (merchant_id, charge_id);
+
+  CREATE FUNCTION sandbox_settlement_amount(brl bigint, currency text) RETURNS bigint
+  LANGUAGE sql IMMUTABLE STRICT AS $fx$
+    SELECT round(brl::numeric * 100 / CASE currency WHEN 'USD' THEN 500 WHEN 'EUR' THEN 550 ELSE 100 END)::bigint;
+  $fx$;
+  CREATE FUNCTION set_balance_entry_settlement() RETURNS trigger LANGUAGE plpgsql AS $settlement$
+  DECLARE prior bigint;
+  BEGIN
+    PERFORM lock_sandbox_balance(NEW.merchant_id);
+    SELECT settlement_currency INTO NEW.currency FROM merchants WHERE id = NEW.merchant_id;
+    IF NEW.currency = 'BRL' OR NEW.charge_id IS NULL THEN
+      NEW.settlement_cents := sandbox_settlement_amount(NEW.amount_cents, NEW.currency);
+    ELSE
+      SELECT COALESCE(sum(amount_cents), 0) INTO prior FROM balance_entries
+        WHERE merchant_id = NEW.merchant_id AND charge_id = NEW.charge_id;
+      NEW.settlement_cents := sandbox_settlement_amount(prior + NEW.amount_cents, NEW.currency)
+        - sandbox_settlement_amount(prior, NEW.currency);
+    END IF;
+    RETURN NEW;
+  END;
+  $settlement$;
+  CREATE TRIGGER balance_entry_settlement BEFORE INSERT ON balance_entries
+    FOR EACH ROW EXECUTE FUNCTION set_balance_entry_settlement();
+  ` },
+  { version: 1030, sql: `
+  ALTER TABLE charges ADD COLUMN credit_cents integer NOT NULL DEFAULT 0 CHECK (credit_cents >= 0);
+  ALTER TABLE subscriptions ADD COLUMN apply_credit boolean NOT NULL DEFAULT false;
+  CREATE TABLE charge_credit_applications (
+    merchant_id uuid NOT NULL, charge_id uuid NOT NULL, credit_note_id uuid NOT NULL,
+    amount_cents integer NOT NULL CHECK (amount_cents > 0), released_at timestamptz,
+    PRIMARY KEY (merchant_id, charge_id, credit_note_id),
+    FOREIGN KEY (merchant_id, charge_id) REFERENCES charges (merchant_id, id),
+    FOREIGN KEY (merchant_id, credit_note_id) REFERENCES credit_notes (merchant_id, id)
+  );
+  CREATE FUNCTION restore_charge_credits() RETURNS trigger LANGUAGE plpgsql AS $credits$
+  DECLARE note record;
+  BEGIN
+    FOR note IN
+      SELECT a.credit_note_id, a.amount_cents
+      FROM charge_credit_applications a JOIN credit_notes n
+        ON n.merchant_id = a.merchant_id AND n.id = a.credit_note_id
+      WHERE a.merchant_id = NEW.merchant_id AND a.charge_id = NEW.id AND a.released_at IS NULL
+      ORDER BY n.created_at, n.id FOR UPDATE OF n
+    LOOP
+      UPDATE credit_notes SET remaining_cents = remaining_cents + note.amount_cents
+        WHERE merchant_id = NEW.merchant_id AND id = note.credit_note_id;
+      UPDATE charge_credit_applications SET released_at = clock_timestamp()
+        WHERE merchant_id = NEW.merchant_id AND charge_id = NEW.id AND credit_note_id = note.credit_note_id;
+    END LOOP;
+    RETURN NEW;
+  END;
+  $credits$;
+  CREATE TRIGGER restore_charge_credits AFTER UPDATE OF status ON charges FOR EACH ROW
+    WHEN (NEW.status IN ('declined', 'expired') AND OLD.status IS DISTINCT FROM NEW.status AND NEW.credit_cents > 0)
+    EXECUTE FUNCTION restore_charge_credits();
+  ` },
+  { version: 1031, sql: `
+  ALTER TABLE coupons ADD UNIQUE (merchant_id, id);
+  CREATE TABLE promotion_codes (
+    id uuid PRIMARY KEY, merchant_id uuid NOT NULL, coupon_id uuid NOT NULL, code text NOT NULL,
+    per_customer_limit integer NOT NULL CHECK (per_customer_limit > 0), request_key text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(), archived_at timestamptz,
+    FOREIGN KEY (merchant_id, coupon_id) REFERENCES coupons (merchant_id, id),
+    UNIQUE (merchant_id, id), UNIQUE (merchant_id, code), UNIQUE (merchant_id, request_key)
+  );
+  CREATE TABLE promotion_redemptions (
+    merchant_id uuid NOT NULL, promotion_id uuid NOT NULL, customer_id uuid NOT NULL, charge_id uuid NOT NULL,
+    released_at timestamptz, PRIMARY KEY (merchant_id, charge_id),
+    FOREIGN KEY (merchant_id, promotion_id) REFERENCES promotion_codes (merchant_id, id),
+    FOREIGN KEY (merchant_id, charge_id) REFERENCES charges (merchant_id, id),
+    FOREIGN KEY (merchant_id, customer_id) REFERENCES customers (merchant_id, id)
+  );
+  CREATE INDEX promotion_redemptions_by_customer ON promotion_redemptions (merchant_id, promotion_id, customer_id)
+    WHERE released_at IS NULL;
+  ALTER TABLE checkout_sessions ADD COLUMN promotion_code text, ADD COLUMN discount_cents integer NOT NULL DEFAULT 0;
+  CREATE FUNCTION release_promotion_redemption() RETURNS trigger LANGUAGE plpgsql AS $promotion$
+  BEGIN
+    WITH released AS (
+      UPDATE promotion_redemptions SET released_at = now()
+      WHERE merchant_id = NEW.merchant_id AND charge_id = NEW.id AND released_at IS NULL RETURNING merchant_id, promotion_id
+    )
+    UPDATE coupons c SET redeemed = redeemed - 1 FROM released r JOIN promotion_codes p
+      ON p.merchant_id = r.merchant_id AND p.id = r.promotion_id WHERE c.merchant_id = p.merchant_id AND c.id = p.coupon_id;
+    RETURN NEW;
+  END;
+  $promotion$;
+  CREATE TRIGGER release_promotion_redemption AFTER UPDATE OF status ON charges FOR EACH ROW
+    WHEN (NEW.status IN ('declined', 'expired') AND OLD.status IS DISTINCT FROM NEW.status)
+    EXECUTE FUNCTION release_promotion_redemption();
+  ` },
+  { version: 1032, sql: `
+  ALTER TABLE plans ADD COLUMN billing_mode text NOT NULL DEFAULT 'fixed' CHECK (billing_mode IN ('fixed','metered'));
+  ALTER TABLE subscription_periods ADD COLUMN period_end timestamptz, ADD COLUMN usage_quantity integer;
+  CREATE TABLE subscription_usage (
+    id uuid PRIMARY KEY, merchant_id uuid NOT NULL, subscription_id uuid NOT NULL,
+    period_number integer NOT NULL CHECK (period_number >= 0), quantity integer NOT NULL CHECK (quantity > 0),
+    request_key text NOT NULL, recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    FOREIGN KEY (merchant_id, subscription_id) REFERENCES subscriptions (merchant_id, id) ON DELETE CASCADE,
+    UNIQUE (merchant_id, subscription_id, request_key)
+  );
+  CREATE INDEX subscription_usage_period ON subscription_usage (merchant_id, subscription_id, period_number, recorded_at DESC, id DESC);
+  CREATE TABLE metered_invoice_details (
+    merchant_id uuid NOT NULL, charge_id uuid NOT NULL, quantity integer NOT NULL CHECK (quantity >= 0),
+    unit_amount_cents integer NOT NULL CHECK (unit_amount_cents > 0),
+    period_start timestamptz NOT NULL, period_end timestamptz NOT NULL CHECK (period_end > period_start),
+    PRIMARY KEY (merchant_id, charge_id),
+    FOREIGN KEY (merchant_id, charge_id) REFERENCES charges (merchant_id, id)
+  );
+  ` },
+  { version: 1033, sql: `
+  CREATE TABLE catalog_payment_links (
+    id uuid PRIMARY KEY, merchant_id uuid NOT NULL REFERENCES merchants,
+    name text NOT NULL, method text NOT NULL CHECK (method IN ('CARD','PIX')),
+    line_items jsonb NOT NULL, inventory_limit integer NOT NULL CHECK (inventory_limit > 0),
+    remaining integer NOT NULL CHECK (remaining >= 0 AND remaining <= inventory_limit),
+    request_key text NOT NULL, request_hash text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp(), archived_at timestamptz,
+    UNIQUE (merchant_id, id), UNIQUE (merchant_id, request_key)
+  );
+  CREATE INDEX catalog_payment_links_merchant_created ON catalog_payment_links (merchant_id, created_at DESC, id DESC);
+  CREATE TABLE catalog_link_reservations (
+    merchant_id uuid NOT NULL, link_id uuid NOT NULL, charge_id uuid NOT NULL,
+    request_key uuid NOT NULL, expires_at timestamptz NOT NULL DEFAULT clock_timestamp() + interval '30 minutes', released_at timestamptz,
+    PRIMARY KEY (merchant_id, charge_id), UNIQUE (merchant_id, link_id, request_key),
+    FOREIGN KEY (merchant_id, link_id) REFERENCES catalog_payment_links (merchant_id, id),
+    FOREIGN KEY (merchant_id, charge_id) REFERENCES charges (merchant_id, id)
+  );
+  CREATE INDEX catalog_link_reservations_expiry ON catalog_link_reservations (expires_at, charge_id) WHERE released_at IS NULL;
+  CREATE FUNCTION restore_catalog_link_inventory() RETURNS trigger LANGUAGE plpgsql AS $inventory$
+  BEGIN
+    WITH released AS (
+      UPDATE catalog_link_reservations SET released_at = clock_timestamp()
+      WHERE merchant_id = NEW.merchant_id AND charge_id = NEW.id AND released_at IS NULL RETURNING merchant_id, link_id
+    )
+    UPDATE catalog_payment_links l SET remaining = remaining + 1 FROM released r
+    WHERE l.merchant_id = r.merchant_id AND l.id = r.link_id;
+    RETURN NEW;
+  END;
+  $inventory$;
+  CREATE TRIGGER restore_catalog_link_inventory AFTER UPDATE OF status ON charges FOR EACH ROW
+    WHEN (NEW.status IN ('declined', 'expired') AND OLD.status IS DISTINCT FROM NEW.status)
+    EXECUTE FUNCTION restore_catalog_link_inventory();
+  ` },
+  { version: 1034, sql: `
+  CREATE TABLE subscription_plan_changes (
+    merchant_id uuid NOT NULL, id uuid NOT NULL, subscription_id uuid NOT NULL,
+    period_number integer NOT NULL CHECK (period_number > 0),
+    source_plan_id uuid NOT NULL, target_plan_id uuid NOT NULL CHECK (source_plan_id <> target_plan_id),
+    request_key text NOT NULL, preview_token text NOT NULL,
+    period_start timestamptz NOT NULL, period_end timestamptz NOT NULL,
+    effective_at timestamptz NOT NULL CHECK (effective_at >= period_start AND effective_at < period_end),
+    adjustment_cents integer NOT NULL, charge_id uuid, credit_note_id uuid,
+    CHECK ((adjustment_cents > 0) = (charge_id IS NOT NULL)),
+    CHECK ((adjustment_cents < 0) = (credit_note_id IS NOT NULL)),
+    PRIMARY KEY (merchant_id, id),
+    UNIQUE (merchant_id, subscription_id, request_key),
+    UNIQUE (merchant_id, subscription_id, period_number),
+    FOREIGN KEY (merchant_id, subscription_id) REFERENCES subscriptions (merchant_id, id),
+    FOREIGN KEY (merchant_id, source_plan_id) REFERENCES plans (merchant_id, id),
+    FOREIGN KEY (merchant_id, target_plan_id) REFERENCES plans (merchant_id, id),
+    FOREIGN KEY (merchant_id, charge_id) REFERENCES charges (merchant_id, id),
+    FOREIGN KEY (merchant_id, credit_note_id) REFERENCES credit_notes (merchant_id, id)
+  );
+  ` },
+  { version: 1035, sql: `
+  CREATE TABLE sandbox_test_clocks (
+    merchant_id uuid PRIMARY KEY REFERENCES merchants(id),
+    frozen_at timestamptz NOT NULL
+  );
+  CREATE FUNCTION sandbox_billing_now(merchant uuid) RETURNS timestamptz
+  LANGUAGE sql STABLE STRICT AS $clock$
+    SELECT COALESCE((SELECT frozen_at FROM sandbox_test_clocks WHERE merchant_id = merchant), transaction_timestamp());
+  $clock$;
+  ` },
+  { version: 1036, sql: `
+  CREATE TABLE custom_team_roles (
+    merchant_id uuid NOT NULL REFERENCES merchants ON DELETE CASCADE,
+    id uuid NOT NULL, name text NOT NULL,
+    permissions text[] NOT NULL CHECK (cardinality(permissions) > 0
+      AND permissions <@ ARRAY['customers:create','catalog:edit','plans:create','subscriptions:manage']::text[]),
+    PRIMARY KEY (merchant_id, id)
+  );
+  CREATE UNIQUE INDEX custom_team_role_name ON custom_team_roles (merchant_id, lower(name));
+  ALTER TABLE merchant_members ADD COLUMN custom_role_id uuid,
+    ADD CHECK (custom_role_id IS NULL OR role = 'viewer'),
+    ADD FOREIGN KEY (merchant_id, custom_role_id) REFERENCES custom_team_roles (merchant_id, id);
+  ` },
+  { version: 1037, sql: `
+  ALTER TABLE customers ADD COLUMN anonymized_at timestamptz;
+  ` },
+  { version: 1038, sql: `
+  CREATE TABLE sandbox_bank_accounts (
+    merchant_id uuid NOT NULL REFERENCES merchants,
+    id uuid NOT NULL,
+    fixture text NOT NULL CHECK (fixture IN ('checking', 'savings')),
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (merchant_id, id), UNIQUE (merchant_id, fixture)
+  );
+  CREATE TABLE sandbox_payout_schedules (
+    merchant_id uuid PRIMARY KEY REFERENCES merchants,
+    bank_account_id uuid,
+    cadence text NOT NULL CHECK (cadence IN ('manual', 'daily', 'weekly')),
+    minimum_balance_cents integer NOT NULL CHECK (minimum_balance_cents BETWEEN 0 AND 100000000),
+    next_at timestamptz,
+    CHECK ((cadence = 'manual') = (next_at IS NULL)),
+    CHECK (cadence = 'manual' OR bank_account_id IS NOT NULL),
+    FOREIGN KEY (merchant_id, bank_account_id) REFERENCES sandbox_bank_accounts (merchant_id, id)
+  );
+  CREATE INDEX sandbox_payout_schedules_due ON sandbox_payout_schedules (next_at, merchant_id) WHERE next_at IS NOT NULL;
+  ALTER TABLE payouts ADD COLUMN bank_account_id uuid, ADD FOREIGN KEY (merchant_id, bank_account_id)
+    REFERENCES sandbox_bank_accounts (merchant_id, id);
+  ` },
+  { version: 1039, sql: `
+  CREATE TABLE sandbox_onboarding (
+    merchant_id uuid PRIMARY KEY REFERENCES merchants ON DELETE CASCADE,
+    completed_steps text[] NOT NULL CHECK (completed_steps <@ ARRAY['business_profile', 'test_identity', 'sandbox_terms']::text[]),
+    verified_at timestamptz,
+    CHECK (verified_at IS NULL OR completed_steps @> ARRAY['business_profile', 'test_identity', 'sandbox_terms']::text[])
+  );
+  CREATE INDEX payouts_merchant_created ON payouts (merchant_id, created_at);
+  ` },
+  { version: 1040, sql: `
+  UPDATE subscription_periods p SET period_end =
+    ((s.billing_anchor AT TIME ZONE 'UTC') + (p.period_number + 1) * ('1 ' || plan.interval)::interval) AT TIME ZONE 'UTC'
+  FROM subscriptions s JOIN plans plan ON plan.merchant_id = s.merchant_id AND plan.id = s.plan_id
+  WHERE s.merchant_id = p.merchant_id AND s.id = p.subscription_id AND p.period_end IS NULL;
+  ` },
+  { version: 1041, sql: `
+  CREATE TABLE dashboard_saved_views (
+    merchant_id uuid NOT NULL, user_id uuid NOT NULL, id uuid NOT NULL,
+    screen text NOT NULL CHECK (screen IN ('charges', 'customers')),
+    name text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 64),
+    filters jsonb NOT NULL CHECK (jsonb_typeof(filters) = 'object'),
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (merchant_id, user_id, id),
+    UNIQUE (merchant_id, user_id, screen, name),
+    FOREIGN KEY (merchant_id, user_id) REFERENCES merchant_members ON DELETE CASCADE
+  );
+  ` },
+  { version: 1042, sql: `
+  ALTER TABLE charges ADD COLUMN checkout_challenge text,
+    ADD CHECK (checkout_challenge IS NULL OR
+      (provider = 'sandbox' AND method = 'CARD' AND checkout_challenge IN ('pending', 'succeeded', 'failed', 'abandoned')));
+  ` },
+  { version: 1043, sql: `
+  CREATE TABLE checkout_recovery (
+    charge_id uuid PRIMARY KEY,
+    merchant_id uuid NOT NULL, customer_id uuid NOT NULL,
+    opted_in_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    FOREIGN KEY (merchant_id, charge_id) REFERENCES charges (merchant_id, id) ON DELETE CASCADE,
+    FOREIGN KEY (merchant_id, customer_id) REFERENCES customers (merchant_id, id) ON DELETE CASCADE
+  );
+  CREATE INDEX checkout_recovery_limit ON checkout_recovery (merchant_id, customer_id, opted_in_at DESC);
+  CREATE TABLE checkout_recovery_unsubscribes (
+    merchant_id uuid NOT NULL, customer_id uuid NOT NULL,
+    PRIMARY KEY (merchant_id, customer_id),
+    FOREIGN KEY (merchant_id, customer_id) REFERENCES customers (merchant_id, id) ON DELETE CASCADE
+  );
+  ALTER TABLE email_outbox ADD COLUMN checkout_recovery_id uuid REFERENCES checkout_recovery ON DELETE CASCADE;
+  ` },
+  { version: 1044, sql: `
+  ALTER TABLE api_keys ADD COLUMN ip_allowlist cidr[] NOT NULL DEFAULT '{}',
+    ADD CHECK (cardinality(ip_allowlist) <= 20 AND array_position(ip_allowlist, NULL) IS NULL);
+  ` },
+  { version: 1045, sql: `
+  CREATE TABLE webhook_test_requests (
+    merchant_id uuid NOT NULL REFERENCES merchants ON DELETE CASCADE,
+    request_key text NOT NULL, endpoint_id uuid NOT NULL REFERENCES webhook_endpoints ON DELETE CASCADE,
+    event_type text NOT NULL, result jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (merchant_id, request_key)
+  );
+  CREATE INDEX webhook_test_requests_recent ON webhook_test_requests (merchant_id, created_at DESC);
+  ` },
+  { version: 1046, sql: `
+  ALTER TABLE saved_cards ADD COLUMN replaces_id uuid,
+    ADD UNIQUE (merchant_id, replaces_id),
+    ADD FOREIGN KEY (merchant_id, replaces_id) REFERENCES saved_cards (merchant_id, id);
+  CREATE TABLE customer_billing_details (
+    merchant_id uuid NOT NULL, customer_id uuid NOT NULL, billing_name text NOT NULL, billing_address text NOT NULL,
+    PRIMARY KEY (merchant_id, customer_id),
+    FOREIGN KEY (merchant_id, customer_id) REFERENCES customers (merchant_id, id) ON DELETE CASCADE,
+    CHECK (char_length(billing_name) BETWEEN 1 AND 120 AND char_length(billing_address) BETWEEN 1 AND 500)
+  );
+  ` },
+  { version: 1047, sql: `
+  ALTER TABLE merchants ADD COLUMN refund_approval_threshold_cents integer
+    CHECK (refund_approval_threshold_cents BETWEEN 1 AND 100000000);
+  ALTER TABLE refunds DROP CONSTRAINT refunds_status_check,
+    ADD CHECK (status IN ('pending','approved','failed','awaiting_approval','rejected')),
+    ADD COLUMN reason text CHECK (reason IN ('duplicate','requested_by_customer','service_issue','other')),
+    ADD COLUMN requested_by uuid,
+    ADD COLUMN decided_by uuid,
+    ADD CHECK (status NOT IN ('awaiting_approval','rejected') OR requested_by IS NOT NULL),
+    ADD CHECK (decided_by IS NULL OR decided_by <> requested_by);
+  ` },
+  { version: 1048, sql: `
+  ALTER TABLE subscriptions ADD COLUMN paused_at timestamptz, ADD COLUMN resume_at timestamptz,
+    ADD CHECK (resume_at IS NULL OR (paused_at IS NOT NULL AND resume_at > paused_at)),
+    ADD CHECK (paused_at IS NULL OR (status = 'active' AND next_bill_at IS NOT NULL AND NOT cancel_at_period_end));
+  CREATE INDEX subscriptions_resume_due ON subscriptions (resume_at) WHERE resume_at IS NOT NULL;
+  CREATE TABLE subscription_pause_requests (
+    merchant_id uuid NOT NULL, subscription_id uuid NOT NULL, request_key text NOT NULL,
+    fingerprint text NOT NULL, response jsonb NOT NULL,
+    PRIMARY KEY (merchant_id, subscription_id, request_key),
+    FOREIGN KEY (merchant_id, subscription_id) REFERENCES subscriptions (merchant_id, id) ON DELETE CASCADE
+  );
+  ` },
+  { version: 1049, sql: `
+  ALTER TABLE customers ADD COLUMN tax_id text CHECK (tax_id ~ '^([0-9]{11}|[0-9A-Z]{12}[0-9]{2})$'),
+    ADD CHECK (anonymized_at IS NULL OR tax_id IS NULL);
+  ` },
+  { version: 1050, sql: `
+  ALTER TABLE charges ADD COLUMN tags text[] NOT NULL DEFAULT '{}',
+    ADD CHECK (cardinality(tags) <= 20 AND array_position(tags, NULL) IS NULL);
+  CREATE TABLE charge_refund_batches (
+    merchant_id uuid NOT NULL REFERENCES merchants ON DELETE CASCADE, id uuid NOT NULL,
+    request_key text NOT NULL, fingerprint text NOT NULL, result jsonb,
+    PRIMARY KEY (merchant_id, id), UNIQUE (merchant_id, request_key)
+  );
+  ` },
+  { version: 1051, sql: `
+  ALTER TABLE charges ADD COLUMN metadata jsonb NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(metadata) = 'object');
+  ALTER TABLE customers ADD COLUMN tags text[] NOT NULL DEFAULT '{}',
+    ADD COLUMN metadata jsonb NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(metadata) = 'object'),
+    ADD CHECK (cardinality(tags) <= 20 AND array_position(tags, NULL) IS NULL),
+    ADD CHECK (anonymized_at IS NULL OR (tags = '{}' AND metadata = '{}'));
+  CREATE INDEX charges_tags_gin ON charges USING gin (tags) WHERE kind = 'charge';
+  CREATE INDEX customers_tags_gin ON customers USING gin (tags);
+  ` },
+  { version: 1052, sql: `
+  ALTER TABLE plans ADD COLUMN trial_reminder_days integer CHECK (trial_reminder_days BETWEEN 1 AND trial_days);
+  UPDATE plans SET trial_reminder_days = LEAST(3, trial_days) WHERE trial_days > 0;
+  ALTER TABLE subscriptions ADD COLUMN trial_ends_at timestamptz;
+  UPDATE subscriptions s SET trial_ends_at = s.billing_anchor
+    FROM plans p WHERE (p.merchant_id, p.id) = (s.merchant_id, s.plan_id)
+      AND p.trial_days > 0 AND s.period_number = 0;
+  CREATE INDEX subscriptions_trial_end ON subscriptions (trial_ends_at, id)
+    WHERE trial_ends_at IS NOT NULL AND period_number = 0 AND NOT cancel_at_period_end;
+  ALTER TABLE email_outbox ADD COLUMN trial_subscription_id uuid,
+    ADD FOREIGN KEY (merchant_id, trial_subscription_id) REFERENCES subscriptions (merchant_id, id) ON DELETE CASCADE;
+  ` },
+  { version: 1053, sql: `
+  CREATE TABLE merchant_dunning (
+    merchant_id uuid PRIMARY KEY REFERENCES merchants ON DELETE CASCADE,
+    retry_hours integer[] NOT NULL CHECK (cardinality(retry_hours) <= 10 AND array_position(retry_hours, NULL) IS NULL
+      AND 1 <= ALL(retry_hours) AND 720 >= ALL(retry_hours)),
+    grace_hours integer NOT NULL CHECK (grace_hours BETWEEN 1 AND 720)
+  );
+  ALTER TABLE subscriptions ADD COLUMN dunning_intervals integer[];
+  UPDATE subscriptions SET dunning_intervals = ARRAY[24, 48, 48, 48] WHERE dunning_at IS NOT NULL;
+  ` },
+  { version: 1054, sql: `
+  CREATE TABLE merchant_billing_emails (
+    merchant_id uuid NOT NULL REFERENCES merchants ON DELETE CASCADE,
+    kind text NOT NULL CHECK (kind IN ('receipt', 'invoice')),
+    subject text NOT NULL CHECK (char_length(subject) BETWEEN 1 AND 160),
+    intro text NOT NULL CHECK (char_length(intro) <= 1500),
+    footer text NOT NULL CHECK (char_length(footer) <= 1000),
+    PRIMARY KEY (merchant_id, kind)
+  );
+  ` },
+  { version: 1055, sql: `
+  ALTER TABLE webhook_endpoints
+    ADD COLUMN failure_limit integer NOT NULL DEFAULT 10 CHECK (failure_limit BETWEEN 1 AND 100),
+    ADD COLUMN consecutive_failures integer NOT NULL DEFAULT 0 CHECK (consecutive_failures >= 0),
+    ADD COLUMN auto_disabled boolean NOT NULL DEFAULT false CHECK (NOT auto_disabled OR disabled_at IS NOT NULL);
+  ` },
 ];

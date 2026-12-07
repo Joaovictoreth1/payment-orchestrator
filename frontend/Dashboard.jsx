@@ -3,31 +3,42 @@ import { createElement, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { api, loadScreen } from './dashboard-api.jsx';
 import { ApiReference } from './dashboard-api-reference.jsx';
+import { Catalog } from './dashboard-catalog.jsx';
+import { CsvExports } from './dashboard-csv-exports.jsx';
 import { CustomerDetails, Customers } from './dashboard-customers.jsx';
 import { CouponForm, Coupons } from './dashboard-coupons.jsx';
 import { emptyFilters, readDashboardUrl, validateAccess, writeDashboardUrl } from './dashboard-data.ts';
 import { TwoFactor } from './dashboard-2fa.jsx';
 import { FieldError, fieldErrorProps, focusInvalid, Skeleton, ToastStack } from './dashboard-feedback.jsx';
-import { Deliveries, Integrations, Payload } from './dashboard-integrations.jsx';
+import { ApiKeyUsage, ApiRequestLogs, Deliveries, Integrations, Payload } from './dashboard-integrations.jsx';
 import { Branding, Disputes, Ledger, Recipients } from './dashboard-ledger.jsx';
+import { Notifications } from './dashboard-notifications.jsx';
 import { Overview } from './dashboard-overview.jsx';
 import { Revenue } from './dashboard-revenue.jsx';
-import { PaymentDetails, PaymentForm, Payments, RefundForm } from './dashboard-payments.jsx';
+import { BulkCharges, PaymentDetails, PaymentForm, Payments, RefundForm } from './dashboard-payments.jsx';
+import { MetadataForm } from './dashboard-record-metadata.jsx';
 import { Quickstart } from './dashboard-quickstart.jsx';
+import { QuoteBilling } from './dashboard-quote-billing.jsx';
 import { RiskRules } from './dashboard-risk.jsx';
 import { SearchPalette, searchLabels } from './dashboard-search.jsx';
-import { Billing, BillingForm } from './dashboard-subscriptions.jsx';
-import { AuditLog, InviteAccess, RoleSelect, roles, Team } from './dashboard-team.jsx';
+import { Billing, BillingForm, ChangePlan, PauseBilling, UsageRecords } from './dashboard-subscriptions.jsx';
+import { SandboxClock } from './dashboard-test-clock.jsx';
+import { SandboxOnboarding } from './dashboard-onboarding.jsx';
+import { DunningSettings } from './dashboard-dunning.jsx';
+import { BillingEmailSettings } from './dashboard-billing-emails.jsx';
+import { SavedViews } from './dashboard-saved-views.jsx';
+import { AuditLog, CustomRoleForm, InviteAccess, RoleSelect, roles, Team, TeamActivity } from './dashboard-team.jsx';
 import './dashboard.css';
 
 const navigation = [
   [message('OPERATIONS'), [['overview', message('Overview'), 'grid'], ['revenue', message('Revenue'), 'grid'], ['charges', message('Payments'), 'wallet'], ['payment-links', message('Payment links'), 'link'], ['customers', message('Customers'), 'people'],
-    ['plans', message('Plans'), 'list'], ['subscriptions', message('Subscriptions'), 'wallet'], ['coupons', message('Coupons'), 'list'],
+    ['catalog', message('Catalog'), 'list'], ['quotes', message('Quotes and credits'), 'list'], ['plans', message('Plans'), 'list'], ['subscriptions', message('Subscriptions'), 'wallet'], ['coupons', message('Coupons'), 'list'],
     ['ledger', message('Balance and statement'), 'wallet'], ['recipients', message('Recipients'), 'people'], ['disputes', message('Disputes'), 'list'], ['risk-rules', message('Risk'), 'list']]],
   [message('DEVELOPER'), [['quickstart', message('Quickstart'), 'start'], ['api-reference', message('API reference'), 'start'], ['api-keys', message('API keys'), 'key'],
-    ['webhook-endpoints', 'Webhooks', 'webhook'], ['webhook-deliveries', message('Deliveries'), 'list']]],
-  [message('TEAM'), [['members', message('Team'), 'people'], ['audit-log', message('Audit log'), 'list']]],
-  [message('PREFERENCES'), [['settings', message('Settings'), 'settings'], ['branding', message('Checkout branding'), 'settings']]],
+    ['webhook-endpoints', 'Webhooks', 'webhook'], ['webhook-deliveries', message('Event explorer'), 'list'],
+    ['api-request-logs', message('API request log'), 'list'], ['csv-exports', message('Scheduled CSV exports'), 'list']]],
+  [message('TEAM'), [['members', message('Team'), 'people'], ['team-activity', message('Team activity'), 'list'], ['audit-log', message('Audit log'), 'list']]],
+  [message('PREFERENCES'), [['notifications', message('Notifications'), 'list'], ['settings', message('Settings'), 'settings'], ['branding', message('Checkout branding'), 'settings']]],
 ];
 const labels = Object.fromEntries(navigation.flatMap(([, items]) => items.map(([key, label]) => [key, label])));
 
@@ -156,10 +167,13 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
   const [view, setView] = useState(stateFromLocation);
   const { screen, selected } = view;
   const canWrite = merchant.role !== 'viewer';
+  const can = (permission) => canWrite || merchant.permissions?.includes(permission);
   const owner = merchant.role === 'owner';
-  const accessible = (entry) => (!['members', 'branding'].includes(entry) || owner) && (!['audit-log', 'risk-rules'].includes(entry) || canWrite);
+  const accessible = (entry) => (!['members', 'branding'].includes(entry) || owner)
+    && (!['team-activity', 'audit-log', 'risk-rules', 'api-request-logs', 'csv-exports'].includes(entry) || canWrite);
   const [mobile, setMobile] = useState(false);
   const [revision, setRevision] = useState(0);
+  const [overviewRange, setOverviewRange] = useState('');
   const [result, setResult] = useState(null);
   const [modal, setModal] = useState(null);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -191,15 +205,16 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
     return () => window.removeEventListener('popstate', restore);
   }, []);
   useEffect(() => {
-    if ((['members', 'branding'].includes(screen) && merchant.role !== 'owner') || (['audit-log', 'risk-rules'].includes(screen) && merchant.role === 'viewer')) return;
+    if ((['members', 'branding'].includes(screen) && merchant.role !== 'owner')
+      || (['team-activity', 'audit-log', 'risk-rules', 'api-request-logs', 'csv-exports'].includes(screen) && merchant.role === 'viewer')) return;
     const controller = new AbortController();
-    loadScreen(screen, controller.signal).then((data) => {
+    loadScreen(screen, controller.signal, overviewRange).then((data) => {
       if (!controller.signal.aborted) setResult({ screen, data });
     }).catch((failure) => {
       if (!controller.signal.aborted) setResult({ screen, error: failure.message });
     });
     return () => controller.abort();
-  }, [screen, revision, merchant.role]);
+  }, [screen, revision, merchant.role, overviewRange]);
   useEffect(() => {
     if (!selected) return;
     const controller = new AbortController();
@@ -241,10 +256,23 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
     heading.current?.focus();
   }
   function reload() { setRevision((value) => value + 1); }
+  function savedViews(filters, apply) {
+    return <SavedViews screen={screen} views={data.views} filters={filters} apply={apply} busy={busy}
+      save={(input) => run(async () => {
+        const item = await write('saved-views', { method: 'POST', data: input });
+        reload();
+        return item;
+      })}
+      remove={(id) => run(async () => {
+        await write(`saved-views/${id}`, { method: 'DELETE' });
+        reload();
+      })} />;
+  }
   function show(value) { setError(''); setModal(value); }
+  function editMetadata(row) { show({ kind: 'metadata', row, title: message('Edit tags and metadata') }); }
   async function run(action) {
     setBusy(true); setError('');
-    try { await action(); } catch (failure) {
+    try { return await action(); } catch (failure) {
       if (failure.code === 'merchant_context_changed') location.replace('/app');
       else setError(failure.message);
     } finally { setBusy(false); }
@@ -282,32 +310,37 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
       const scopes = fields.getAll('scope');
       if (keys && !scopes.length) throw new Error(message('Select at least one permission.'));
       const date = fields.get('expires_at');
-      const form = keys ? { name: fields.get('name'), scopes, ...(date ? { expires_at: new Date(date).toISOString() } : {}) }
+      const form = keys ? { name: fields.get('name'), scopes, ip_allowlist: keyNetworks(fields), ...(date ? { expires_at: new Date(date).toISOString() } : {}) }
         : { url: fields.get('url') };
       const row = await write(screen, { method: 'POST', data: form });
       setModal({ kind: 'secret', title: screen === 'api-keys' ? message('Your new API key') : message('Your signing secret'), secret: row.key ?? row.secret });
       reload();
     });
   }
+  function keyNetworks(fields) {
+    return String(fields.get('ip_allowlist') ?? '').split(/[\n,]+/).map((value) => value.trim()).filter(Boolean);
+  }
   function submitCustomer(event) {
     event.preventDefault();
     const form = Object.fromEntries(new FormData(event.currentTarget));
     if (!form.document.trim()) delete form.document;
+    if (!form.tax_id.trim()) delete form.tax_id;
     void run(async () => {
       const customer = await write('customers', { method: 'POST', data: form });
       show(null); openRecord(customer); reload(); notify(message('Customer added.'));
     });
   }
-  function submitRefund(row, amount) {
+  function submitRefund(row, amount, reason) {
     const path = `charges/${row.id}/refunds`;
-    const fingerprint = JSON.stringify([path, amount]);
+    const fingerprint = JSON.stringify([path, amount, reason]);
     const key = retry.current.get(fingerprint) ?? crypto.randomUUID();
     retry.current.set(fingerprint, key);
     void run(async () => {
-      const refund = await write(path, { method: 'POST', key, data: amount === undefined ? {} : { amount_cents: amount } });
-      if (refund.status !== 'pending') retry.current.delete(fingerprint);
+      const refund = await write(path, { method: 'POST', key, data: { amount_cents: amount, reason: reason || undefined } });
+      if (refund.status !== 'pending' && refund.status !== 'awaiting_approval') retry.current.delete(fingerprint);
       show(null); reload();
       notify(({ approved: message('Refund approved.'), pending: message('Refund pending with the provider. Do not submit another request for this payment.'),
+        awaiting_approval: message('Refund submitted for a second approval.'), rejected: message('Refund rejected.'),
         failed: message('The provider declined the refund.') })[refund.status]);
     });
   }
@@ -329,7 +362,8 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
         const invite = await write('invites', { method: 'POST', data });
         show({ kind: 'invite-url', title: message('Invitation link'), invite });
       } else {
-        await write(`members/${modal.row.id}`, { method: 'PATCH', data });
+        const assignment = roles[data.role] ? data : { role: 'viewer', custom_role_id: data.role };
+        await write(`members/${modal.row.id}`, { method: 'PATCH', data: assignment });
         show(null); reload(); notify(message('Access updated.'));
         if (modal.row.id === merchant.user_id && data.role !== merchant.role) await refreshAccount();
       }
@@ -381,16 +415,32 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
         {!accessible(screen) && <p className="notice error" role="alert">{message('You do not have access to this section.')}</p>}
         {!current && accessible(screen) && createElement(Skeleton, { overview: screen === 'overview' })}
         {current?.error && <p className="notice error" role="alert">{message('Could not load this section.') + " "}{current.error}{" " + message('Try refreshing.')}</p>}
-        {data && screen === 'overview' && createElement(Overview, { data, language, onCharges: () => go('charges'), onCreate: canWrite ? () => createPayment('charges') : null })}
+        {data && screen === 'overview' && createElement(Overview, { data, language, onCharges: () => go('charges'),
+          onRange: (range) => setOverviewRange(range ? '?' + new URLSearchParams(range) : ''),
+          onCreate: canWrite ? () => createPayment('charges') : null })}
         {data && screen === 'revenue' && createElement(Revenue, { data, language })}
         {data && ['charges', 'payment-links'].includes(screen) && createElement(Payments, { key: screen, data, screen, copy, open: openRecord, onCreate: canWrite ? () => createPayment(screen) : null,
+          onBulk: canWrite && screen === 'charges' ? (action, ids) => show({ kind: 'bulk-charges', action, ids,
+            title: action === 'refunds' ? message('Refund selected') : message('Tag selected') }) : null,
           filters: view.filters, index: view.page,
           onFilter: (key, value) => navigate((current) => current.screen === screen
             ? { ...current, filters: { ...current.filters, [key]: value }, page: 0 } : current),
           onPage: (page) => navigate((current) => ({ ...current, page }), true),
           onReset: () => navigate((current) => ({ ...current, filters: emptyFilters, page: 0 })),
+          savedViews: screen === 'charges' ? (filters, sync) => savedViews(filters, (saved) => {
+            sync(saved);
+            navigate((current) => ({ ...current, filters: { ...emptyFilters, ...saved }, page: 0 }), true);
+          }) : null,
         })}
-        {data && ['api-keys', 'webhook-endpoints'].includes(screen) && createElement(Integrations, { data, screen,
+        {data && ['api-keys', 'webhook-endpoints'].includes(screen) && createElement(Integrations, { data, screen, busy,
+          onUsage: canWrite ? (row) => show({ kind: 'key-usage', title: message('API key usage'), row }) : null,
+          onNetworks: canWrite ? (row) => show({ kind: 'key-networks', title: message('API key IP allowlist'), row }) : null,
+          onWebhookTest: canWrite ? (row) => show({ kind: 'webhook-test', title: message('Webhook test console'), row }) : null,
+          onWebhookSettings: canWrite ? (row) => show({ kind: 'webhook-settings', title: message('Webhook settings'), row }) : null,
+          onReEnable: canWrite ? (row) => run(async () => {
+            await write(`webhook-endpoints/${row.id}/re-enable`, { method: 'POST' });
+            reload(); notify(message('Webhook endpoint re-enabled.'));
+          }) : null,
           onCreate: canWrite ? () => show({ kind: 'integration', title: keys ? message('New API key') : message('New endpoint') }) : null,
           onRemove: canWrite ? (row) => show({ kind: 'confirm', title: keys ? message('Revoke key?') : message('Disable endpoint?'), row }) : null, onDeliveries: () => go('webhook-deliveries') })}
         {data && screen === 'webhook-deliveries' && createElement(Deliveries, { data, busy, open: (row) => show({ kind: 'payload', title: message('Delivery payload'), row }),
@@ -398,11 +448,34 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
             await write(`webhook-deliveries/${row.id}/resend`, { method: 'POST' });
             reload(); notify(message('Retry scheduled. The original record was preserved.'));
           }) : null })}
-        {data && screen === 'customers' && createElement(Customers, { data, open: openRecord, onCreate: canWrite ? () => show({ kind: 'customer', title: message('New customer') }) : null })}
+        {data && screen === 'api-request-logs' && canWrite && createElement(ApiRequestLogs, { data })}
+        {data && screen === 'csv-exports' && canWrite && createElement(CsvExports, { data, busy,
+          onSave: (settings, key) => run(async () => {
+            await write('csv-schedules', { method: 'POST', data: settings, key });
+            reload();
+            return true;
+          }),
+          onDisable: (id) => run(async () => {
+            await write(`csv-schedules/${id}`, { method: 'DELETE' });
+            reload();
+          }) })}
+        {data && screen === 'customers' && createElement(Customers, { key: merchant.id, data, open: openRecord, savedViews,
+          onCreate: can('customers:create') ? () => show({ kind: 'customer', title: message('New customer') }) : null })}
         {data && screen === 'coupons' && createElement(Coupons, { data,
           create: canWrite ? () => show({ kind: 'coupon', title: message('New coupon') }) : null,
           edit: canWrite ? (row) => show({ kind: 'coupon', title: message('Edit coupon'), row }) : null })}
         {data && screen === 'ledger' && createElement(Ledger, { data, busy, onPayout: canWrite ? submitPayout : null,
+          onBank: owner ? (fixture) => run(async () => {
+            await write('sandbox-bank-accounts', { method: 'POST', data: { fixture } });
+            reload(); notify(message('Sandbox bank account added.'));
+          }) : null,
+          onPayoutSchedule: owner ? (data) => run(async () => {
+            await write('sandbox-payout-schedule', { method: 'PUT', data });
+            reload(); notify(message('Payout schedule saved.'));
+          }) : null,
+          onSettlement: owner ? (currency) => run(async () => {
+            await write('settlement-settings', { method: 'PUT', data: { currency } }); reload(); notify(message('Settlement currency saved.'));
+          }) : null,
           onReport: canWrite ? (cadence) => run(async () => {
             await write('report-settings', { method: 'PUT', data: { cadence } }); reload(); notify(message('Schedule saved.'));
           }) : null })}
@@ -420,20 +493,98 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
         {data && screen === 'branding' && owner && createElement(Branding, { data, busy, onSave: (data) => run(async () => {
           await write('branding', { method: 'PUT', data }); reload(); notify(message('Checkout branding saved.'));
         }) })}
+        {data && screen === 'catalog' && createElement(Catalog, { data, busy, canWrite, canEditCatalog: can('catalog:edit'),
+          onCreate: (resource, input, key) => run(async () => {
+            await write(resource, { method: 'POST', data: input, key });
+            reload();
+            notify(message('Catalog item created.'));
+            return true;
+          }),
+          onArchive: (resource, id) => run(async () => {
+            await write(`${resource}/${id}`, { method: 'DELETE' });
+            reload();
+            notify(message('Catalog item archived.'));
+          }) })}
+        {data && screen === 'quotes' && <QuoteBilling data={data} busy={busy} canWrite={canWrite}
+          onWrite={(path, input, key) => run(async () => {
+            await write(path, { method: 'POST', data: input, key });
+            reload();
+            return true;
+          })}
+          onCharge={(id) => navigate(() => ({ screen: 'charges', filters: emptyFilters, page: 0, selected: id }), true)} />}
         {data && ['plans', 'subscriptions'].includes(screen) && createElement(Billing, { key: screen, screen, data, busy,
+          onPause: can('subscriptions:manage') ? (row) => show({ kind: 'pause-subscription', title: message('Pause billing'), row }) : null,
+          onResume: can('subscriptions:manage') ? (row) => run(async () => {
+            await write(`subscriptions/${row.id}/resume`, { method: 'POST', key: crypto.randomUUID() });
+            reload(); notify(message('Billing resumed.'));
+          }) : null,
+          onUsage: (row) => show({ kind: 'usage-records', title: message('Usage records'), row }),
+          onChangePlan: can('subscriptions:manage') ? (row) => show({ kind: 'change-plan', title: message('Change plan'), row, plans: data.plans }) : null,
           onCharge: (id) => navigate(() => ({ screen: 'charges', filters: emptyFilters, page: 0, selected: id }), true),
-          onCreate: canWrite ? () => show({ kind: 'billing', title: screen === 'plans' ? message('New plan') : message('New subscription') }) : null,
-          onCancel: canWrite ? (row) => show({ kind: 'cancel-subscription', title: message('Cancel at the end of the period?'), row }) : null })}
+          onCreate: can(screen === 'plans' ? 'plans:create' : 'subscriptions:manage') ?
+            () => show({ kind: 'billing', title: screen === 'plans' ? message('New plan') : message('New subscription') }) : null,
+          onCancel: can('subscriptions:manage') ? (row) => show({ kind: 'cancel-subscription', title: message('Cancel at the end of the period?'), row }) : null })}
         {data && screen === 'members' && owner && createElement(Team, { data, busy,
           onInvite: () => show({ kind: 'invite-member', title: message('Invite member') }),
-          onEdit: (row) => show({ kind: 'edit-member', title: message('Edit access'), row }) })}
+          onEdit: (row) => show({ kind: 'edit-member', title: message('Edit access'), row, customRoles: data.customRoles }),
+          onRole: (row) => show({ kind: 'custom-role', title: row ? message('Edit custom role') : message('New custom role'), row }) })}
         {data && screen === 'audit-log' && canWrite && createElement(AuditLog, { revision })}
+        {data && screen === 'team-activity' && canWrite && createElement(TeamActivity, { data })}
         {data && screen === 'risk-rules' && canWrite && createElement(RiskRules, { data, busy, onSave: (rules) => run(async () => {
           await write('risk-rules', { method: 'PUT', data: { rules } }); reload(); notify(message('Risk rules saved.'));
         }) })}
         {data && screen === 'api-reference' && createElement(ApiReference, { data })}
         {data && screen === 'quickstart' && createElement(Quickstart, { copy })}
-        {data && screen === 'settings' && createElement(Settings, { merchant, theme, setTheme })}
+        {data && screen === 'settings' && <>
+          {createElement(Settings, { merchant, theme, setTheme })}
+          <DunningSettings key={JSON.stringify(data.dunning)} settings={data.dunning} busy={busy} save={owner ? (data) => run(async () => {
+            await write('dunning-settings', { method: 'PUT', data });
+            reload(); notify(message('Retry schedule saved.'));
+          }) : null} />
+          <BillingEmailSettings templates={data.billingEmails} busy={busy} save={owner ? (data) => run(async () => {
+            await write('billing-email-templates', { method: 'PUT', data });
+            reload(); notify(message('Email template saved.'));
+          }) : null} />
+          <section className="panel"><h2>{message('Refund approval')}</h2>
+            <form key={data.refunds.threshold_cents} className="stack" onSubmit={(event) => {
+              event.preventDefault();
+              const value = new FormData(event.currentTarget).get('threshold');
+              void run(async () => {
+                await write('refund-settings', { method: 'PUT', data: { threshold_cents: value === '' ? null : Number(value) } });
+                reload(); notify(message('Refund policy saved.'));
+              });
+            }}>
+              <label>{message('Second approval threshold (BRL cents)')}<input name="threshold" type="number" min="1" max="100000000"
+                defaultValue={data.refunds.threshold_cents ?? ''} disabled={!owner} /></label>
+              <p>{message('Leave blank to disable second approval. Refunds above the threshold need another team member.')}</p>
+              {owner && <button className="primary" disabled={busy}>{message('Save refund policy')}</button>}
+            </form>
+          </section>
+          <SandboxOnboarding onboarding={data.onboarding} currency={data.settlement.currency} busy={busy}
+            save={owner ? (completed_steps) => run(async () => {
+              await write('sandbox-onboarding', { method: 'PUT', data: { completed_steps } });
+              reload(); notify(message('Checklist saved.'));
+            }) : null}
+            verify={owner ? () => run(async () => {
+              await write('sandbox-onboarding', { method: 'POST' });
+              reload(); notify(message('Sandbox verification completed.'));
+            }) : null} />
+          <SandboxClock clock={data.clock} busy={busy} advance={owner ? (frozen_at) => run(async () => {
+            await write('sandbox-test-clock', { method: 'PUT', data: { frozen_at } });
+            reload();
+            notify(message('Sandbox clock advanced.'));
+          }) : null} />
+        </>}
+        {data && screen === 'notifications' && createElement(Notifications, { data, busy, onWebhooks: () => go('webhook-endpoints'),
+          onSave: (settings) => run(async () => {
+            await write('notification-preferences', { method: 'PUT', data: settings });
+            reload();
+            notify(message('Notification preferences saved.'));
+          }),
+          onRead: (id) => run(async () => {
+            await write(`notifications/${id}/read`, { method: 'PUT' });
+            reload();
+          }) })}
         <footer>ORQUESTRADOR <span>·</span>{" " + message('Test environment')}</footer>
       </main>
     </div>
@@ -453,15 +604,62 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
       }))}
     {activeModal && createElement(Dialog, { title: activeModal.title, drawer: ['detail', 'payment', 'payload'].includes(activeModal.kind), onClose: closeModal, busy },
       error && <p role="alert" className="notice error">{error}</p>,
-      activeModal.kind === 'payment' && createElement(PaymentForm, { disabled: busy, onSubmit: submitPayment, customers: data?.customers, recipients: data?.recipients }),
+      activeModal.kind === 'payment' && createElement(PaymentForm, { disabled: busy, onSubmit: submitPayment, customers: data?.customers, recipients: data?.recipients,
+        allowCredit: activeModal.resource === 'charges' }),
+      activeModal.kind === 'bulk-charges' && <BulkCharges action={modal.action} ids={modal.ids} busy={busy} result={modal.result}
+        onSubmit={(data) => run(async () => {
+          const fingerprint = JSON.stringify(['bulk', [...modal.ids].sort(), data.reason ?? null]);
+          const key = modal.action === 'refunds' ? retry.current.get(fingerprint) ?? crypto.randomUUID() : undefined;
+          if (key) retry.current.set(fingerprint, key);
+          const result = await write(`charge-batch-${modal.action}`, { method: 'POST', data, key });
+          reload();
+          if (key) {
+            retry.current.delete(fingerprint);
+            setModal({ ...modal, result: result.items });
+          } else { show(null); notify(message('Tag applied.')); }
+        })} />,
+      activeModal.kind === 'key-usage' && canWrite && <ApiKeyUsage key={modal.row.id} id={modal.row.id} />,
+      activeModal.kind === 'metadata' && <MetadataForm row={modal.row} busy={busy}
+        onSave={(data) => run(async () => {
+          await write(`${screen}/${modal.row.id}/metadata`, { method: 'PUT', data });
+          show(null); reload(); notify(message('Tags and metadata saved.'));
+        })} />,
       activeModal.kind === 'detail' && (selectedDetail?.row ? (screen === 'customers'
         ? createElement(CustomerDetails, { key: selected, row: selectedDetail.row, copy, busy,
-          merchantId: merchant.id, managePortal: canWrite })
-        : createElement(PaymentDetails, { row: selectedDetail.row, copy,
+          onEditMetadata: canWrite && !selectedDetail.row.anonymized_at ? editMetadata : null,
+          onTaxId: canWrite && !selectedDetail.row.anonymized_at ? (tax_id) => run(async () => {
+            await write(`customers/${selected}/tax-id`, { method: 'PUT', data: { tax_id } });
+            reload(); notify(message('Tax ID saved.'));
+          }) : null,
+          merchantId: merchant.id, managePortal: canWrite && !selectedDetail.row.anonymized_at, onCardCharge: reload,
+          onExport: owner ? () => run(async () => {
+            const payload = await write(`customers/${selected}/data-export`);
+            const url = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }));
+            Object.assign(document.createElement('a'), { href: url, download: `customer-${selected}.json` }).click();
+            setTimeout(() => URL.revokeObjectURL(url), 0);
+          }) : null,
+          onAnonymize: owner ? () => run(async () => {
+            await write(`customers/${selected}/anonymize`, { method: 'PUT' });
+            setDetail(null); reload(); notify(message('Customer data anonymized.'));
+          }) : null })
+        : createElement(PaymentDetails, { key: selected, row: selectedDetail.row, copy,
+          onEditMetadata: canWrite && screen === 'charges' ? editMetadata : null,
+          onHostInvoice: canWrite ? (row, setHosted) => run(async () => {
+            const invoice = await write(`invoices/${row.id}/hosted`, { method: 'POST' });
+            const url = new URL(invoice.url);
+            url.searchParams.set('lang', language);
+            setHosted({ ...invoice, url: url.href });
+          }) : null,
           busy, onReview: canWrite ? (row, outcome) => run(async () => {
             await write(`${screen}/${row.id}/review`, { method: 'POST', data: { outcome } }); reload(); notify(message('Review decision recorded.'));
           }) : null,
           onRefund: canWrite ? (row) => show({ kind: 'refund', row, title: message('Refund payment') }) : null,
+          currentUser: merchant.user_id,
+          onRefundDecision: canWrite ? (row, refund, decision) => run(async () => {
+            const result = await write(`charges/${row.id}/refunds/${refund.id}/decision`, { method: 'POST', data: { decision } });
+            reload(); notify(({ approved: message('Refund approved.'), rejected: message('Refund rejected.'),
+              failed: message('The provider declined the refund.'), pending: message('Refund pending with the provider. Do not submit another request for this payment.') })[result.status]);
+          }) : null,
           onDispute: canWrite && screen === 'charges' ? (row) => run(async () => {
             const { status } = await write(`charges/${row.id}/disputes`, { method: 'POST', withStatus: true });
             go('disputes'); reload(); notify(status === 201 ? message('Sandbox dispute opened.') : message('A dispute already exists for this payment.'));
@@ -483,9 +681,33 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
           await write(`subscriptions/${modal.row.id}/cancel`, { method: 'POST' });
           show(null); reload(); notify(message('Cancellation scheduled.'));
         })}>{message('Schedule cancellation')}</button></>,
+      activeModal.kind === 'pause-subscription' && <PauseBilling busy={busy} onSubmit={(data) => run(async () => {
+        await write(`subscriptions/${modal.row.id}/pause`, { method: 'POST', data, key: crypto.randomUUID() });
+        show(null); reload(); notify(message('Billing paused.'));
+      })} />,
+      activeModal.kind === 'change-plan' && <ChangePlan key={modal.row.id} row={modal.row} plans={modal.plans} busy={busy}
+        preview={(plan_id) => run(() => write(`subscriptions/${modal.row.id}/plan-change-preview`, { method: 'POST', data: { plan_id } }))}
+        save={(plan_id, preview_token, key) => run(async () => {
+          const result = await write(`subscriptions/${modal.row.id}/plan-changes`, { method: 'POST', data: { plan_id, preview_token }, key });
+          reload();
+          return result;
+        })}
+        openCharge={(id) => {
+          show(null);
+          navigate(() => ({ screen: 'charges', filters: emptyFilters, page: 0, selected: id }), true);
+        }} />,
+      activeModal.kind === 'usage-records' && <UsageRecords key={modal.row.id} row={modal.row} busy={busy}
+        save={can('subscriptions:manage') ? (path, quantity, key) => run(async () => {
+          await write(path, { method: 'POST', data: { quantity }, key });
+          return true;
+        }) : null} />,
+      activeModal.kind === 'custom-role' && <CustomRoleForm row={modal.row} busy={busy} save={(data) => run(async () => {
+        await write(modal.row ? `custom-roles/${modal.row.id}` : 'custom-roles', { method: modal.row ? 'PUT' : 'POST', data });
+        show(null); reload(); notify(message('Role saved.'));
+      })} />,
       ['invite-member', 'edit-member'].includes(activeModal.kind) && <form className="stack" onSubmit={submitTeam}>
         {modal.kind === 'invite-member' ? <label>{message('Email')}<input name="email" type="email" required maxLength={254} /></label> : <p>{modal.row.email}</p>}
-        {createElement(RoleSelect, { key: modal.row?.id, initial: modal.row?.role })}
+        {createElement(RoleSelect, { key: modal.row?.id, initial: modal.row?.custom_role_id ?? modal.row?.role, customRoles: modal.customRoles })}
         <button className="primary" disabled={busy}>{modal.kind === 'invite-member' ? message('Create invitation') : message('Save role')}</button>
         {modal.kind === 'edit-member' && <button type="button" className="danger" disabled={busy}
           onClick={() => show({ kind: 'remove-member', title: message('Remove member?'), row: modal.row })}>{message('Remove access')}</button>}
@@ -501,19 +723,95 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
         <label>{message('Name')}<input name="name" required maxLength={120} /></label>
         <label>{message('Email')}<input name="email" type="email" required maxLength={254} /></label>
         <label>{message('Document (optional)')}<input name="document" maxLength={40} /></label>
+        <label>{message('CPF or CNPJ (optional)')}<input name="tax_id" maxLength={24} autoComplete="off" /></label>
         <button className="primary" disabled={busy}>{message('Add customer')}</button></form>,
       activeModal.kind === 'payload' && createElement(Payload, { row: modal.row, copy }),
+      activeModal.kind === 'webhook-test' && <form className="stack" onSubmit={(event) => {
+        event.preventDefault();
+        const event_type = new FormData(event.currentTarget).get('event_type').trim();
+        void run(async () => {
+          const result = await write(`webhook-endpoints/${modal.row.id}/test`, {
+            method: 'POST', key: crypto.randomUUID(), data: { event_type },
+          });
+          setModal((current) => current === modal ? { ...current, result } : current);
+        });
+      }}>
+        <p>{message('Send a signed sample without using real payment data or changing the endpoint filters.')}</p>
+        <label>{message('Sample event type')}<input name="event_type" defaultValue="charge.created" maxLength={80} required /></label>
+        <button className="primary" disabled={busy}>{message('Send sample event')}</button>
+        {modal.result && <div role="status">
+          <p>{modal.result.status === null ? message('Connection, DNS, or TLS failure') : `HTTP ${modal.result.status}`}</p>
+          {modal.result.body && <pre className="secret">{modal.result.body}</pre>}
+          {modal.result.truncated && <p>{message('Response preview truncated.')}</p>}
+        </div>}
+      </form>,
+      activeModal.kind === 'webhook-settings' && <>
+        <form className="stack" onSubmit={(event) => {
+          event.preventDefault();
+          const failure_limit = Number(new FormData(event.currentTarget).get('failure_limit'));
+          void run(async () => {
+            await write(`webhook-endpoints/${modal.row.id}/failure-limit`, { method: 'PUT', data: { failure_limit } });
+            show(null); reload(); notify(message('Webhook failure limit saved.'));
+          });
+        }}>
+          <label>{message('Consecutive failure limit')}<input name="failure_limit" type="number" min="1" max="100"
+            defaultValue={modal.row.failure_limit} required /></label>
+          <small>{message('A successful delivery resets the count. Test samples do not count.')}</small>
+          <button className="secondary" disabled={busy}>{message('Save failure limit')}</button>
+        </form>
+        {!modal.row.disabled_at && <><form className="stack" onSubmit={(event) => {
+          event.preventDefault();
+          const types = new FormData(event.currentTarget).get('types').trim().split(/\s+/).filter(Boolean);
+          void run(async () => {
+            await write(`webhook-endpoints/${modal.row.id}/filters`, { method: 'PUT', data: { event_types: types } });
+            show(null); reload(); notify(message('Webhook filters saved.'));
+          });
+        }}>
+          <label>{message('Event types (one per line; blank means all)')}<textarea name="types" defaultValue={modal.row.event_types.join('\n')} /></label>
+          <button className="secondary" disabled={busy}>{message('Save event filters')}</button>
+        </form>
+        <form className="stack" onSubmit={(event) => {
+          event.preventDefault();
+          const overlap = Number(new FormData(event.currentTarget).get('overlap'));
+          void run(async () => {
+            const row = await write(`webhook-endpoints/${modal.row.id}/rotate-secret`, {
+              method: 'POST', data: { overlap_seconds: overlap },
+            });
+            show({ kind: 'secret', title: message('Your signing secret'), secret: row.secret });
+            reload();
+          });
+        }}>
+          <label>{message('Secret overlap (seconds)')}<input name="overlap" type="number" min="60" max="86400" defaultValue="3600" required /></label>
+          <button className="secondary" disabled={busy}>{message('Rotate signing secret')}</button>
+        </form></>}
+      </>,
       activeModal.kind === 'integration' && <form className="stack" onSubmit={submitIntegration}>
         {keys ? <><label>{message('Key name')}<input name="name" required maxLength={80} /></label>
           <fieldset><legend>{message('Permissions')}</legend>{[['read', message('Read')], ['charges:write', message('Payments and links')], ['refunds:write', message('Refunds')],
             ['customers:write', message('Customers')], ['billing:write', message('Plans, subscriptions and coupons')], ['webhooks:read', message('View webhooks')],
-            ['payouts:write', message('Sandbox payouts')], ['disputes:write', message('Sandbox disputes')], ['recipients:write', message('Sandbox recipients')]].map(([scope, label]) =>
+            ['payouts:write', message('Sandbox payouts')], ['disputes:write', message('Sandbox disputes')], ['recipients:write', message('Sandbox recipients')],
+            ['catalog:write', message('Catalog management')]].map(([scope, label]) =>
             <label key={scope}><input type="checkbox" name="scope" value={scope} defaultChecked={scope === 'read'} /> {label}</label>)}</fieldset>
-          <label>{message('Expiration (optional, local time)')}<input type="datetime-local" name="expires_at" /></label></>
+          <label>{message('Expiration (optional, local time)')}<input type="datetime-local" name="expires_at" /></label>
+          <label>{message('IP allowlist (CIDR)')}<textarea name="ip_allowlist" rows="3" maxLength={1000} placeholder="192.0.2.0/24" /></label>
+        </>
           : <label>{message('HTTPS endpoint URL')}<input name="url" type="url" required maxLength={2048} /></label>}
         <button className="primary" disabled={busy}>{keys ? message('Create key') : message('Create endpoint')}</button></form>,
       activeModal.kind === 'secret' && <><p className="info">{message('Save this value now. It cannot be displayed again.')}</p>
         <p><code className="secret">{modal.secret}</code></p><button className="primary" onClick={() => copy(modal.secret)}>{message('Copy secret')}</button></>,
+      activeModal.kind === 'key-networks' && <form className="stack" onSubmit={(event) => {
+        event.preventDefault();
+        const ip_allowlist = keyNetworks(new FormData(event.currentTarget));
+        void run(async () => {
+          await write(`api-keys/${modal.row.id}/ip-allowlist`, { method: 'PUT', data: { ip_allowlist } });
+          show(null); reload(); notify(message('API key allowlist saved.'));
+        });
+      }}>
+        <p>{message('Enter one IPv4 or IPv6 network per line. An empty list allows all networks.')}</p>
+        <label>{message('IP allowlist (CIDR)')}<textarea name="ip_allowlist" defaultValue={modal.row.ip_allowlist.join('\n')}
+          rows="5" maxLength={1000} /></label>
+        <button className="primary" disabled={busy}>{message('Save IP allowlist')}</button>
+      </form>,
       activeModal.kind === 'confirm' && <><p>{message('This action is permanent.') + " "}{keys ? message('The integration will no longer be able to authenticate with this key.') : message('This endpoint will stop receiving new events.')}</p>
         <div className="actions"><button className="secondary" disabled={busy} onClick={() => show(null)}>{message('Cancel')}</button>
           <button className="danger" disabled={busy} onClick={() => run(async () => {
