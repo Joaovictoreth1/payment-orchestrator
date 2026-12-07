@@ -616,4 +616,21 @@ export const migrations = [
   );
   CREATE INDEX notifications_recent ON notifications (merchant_id, user_id, created_at DESC, id DESC);
   ` },
+  { version: 1020, sql: `
+  CREATE TABLE csv_schedules (
+    merchant_id uuid NOT NULL REFERENCES merchants ON DELETE CASCADE, id uuid NOT NULL,
+    request_key text NOT NULL, name text NOT NULL, method text CHECK (method IN ('PIX','CARD','BOLETO')),
+    cadence text NOT NULL CHECK (cadence IN ('daily','weekly')),
+    next_at timestamptz NOT NULL, disabled_at timestamptz,
+    PRIMARY KEY (merchant_id, id), UNIQUE (merchant_id, request_key)
+  );
+  CREATE INDEX csv_schedules_due ON csv_schedules (next_at) WHERE disabled_at IS NULL;
+  CREATE TABLE csv_exports (
+    merchant_id uuid NOT NULL, schedule_id uuid NOT NULL, id uuid NOT NULL, scheduled_at timestamptz NOT NULL,
+    row_count integer NOT NULL CHECK (row_count BETWEEN 0 AND 10000), truncated boolean NOT NULL, content text NOT NULL,
+    PRIMARY KEY (merchant_id, id), UNIQUE (merchant_id, schedule_id, scheduled_at),
+    FOREIGN KEY (merchant_id, schedule_id) REFERENCES csv_schedules ON DELETE CASCADE
+  );
+  CREATE INDEX csv_exports_recent ON csv_exports (merchant_id, scheduled_at DESC, id DESC);
+  ` },
 ];

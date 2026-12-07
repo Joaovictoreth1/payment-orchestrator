@@ -213,6 +213,32 @@ export function openApi() {
   });
   const customerId = { name: 'id', in: 'path', required: true, schema: id };
   const merchantId = { name: 'X-Merchant-Id', in: 'header', required: true, schema: id };
+  const csvFields = { name: text, method: nullable({ enum: ['PIX', 'CARD', 'BOLETO'] }), cadence: { enum: ['daily', 'weekly'] } };
+  const csvSchedule = shape({ id, ...csvFields, next_at: timestamp, disabled_at: nullable(timestamp) });
+  const exportCreated = dashboardOperation('Criar um agendamento CSV', 201, csvSchedule, [merchantId, {
+    name: 'Idempotency-Key', in: 'header', required: true, schema: text,
+  }], shape(csvFields, ['name', 'cadence']));
+  paths['/dashboard/v1/csv-schedules'] = {
+    get: dashboardOperation('Listar os agendamentos CSV', 200, { type: 'array', items: csvSchedule }),
+    post: { ...exportCreated, responses: { ...exportCreated.responses, 200: exportCreated.responses[201] } },
+  };
+  paths['/dashboard/v1/csv-schedules/{id}'] = {
+    delete: dashboardOperation('Desativar um agendamento CSV', 204, null, [customerId, merchantId]),
+  };
+  paths['/dashboard/v1/csv-exports'] = {
+    get: dashboardOperation('Listar arquivos CSV gerados', 200, paged(shape({
+      id, schedule_id: id, scheduled_at: timestamp, row_count: { type: 'integer' }, truncated: { type: 'boolean' },
+    })), [
+      { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100, default: 25 } },
+      { name: 'offset', in: 'query', schema: { type: 'integer', minimum: 0, maximum: 1_000_000, default: 0 } },
+    ]),
+  };
+  const exportFile = dashboardOperation('Baixar arquivo CSV gerado', 200, null, [customerId]);
+  paths['/dashboard/v1/csv-exports/{id}'] = {
+    get: { ...exportFile, responses: { ...exportFile.responses,
+      200: { description: 'Arquivo CSV', content: { 'text/csv': { schema: text } } } },
+    },
+  };
   const settings = shape({ payments: { type: 'boolean' }, billing: { type: 'boolean' }, catalog: { type: 'boolean' } },
     ['payments', 'billing', 'catalog']);
   paths['/dashboard/v1/notification-preferences'] = {

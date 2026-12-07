@@ -9,6 +9,7 @@ import { archiveCatalog, createPrice, createProduct, isCatalogCurrency, listCata
 import { applyResult, createCharge, publicCharge, reviewCharge, type Charge, type Providers } from './charges.ts';
 import { checkoutInput, checkoutLines, checkoutResponse, createCheckoutSession, listCheckoutSessions, readCheckoutSession } from './checkout-sessions.ts';
 import { couponCode, couponFields, saveCoupon } from './coupons.ts';
+import { createSchedule, disableSchedule, downloadExport, listExports, listSchedules } from './csv-exports.ts';
 import { transaction } from './db.ts';
 import { listDisputes, openDispute, updateDispute } from './disputes.ts';
 import { isMailbox } from './email.ts';
@@ -511,6 +512,48 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       return send(res, 200, await reportSettings(db, merchant));
     }
     if (id !== undefined && !uuid.test(id)) throw new ApiError(404, 'Not found');
+    if (auth && !rest.length && (collection === 'csv-schedules' || collection === 'csv-exports')) {
+      if (viewer) throw new ApiError(403, 'Admin or owner role required');
+      if (collection === 'csv-schedules') {
+        if (method === 'GET' && !id) return send(res, 200, (await listSchedules(db, merchant)).rows);
+        if (method === 'POST' && !id) {
+          const key = req.headers['idempotency-key'];
+          if (typeof key !== 'string' || !/^[\w.:-]{1,128}$/.test(key)) throw new ApiError(400, 'Valid Idempotency-Key required');
+          const body = await json(req, ['name', 'method', 'cadence']);
+          const name = string(body.name, 'name', 120).trim();
+          if (!name) throw new ApiError(400, 'Invalid name');
+          const filter = body.method ?? null;
+          const { cadence } = body;
+          if (filter !== null && filter !== 'PIX' && filter !== 'CARD' && filter !== 'BOLETO') throw new ApiError(400, 'Invalid payment method');
+          if (cadence !== 'daily' && cadence !== 'weekly') throw new ApiError(400, 'Invalid export cadence');
+          const result = await transaction(db, async (client) => {
+            await requireIntegrationWriter(client, merchant, auth.user_id);
+            return createSchedule(client, merchant, key, name, filter, cadence, actor);
+          });
+          if (result.error) throw new ApiError(409, 'Idempotency key already used with another request');
+          if (!result.schedule) throw new ApiError(409, 'CSV schedule limit reached');
+          return send(res, result.created ? 201 : 200, result.schedule);
+        }
+        if (method === 'DELETE' && id) {
+          const found = await transaction(db, async (client) => {
+            await requireIntegrationWriter(client, merchant, auth.user_id);
+            return disableSchedule(client, merchant, id, actor);
+          });
+          if (!found) throw new ApiError(404, 'Not found');
+          return send(res, 204, null);
+        }
+      } else if (method === 'GET') {
+        if (id) {
+          const file = await downloadExport(db, merchant, id);
+          if (!file) throw new ApiError(404, 'Not found');
+          res.setHeader('Content-Disposition', `attachment; filename="sandbox-${id}.csv"`);
+          return send(res, 200, file.content, 'text/csv; charset=utf-8');
+        }
+        const paging = page(searchParams);
+        const { rows } = await listExports(db, merchant, paging.limit + 1, paging.offset);
+        return send(res, 200, paginated(rows, paging));
+      }
+    }
     if (auth && resource === 'notification-preferences') {
       if (method === 'GET') return send(res, 200, await preferences(db, merchant, auth.user_id));
       if (method === 'PUT') {

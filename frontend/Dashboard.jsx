@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { api, loadScreen } from './dashboard-api.jsx';
 import { ApiReference } from './dashboard-api-reference.jsx';
 import { Catalog } from './dashboard-catalog.jsx';
+import { CsvExports } from './dashboard-csv-exports.jsx';
 import { CustomerDetails, Customers } from './dashboard-customers.jsx';
 import { CouponForm, Coupons } from './dashboard-coupons.jsx';
 import { emptyFilters, readDashboardUrl, validateAccess, writeDashboardUrl } from './dashboard-data.ts';
@@ -28,7 +29,7 @@ const navigation = [
     ['ledger', message('Balance and statement'), 'wallet'], ['recipients', message('Recipients'), 'people'], ['disputes', message('Disputes'), 'list'], ['risk-rules', message('Risk'), 'list']]],
   [message('DEVELOPER'), [['quickstart', message('Quickstart'), 'start'], ['api-reference', message('API reference'), 'start'], ['api-keys', message('API keys'), 'key'],
     ['webhook-endpoints', 'Webhooks', 'webhook'], ['webhook-deliveries', message('Event explorer'), 'list'],
-    ['api-request-logs', message('API request log'), 'list']]],
+    ['api-request-logs', message('API request log'), 'list'], ['csv-exports', message('Scheduled CSV exports'), 'list']]],
   [message('TEAM'), [['members', message('Team'), 'people'], ['audit-log', message('Audit log'), 'list']]],
   [message('PREFERENCES'), [['notifications', message('Notifications'), 'list'], ['settings', message('Settings'), 'settings'], ['branding', message('Checkout branding'), 'settings']]],
 ];
@@ -161,7 +162,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
   const canWrite = merchant.role !== 'viewer';
   const owner = merchant.role === 'owner';
   const accessible = (entry) => (!['members', 'branding'].includes(entry) || owner)
-    && (!['audit-log', 'risk-rules', 'api-request-logs'].includes(entry) || canWrite);
+    && (!['audit-log', 'risk-rules', 'api-request-logs', 'csv-exports'].includes(entry) || canWrite);
   const [mobile, setMobile] = useState(false);
   const [revision, setRevision] = useState(0);
   const [result, setResult] = useState(null);
@@ -196,7 +197,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
   }, []);
   useEffect(() => {
     if ((['members', 'branding'].includes(screen) && merchant.role !== 'owner')
-      || (['audit-log', 'risk-rules', 'api-request-logs'].includes(screen) && merchant.role === 'viewer')) return;
+      || (['audit-log', 'risk-rules', 'api-request-logs', 'csv-exports'].includes(screen) && merchant.role === 'viewer')) return;
     const controller = new AbortController();
     loadScreen(screen, controller.signal).then((data) => {
       if (!controller.signal.aborted) setResult({ screen, data });
@@ -404,6 +405,16 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
             reload(); notify(message('Retry scheduled. The original record was preserved.'));
           }) : null })}
         {data && screen === 'api-request-logs' && canWrite && createElement(ApiRequestLogs, { data })}
+        {data && screen === 'csv-exports' && canWrite && createElement(CsvExports, { data, busy,
+          onSave: (settings, key) => run(async () => {
+            await write('csv-schedules', { method: 'POST', data: settings, key });
+            reload();
+            return true;
+          }),
+          onDisable: (id) => run(async () => {
+            await write(`csv-schedules/${id}`, { method: 'DELETE' });
+            reload();
+          }) })}
         {data && screen === 'customers' && createElement(Customers, { data, open: openRecord, onCreate: canWrite ? () => show({ kind: 'customer', title: message('New customer') }) : null })}
         {data && screen === 'coupons' && createElement(Coupons, { data,
           create: canWrite ? () => show({ kind: 'coupon', title: message('New coupon') }) : null,

@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { digest } from '../backend/auth.ts';
 import { reconcileOne } from '../backend/charges.ts';
+import { runCsvExport } from '../backend/csv-exports.ts';
 import { migrate, openDatabase } from '../backend/db.ts';
 import { MercadoPago, sandbox } from '../backend/providers.ts';
 import { reconcileRefundOne } from '../backend/refunds.ts';
@@ -481,6 +482,38 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
       const paid = await (await request(cartPath, { key: aKey.key })).json();
       assert.equal(paid.status, 'approved');
       assert.equal(paid.checkout_url, null);
+    });
+    await t.test('scheduled CSV applies saved method and merchant filters', async () => {
+      const path = '/dashboard/v1/csv-schedules';
+      const options = { cookie: a.cookie, idempotency: 'daily-pix', body: { name: 'Pix diário', method: 'PIX', cadence: 'daily' } };
+      const scheduled = await request(path, options);
+      assert.equal(scheduled.status, 201);
+      const schedule = await scheduled.json();
+      assert.equal((await request(path, options)).status, 200);
+      assert.equal((await request(path, { ...options, body: { ...options.body, cadence: 'weekly' } })).status, 409);
+      assert.equal(await runCsvExport(db), false);
+      const { rows: [time] } = await db.query('UPDATE csv_schedules SET next_at = now() WHERE id = $1 RETURNING next_at', [schedule.id]);
+      assert.deepEqual((await Promise.all([runCsvExport(db), runCsvExport(db)])).sort(), [false, true]);
+      const files = (await (await request('/dashboard/v1/csv-exports', { cookie: a.cookie })).json()).items;
+      assert.equal(files.length, 1);
+      assert.equal(files[0].schedule_id, schedule.id);
+      assert.equal(files[0].scheduled_at, time.next_at.toISOString());
+      const filePath = `/dashboard/v1/csv-exports/${files[0].id}`;
+      assert.equal((await request(filePath, { cookie: b.cookie })).status, 404);
+      const file = await request(filePath, { cookie: a.cookie });
+      assert.match(file.headers.get('content-type')!, /^text\/csv/);
+      const [header, ...lines] = (await file.text()).trimEnd().split('\r\n');
+      assert.equal(header, 'id,method,status,amount_cents,created_at');
+      assert.ok(lines.some((line) => line.startsWith(first.id + ',')));
+      const { rows: allowed } = await db.query(`
+        SELECT id FROM charges WHERE merchant_id = $1 AND provider = 'sandbox' AND method = 'PIX'
+        AND created_at >= $2::timestamptz - interval '24 hours' AND created_at < $2
+      `, [a.id, time.next_at]);
+      assert.deepEqual(lines.map((line) => line.split(',')[0]).sort(), allowed.map(({ id }) => id).sort());
+      assert.equal((await request(`${path}/${schedule.id}`, { cookie: b.cookie, method: 'DELETE' })).status, 404);
+      assert.equal((await request(`${path}/${schedule.id}`, { cookie: a.cookie, method: 'DELETE' })).status, 204);
+      await db.query('UPDATE csv_schedules SET next_at = now() WHERE id = $1', [schedule.id]);
+      assert.equal(await runCsvExport(db), false);
     });
     assert.equal((await request(`/dashboard/v1/webhook-endpoints/${endpoint.id}`, { cookie: a.cookie, method: 'DELETE' })).status, 204);
     await t.test('request logs use route templates and are isolated by merchant', async () => {

@@ -20,6 +20,10 @@ async function collect(path, signal) {
 }
 
 export async function loadScreen(screen, signal) {
+  if (screen === 'csv-exports') {
+    const [entries, schedules] = await Promise.all([collect(screen, signal), api('csv-schedules', { signal })]);
+    return { ...entries, schedules };
+  }
   if (screen === 'notifications') {
     const [entries, preferences] = await Promise.all([collect(screen, signal), api('notification-preferences', { signal })]);
     return { ...entries, preferences };

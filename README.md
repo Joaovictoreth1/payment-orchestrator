@@ -180,6 +180,12 @@ pagamentos, assinaturas e catálogo quer receber. As preferências e a
 marcação de leitura são pessoais e separadas por lojista. Alterar a
 preferência não remove notificações já recebidas.
 
+Em **Exportações CSV agendadas**, proprietários e administradores podem
+salvar um filtro pelo método de pagamento. A primeira execução é à meia-noite
+UTC seguinte; as demais são diárias ou semanais. Cada arquivo cobre as 24 ou
+168 horas anteriores, inclui apenas cobranças sandbox e tem limite de 10.000
+linhas. Desativar o agendamento preserva os arquivos já gerados.
+
 Na tela **Entregas**, **Reenviar** agenda uma nova entrega para um endpoint ativo, sem alterar a original. O evento mantém o ID e o corpo e recebe uma nova assinatura no envio. A rota `POST /dashboard/v1/webhook-deliveries/:id/resend` exige sessão do painel (não aceita chave de API) e permite até 10 novos reenvios por minuto por lojista. Se já houver um reenvio pendente para o mesmo evento e endpoint, a rota retorna esse reenvio com `200` em vez de criar outro com `201`.
 
 Em **Comece aqui**, copie exemplos de criação de cobrança com curl, Node.js e Python e de verificação de HMAC sobre o corpo bruto. Os exemplos usam `sk_test_...`, nunca uma chave real.
