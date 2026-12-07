@@ -109,7 +109,7 @@ export function queueOverdueInvoice(db: Pool, baseUrl: string, key: Buffer) {
       LEFT JOIN customers customer ON customer.merchant_id = c.merchant_id AND customer.id = c.customer_id
       WHERE h.reminder_queued_at IS NULL AND h.due_at <= sandbox_billing_now(h.merchant_id) AND c.status = 'pending'
         AND (c.boleto_expires_at IS NULL OR c.boleto_expires_at > now())
-        AND COALESCE(c.payer_email, customer.email) IS NOT NULL
+        AND COALESCE(c.payer_email, customer.email) IS NOT NULL AND customer.anonymized_at IS NULL
       ORDER BY h.due_at, h.charge_id LIMIT 1 FOR UPDATE OF c, h SKIP LOCKED`);
     if (!job) return false;
     const url = invoiceLink(baseUrl, key, job.charge_id, Date.now(), hostedInvoicePath);

@@ -151,7 +151,8 @@ export async function createCharge(db: Pool, providers: Providers, merchant: str
       WHERE i.merchant_id = $1 AND i.key = $2`, [merchant, key]);
     if (existing.rows[0]) return { charge: existing.rows[0], created: false, conflict: existing.rows[0].request_hash !== hash };
     const customer = input.customer_id && (await client.query<{ email: string }>(
-      'SELECT email FROM customers WHERE merchant_id = $1 AND id = $2', [merchant, input.customer_id])).rows[0];
+      `SELECT email FROM customers WHERE merchant_id = $1 AND id = $2 AND anonymized_at IS NULL
+      ${input.apply_credit ? 'FOR NO KEY UPDATE' : 'FOR SHARE'}`, [merchant, input.customer_id])).rows[0];
     if (input.customer_id && !customer) return { customerMissing: true };
     if (!providers[input.provider]) return {};
     const credits = input.apply_credit ? await allocateChargeCredits(client, merchant, input.customer_id!, input.amount_cents) : null;

@@ -24,6 +24,7 @@ export const apiPortuguese: Readonly<Record<string, string>> = {
   'Coupon not found': 'Cupom não encontrado.',
   'Coupon unavailable': 'Cupom indisponível.',
   'Customer not found': 'Cliente não encontrado.',
+  'Customer data has been anonymized': 'Os dados do cliente foram anonimizados.',
   'Dispute already resolved': 'A contestação já foi resolvida.',
   'Email already registered': 'E-mail já cadastrado.',
   'Evidence deadline expired': 'O prazo para envio de evidências terminou.',

@@ -20,7 +20,7 @@ export function Customers({ data, open, onCreate }) {
   </section>;
 }
 
-export function CustomerDetails({ row, merchantId, managePortal, copy, busy, onCardCharge }) {
+export function CustomerDetails({ row, merchantId, managePortal, copy, busy, onCardCharge, onExport, onAnonymize }) {
   const [offset, setOffset] = useState(0);
   const [result, setResult] = useState(null);
   const [portal, setPortal] = useState(null);
@@ -28,6 +28,7 @@ export function CustomerDetails({ row, merchantId, managePortal, copy, busy, onC
   const [portalRevision, setPortalRevision] = useState(0);
   const [portalError, setPortalError] = useState('');
   const [issuing, setIssuing] = useState(false);
+  const [confirmErasure, setConfirmErasure] = useState(false);
   const portalPath = `customers/${row.id}/portal`;
   useEffect(() => {
     if (!managePortal) return;
@@ -59,8 +60,24 @@ export function CustomerDetails({ row, merchantId, managePortal, copy, busy, onC
   const charges = !offset ? row.charges : current?.charges;
   return <>
     <h3>{row.name}</h3>
-    {managePortal && <SavedCards customerId={row.id} merchantId={merchantId} onCharge={onCardCharge} />}
-    {managePortal && <div className="stack">
+    {row.anonymized_at && <p>{message('Customer data anonymized.')}</p>}
+    {onExport && <div className="stack">
+      <h4>{message('Customer privacy')}</h4>
+      <div className="actions">
+        <button className="secondary" disabled={busy} onClick={onExport}>{message('Download customer JSON')}</button>
+        {!row.anonymized_at && !confirmErasure && <button className="secondary" disabled={busy}
+          onClick={() => setConfirmErasure(true)}>{message('Anonymize customer')}</button>}
+      </div>
+      {!row.anonymized_at && confirmErasure && <>
+        <p>{message('This permanently removes identifying fields and revokes access links and saved cards. Payment history remains.')}</p>
+        <div className="actions">
+          <button className="secondary" disabled={busy} onClick={() => setConfirmErasure(false)}>{message('Cancel')}</button>
+          <button className="primary" disabled={busy} onClick={onAnonymize}>{message('Confirm anonymization')}</button>
+        </div>
+      </>}
+    </div>}
+    {managePortal && !row.anonymized_at && <SavedCards customerId={row.id} merchantId={merchantId} onCharge={onCardCharge} />}
+    {managePortal && !row.anonymized_at && <div className="stack">
       <button className="secondary" disabled={busy || issuing} onClick={() => changeLink(portalPath, 'POST')}>{message('Create portal link')}</button>
       {portalError && <p role="alert" className="notice error">{portalError}</p>}
       {portal && <><h4>{message('Active portal links')}</h4>

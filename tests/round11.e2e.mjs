@@ -64,6 +64,18 @@ test('English dashboard search, customer portal revocation and report schedule',
   await expect(open).toHaveCount(1);
   expect((await request.get(url)).status()).toBe(404);
   expect((await request.get(second)).status()).toBe(200);
+  const downloaded = page.waitForEvent('download');
+  await dialog.getByRole('button', { name: 'Download customer JSON' }).click();
+  const download = await downloaded;
+  expect(download.suggestedFilename()).toMatch(/^customer-.*\.json$/);
+  const chunks = [];
+  for await (const chunk of await download.createReadStream()) chunks.push(chunk);
+  expect(JSON.parse(Buffer.concat(chunks).toString()).customer.email).toBe(email);
+  await dialog.getByRole('button', { name: 'Anonymize customer', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Confirm anonymization' }).click();
+  await expect(dialog.getByRole('heading', { name: 'Anonymized customer' })).toBeVisible();
+  await expect(create).toHaveCount(0);
+  expect((await request.get(second)).status()).toBe(404);
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
 

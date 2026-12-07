@@ -28,7 +28,8 @@ export function saveCard(db: Pool, merchant: string, customer: string, fixture: 
     const { rows: [existing] } = await client.query<Card>('SELECT * FROM saved_cards WHERE merchant_id = $1 AND request_key = $2', [merchant, key]);
     if (existing) return existing.customer_id === customer && existing.fixture === fixture
       ? { card: publicCard(existing), created: false } : { error: 'conflict' as const };
-    if (!(await client.query('SELECT 1 FROM customers WHERE merchant_id = $1 AND id = $2 FOR SHARE', [merchant, customer])).rowCount) {
+    if (!(await client.query(`SELECT 1 FROM customers WHERE merchant_id = $1 AND id = $2
+      AND anonymized_at IS NULL FOR SHARE`, [merchant, customer])).rowCount) {
       return { error: 'missing' as const };
     }
     const { rows: [card] } = await client.query<Card>(`INSERT INTO saved_cards (merchant_id, customer_id, id, fixture, request_key)

@@ -525,7 +525,17 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
       activeModal.kind === 'key-usage' && canWrite && <ApiKeyUsage key={modal.row.id} id={modal.row.id} />,
       activeModal.kind === 'detail' && (selectedDetail?.row ? (screen === 'customers'
         ? createElement(CustomerDetails, { key: selected, row: selectedDetail.row, copy, busy,
-          merchantId: merchant.id, managePortal: canWrite, onCardCharge: reload })
+          merchantId: merchant.id, managePortal: canWrite && !selectedDetail.row.anonymized_at, onCardCharge: reload,
+          onExport: owner ? () => run(async () => {
+            const payload = await write(`customers/${selected}/data-export`);
+            const url = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }));
+            Object.assign(document.createElement('a'), { href: url, download: `customer-${selected}.json` }).click();
+            setTimeout(() => URL.revokeObjectURL(url), 0);
+          }) : null,
+          onAnonymize: owner ? () => run(async () => {
+            await write(`customers/${selected}/anonymize`, { method: 'PUT' });
+            setDetail(null); reload(); notify(message('Customer data anonymized.'));
+          }) : null })
         : createElement(PaymentDetails, { key: selected, row: selectedDetail.row, copy,
           onHostInvoice: canWrite ? (row, setHosted) => run(async () => {
             const invoice = await write(`invoices/${row.id}/hosted`, { method: 'POST' });

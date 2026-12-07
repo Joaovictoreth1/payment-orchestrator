@@ -65,6 +65,10 @@ export async function updateDispute(db: Pool, merchant: string, id: string, acto
     if (!current) return { error: 'missing' as const };
     if (current.status !== 'open') return { error: 'closed' as const };
     if ('evidence' in action) {
+      const erased = await client.query(`SELECT 1 FROM charges c JOIN customers person
+        ON person.merchant_id = c.merchant_id AND person.id = c.customer_id
+        WHERE c.merchant_id = $1 AND c.id = $2 AND person.anonymized_at IS NOT NULL`, [merchant, current.charge_id]);
+      if (erased.rowCount) return { error: 'anonymized' as const };
       const { rows: [dispute] } = await client.query<Dispute>(`UPDATE disputes SET evidence = $3, evidence_at = clock_timestamp()
         WHERE merchant_id = $1 AND id = $2 AND evidence_due_at > clock_timestamp() RETURNING ${fields}`, [merchant, id, action.evidence]);
       if (!dispute) return { error: 'deadline' as const };

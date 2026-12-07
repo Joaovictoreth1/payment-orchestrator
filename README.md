@@ -291,6 +291,28 @@ Links sandbox são assinados e permitem simular o pagamento sem login: compartil
 
 Ao criar uma cobrança ou link, envie `customer_id` para associar um cliente do mesmo lojista. A associação não substitui o `payer_email` exigido pelo Pix do Mercado Pago. No painel, abra **Clientes** para consultar o histórico ou cadastre um cliente e selecione-o ao criar uma operação.
 
+#### Privacidade do cliente (LGPD)
+
+Em **Clientes → Ver histórico → Privacidade do cliente**, o proprietário pode
+baixar um JSON com o cadastro e os pagamentos, assinaturas, orçamentos, créditos,
+cartões fictícios e disputas vinculados. O arquivo contém dados pessoais:
+armazene e compartilhe apenas por canais autorizados.
+
+Após confirmação, a anonimização substitui nome e e-mail, limpa documento, e-mail
+do pagador, descrições de créditos/orçamentos e evidências de disputas vinculadas,
+remove sinais de risco vinculados e revoga os links do portal e os cartões salvos.
+Os registros financeiros, UUIDs e assinaturas existentes são mantidos; use o
+cancelamento de assinatura separadamente para encerrar faturamento. A operação
+não recupera e-mails já enviados ou em envio, entregas externas, arquivos
+baixados ou backups. Não é uma política completa de retenção ou conformidade.
+
+As rotas de sessão `GET /dashboard/v1/customers/{id}/data-export` e
+`PUT /dashboard/v1/customers/{id}/anonymize` exigem `X-Merchant-Id` e a função
+de proprietário; chaves de API não têm acesso. O OpenAPI e o SDK descrevem
+`CustomerDataExport` e `CustomerAnonymization`. A auditoria grava
+`customer.data_exported` e `customer.anonymized` sem incluir o conteúdo do
+cadastro. Repetir a anonimização devolve a data original.
+
 ```sh
 curl --fail-with-body "$BASE_URL/api/v1/charges/$CHARGE_ID/refunds" \
   -H "Authorization: Bearer $API_KEY" \

@@ -42,7 +42,8 @@ export function createQuoteBilling(db: Pool, merchant: string, resource: Resourc
       && previous.amount_cents === input.amount_cents && previous.tax_rate?.mode === input.tax_rate?.mode
       && previous.tax_rate?.basis_points === input.tax_rate?.basis_points
       ? { item: 'charge_id' in previous ? withQuoteTax(previous) : previous, created: false } : { error: 'conflict' as const };
-    if (!(await client.query('SELECT 1 FROM customers WHERE merchant_id = $1 AND id = $2 FOR SHARE', [merchant, input.customer_id])).rowCount) {
+    if (!(await client.query(`SELECT 1 FROM customers WHERE merchant_id = $1 AND id = $2
+      AND anonymized_at IS NULL FOR SHARE`, [merchant, input.customer_id])).rowCount) {
       return { error: 'missing' as const };
     }
     const id = randomUUID();
@@ -63,11 +64,14 @@ export function createQuoteBilling(db: Pool, merchant: string, resource: Resourc
 export function convertQuote(db: Pool, merchant: string, id: string, actor: Actor, authorize: Authorize, baseUrl: string, secret: Buffer) {
   return transaction(db, async (client) => {
     await authorize(client);
+    const { rows: [customer] } = await client.query<{ anonymized_at: Date | null }>(`
+      SELECT c.anonymized_at FROM billing_quotes q JOIN customers c ON c.merchant_id = q.merchant_id AND c.id = q.customer_id
+      WHERE q.merchant_id = $1 AND q.id = $2 FOR NO KEY UPDATE OF c`, [merchant, id]);
+    if (!customer || customer.anonymized_at) return { error: 'missing' as const };
     const { rows: [quote] } = await client.query<Quote>(`SELECT ${fields}, charge_id, credit_cents, tax_rate FROM billing_quotes
       WHERE merchant_id = $1 AND id = $2 FOR UPDATE`, [merchant, id]);
     if (!quote) return { error: 'missing' as const };
     if (quote.charge_id) return { item: await readQuote(client, merchant, id), created: false };
-    await client.query('SELECT 1 FROM customers WHERE merchant_id = $1 AND id = $2 FOR NO KEY UPDATE', [merchant, quote.customer_id]);
     const { rows: credits } = await client.query<Pick<Credit, 'id' | 'remaining_cents'>>(`SELECT id, remaining_cents
       FROM credit_notes WHERE merchant_id = $1 AND customer_id = $2 AND remaining_cents > 0
       ORDER BY created_at, id FOR UPDATE`, [merchant, quote.customer_id]);

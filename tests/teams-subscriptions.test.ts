@@ -50,6 +50,7 @@ test('the served OpenAPI 3.1 document covers every registered public method and 
       'GET /dashboard/v1/csv-exports/{id}',
       'GET /dashboard/v1/csv-schedules',
       'GET /dashboard/v1/custom-roles',
+      'GET /dashboard/v1/customers/{id}/data-export',
       'GET /dashboard/v1/customers/{id}/portal',
       'GET /dashboard/v1/notification-preferences',
       'GET /dashboard/v1/notifications',
@@ -64,6 +65,7 @@ test('the served OpenAPI 3.1 document covers every registered public method and 
       'POST /dashboard/v1/invoices/{id}/hosted',
       'POST /dashboard/v1/webhook-endpoints/{id}/rotate-secret',
       'PUT /dashboard/v1/custom-roles/{id}',
+      'PUT /dashboard/v1/customers/{id}/anonymize',
       'PUT /dashboard/v1/notification-preferences',
       'PUT /dashboard/v1/notifications/{id}/read',
       'PUT /dashboard/v1/report-settings',
@@ -244,7 +246,10 @@ test('teams enforce roles, one-use invites, tenant switching and append-only aud
     assert.equal((await req('switch-merchant', { cookie: guest, data: { merchant_id: a.id } })).status, 404);
     assert.equal((await req('switch-merchant', { cookie: guest, data: { merchant_id: b.id } })).status, 204);
     const renewed = await invite(a.cookie, b.email, 'viewer');
-    assert.equal((await accept(renewed.token, b.cookie)).status, 200);
+    const rejoined = await accept(renewed.token, b.cookie);
+    assert.equal(rejoined.status, 200);
+    const currentViewer = cookieOf(rejoined);
+    merchants.set(currentViewer, a.id);
 
     const expired = await invite(a.cookie, `${randomUUID()}@example.com`, 'viewer');
     await db.query("UPDATE merchant_invites SET expires_at = now() - interval '1 minute' WHERE id = $1", [expired.id]);
@@ -281,6 +286,68 @@ test('teams enforce roles, one-use invites, tenant switching and append-only aud
 
     const customer = await item('customers', admin, { name: 'Ana', email: 'ana@example.com' });
     const foreignCustomer = await item('customers', b.cookie, { name: 'Bia', email: 'bia@example.com' });
+    await t.test('owner exports and anonymizes customer data without erasing financial records', async () => {
+      const person = await item('customers', admin, { name: 'Privacy example', email: 'privacy@example.test', document: 'fake-doc' });
+      const base = `customers/${person.id}`;
+      const exportPath = `${base}/data-export`;
+      const erasePath = `${base}/anonymize`;
+      const pay = await req('charges', { cookie: admin, idempotency: randomUUID(),
+        data: { amount_cents: 1300, customer_id: person.id, provider: 'sandbox', method: 'PIX' } });
+      assert.equal(pay.status, 201);
+      const payment = await pay.json();
+      const saved = { fixture: 'visa', customer_id: person.id };
+      const save = () => req('saved-cards', { cookie: admin, data: saved, idempotency: randomUUID() });
+      assert.equal((await save()).status, 201);
+      const grant = () => req(`${base}/portal`, { cookie: admin, method: 'POST' });
+      const issued = await grant();
+      assert.equal(issued.status, 201);
+      const link = await issued.json();
+      const portal = () => fetch(app.url + new URL(link.url).pathname);
+      assert.equal((await portal()).status, 200);
+      const quote = { customer_id: person.id, amount_cents: 1000, description: 'private memo' };
+      const createQuote = () => req('quotes', { cookie: admin, data: quote, idempotency: randomUUID() });
+      assert.equal((await createQuote()).status, 201);
+      for (const cookie of [admin, currentViewer]) {
+        assert.equal((await req(exportPath, { cookie })).status, 403);
+        assert.equal((await req(erasePath, { cookie, method: 'PUT' })).status, 403);
+      }
+      assert.equal((await req(exportPath, { cookie: b.cookie })).status, 404);
+      assert.equal((await req(erasePath, { cookie: b.cookie, method: 'PUT' })).status, 404);
+      assert.equal((await req(exportPath, { key: key.key })).status, 404);
+      assert.equal((await req(erasePath, { key: key.key, method: 'PUT' })).status, 404);
+      assert.equal((await req(exportPath, { cookie: a.cookie, merchant: null })).status, 409);
+      const response = await req(exportPath, { cookie: a.cookie });
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get('cache-control'), 'no-store');
+      assert.match(response.headers.get('content-disposition') ?? '', /^attachment/);
+      const exported = await response.json();
+      assert.equal(exported.customer.document, person.document);
+      assert.equal(exported.payments[0].id, payment.id);
+      assert.equal(exported.quotes[0].description, 'private memo');
+      assert.equal(exported.saved_cards.length, 1);
+      const erase = () => req(erasePath, { cookie: a.cookie, method: 'PUT' });
+      const erasures = await Promise.all([erase(), erase()]);
+      assert.deepEqual(erasures.map((entry) => entry.status), [200, 200]);
+      const [first, second] = await Promise.all(erasures.map((entry) => entry.json()));
+      assert.deepEqual(first, second);
+      assert.equal((await portal()).status, 404);
+      assert.equal((await save()).status, 404);
+      assert.equal((await grant()).status, 404);
+      assert.equal((await createQuote()).status, 404);
+      const stored = await (await req(base, { cookie: admin })).json();
+      assert.equal(stored.name, 'Anonymized customer');
+      assert.equal(stored.email, `${person.id}@anonymized.invalid`);
+      assert.equal(stored.document, null);
+      assert.equal(stored.anonymized_at, first.anonymized_at);
+      assert.equal(stored.charges.items[0].id, payment.id);
+      const history = await db.query(`SELECT action FROM audit_log WHERE merchant_id = $1 AND target_id = $2 ORDER BY id`, [a.id, person.id]);
+      assert.deepEqual(history.rows.map((row) => row.action), ['customer.portal_created', 'customer.data_exported', 'customer.anonymized']);
+      const erased = await (await req(exportPath, { cookie: a.cookie })).json();
+      assert.equal(erased.quotes[0].description, '');
+      assert.ok(erased.saved_cards[0].revoked_at);
+      assert.ok(!JSON.stringify(erased).includes(person.email));
+      assert.equal((await (await req(`customers/${foreignCustomer.id}`, { cookie: b.cookie })).json()).email, foreignCustomer.email);
+    });
     const planData = { name: 'Plano mensal', amount_cents: 2500, interval: 'month' };
     const plan = await item('plans', admin, planData);
     assert.equal((await req(`plans/${plan.id}`, { cookie: b.cookie })).status, 404);

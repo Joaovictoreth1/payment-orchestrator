@@ -23,7 +23,8 @@ export async function createSubscription(db: Pool, merchant: string, plan: strin
   return transaction(db, async (client) => {
     await authorize?.(client);
     if (!(await client.query(`SELECT 1 FROM plans p JOIN customers c ON c.merchant_id = p.merchant_id
-      WHERE p.merchant_id = $1 AND p.id = $2 AND c.id = $3`, [merchant, plan, customer])).rowCount) return { subscription: undefined };
+      WHERE p.merchant_id = $1 AND p.id = $2 AND c.id = $3 AND c.anonymized_at IS NULL FOR SHARE OF c`,
+    [merchant, plan, customer])).rowCount) return { subscription: undefined };
     const coupon = code && (await client.query<{ kind: string; value: number; periods: number | null }>(`
       UPDATE coupons SET redeemed = redeemed + 1 WHERE merchant_id = $1 AND code = $2 AND archived_at IS NULL
         AND (expires_at IS NULL OR expires_at > now()) AND (max_redemptions IS NULL OR redeemed < max_redemptions)

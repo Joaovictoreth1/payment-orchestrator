@@ -37,6 +37,7 @@ export function smtp(url: string | undefined, from: string | undefined): MailSen
 }
 
 export async function queueMail(client: PoolClient, key: Buffer, merchant: string, id: string, message: Message, expires?: Date) {
+  if (message.to.endsWith('@anonymized.invalid')) return;
   await client.query(`INSERT INTO email_outbox (id, merchant_id, message_ciphertext, expires_at) VALUES ($1, $2, $3, $4)
     ON CONFLICT (id) DO NOTHING`, [id, merchant, encrypt(JSON.stringify(message), key, 'email:' + id), expires ?? null]);
 }

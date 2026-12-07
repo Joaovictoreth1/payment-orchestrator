@@ -12,6 +12,7 @@ import { applyResult, createCharge, publicCharge, reviewCharge, type Charge, typ
 import { cartTax, checkoutCart, checkoutInput, checkoutResponse, createCheckoutSession, listCheckoutSessions, readCheckoutSession } from './checkout-sessions.ts';
 import { couponCode, couponFields, saveCoupon } from './coupons.ts';
 import { canManage, customRoles, grantFor, saveCustomRole, validTeamGrants } from './custom-team-roles.ts';
+import { anonymizeCustomer, customerFields, exportCustomer } from './customer-privacy.ts';
 import { archivePromotion, createPromotion, promotions } from './promotions.ts';
 import { createSchedule, disableSchedule, downloadExport, listExports, listSchedules } from './csv-exports.ts';
 import { transaction } from './db.ts';
@@ -1014,6 +1015,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       const result = await updateDispute(db, merchant, id, actor, action);
       if (result.error === 'missing') throw new ApiError(404, 'Not found');
       if (result.error === 'deadline') throw new ApiError(409, 'Evidence deadline expired');
+      if (result.error === 'anonymized') throw new ApiError(409, 'Customer data has been anonymized');
       if (result.error === 'closed') throw new ApiError(409, 'Dispute already resolved');
       return send(res, 200, result.dispute);
     }
@@ -1126,6 +1128,18 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         return send(res, 204, null);
       }
     }
+    if (auth && collection === 'customers' && id && rest.length === 1
+      && ((method === 'GET' && rest[0] === 'data-export') || (method === 'PUT' && rest[0] === 'anonymize'))) {
+      if (auth.role !== 'owner') throw new ApiError(403, 'Owner role required');
+      if (method === 'GET' && req.headers['x-merchant-id'] !== merchant) {
+        throw new ApiError(409, 'Merchant context changed; reload the dashboard', 'merchant_context_changed');
+      }
+      const result = await (method === 'GET' ? exportCustomer : anonymizeCustomer)(db, merchant, id.toLowerCase(), actor);
+      if (result.error === 'forbidden') throw new ApiError(403, 'Owner role required');
+      if (result.error === 'missing') throw new ApiError(404, 'Customer not found');
+      if (method === 'GET') res.setHeader('Content-Disposition', `attachment; filename="customer-${id}.json"`);
+      return send(res, 200, result.item);
+    }
     if (dashboard && collection === 'customers' && id && rest[0] === 'portal'
       && (rest.length === 1 && (method === 'GET' || method === 'POST')
         || rest.length === 2 && method === 'DELETE' && uuid.test(rest[1]))) {
@@ -1133,7 +1147,8 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         const allowed = await client.query(`SELECT 1 FROM merchant_members WHERE merchant_id = $1 AND user_id = $2
           AND role IN ('owner','admin') FOR SHARE`, [merchant, actor.id]);
         if (!allowed.rowCount) throw new ApiError(403, 'Admin or owner role required');
-        if (!(await client.query('SELECT 1 FROM customers WHERE merchant_id = $1 AND id = $2', [merchant, id])).rowCount) {
+        if (!(await client.query(`SELECT 1 FROM customers WHERE merchant_id = $1 AND id = $2
+          AND anonymized_at IS NULL FOR SHARE`, [merchant, id])).rowCount) {
           throw new ApiError(404, 'Customer not found');
         }
         if (method === 'GET') {
@@ -1266,7 +1281,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       return send(res, 200, paginated(rows, paging));
     }
     if (collection === 'customers') {
-      const fields = 'id, name, email, document, created_at';
+      const fields = customerFields;
       if (method === 'POST' && !id) {
         const input = await json(req, ['name', 'email', 'document']);
         const name = string(string(input.name, 'name', 120).trim(), 'name', 120);

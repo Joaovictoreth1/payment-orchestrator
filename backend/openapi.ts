@@ -118,8 +118,14 @@ const schemas = {
   ['id', 'amount_cents', 'method', 'provider', 'customer_id', 'currency', 'kind', 'status', 'checkout_url', 'refunded_cents', 'created_at', 'updated_at']),
   Refund: shape({ id, charge_id: id, amount_cents: amount, currency: { const: 'BRL' },
     status: { enum: ['approved', 'pending', 'failed'] }, created_at: timestamp }),
-  Customer: shape({ id, ...customer.properties, created_at: timestamp }),
-  CustomerDetail: shape({ id, ...customer.properties, created_at: timestamp,
+  Customer: shape({ id, ...customer.properties, created_at: timestamp, anonymized_at: nullable(timestamp) }),
+  CustomerAnonymization: shape({ id, anonymized_at: timestamp }),
+  CustomerDataExport: shape({
+    version: { const: 1 }, exported_at: timestamp, customer: ref('Customer'),
+    ...Object.fromEntries(['payments', 'subscriptions', 'quotes', 'credit_notes', 'saved_cards', 'disputes']
+      .map((name) => [name, { type: 'array', items: { type: 'object' } }])),
+  }),
+  CustomerDetail: shape({ id, ...customer.properties, created_at: timestamp, anonymized_at: nullable(timestamp),
     totals: shape({ count: { type: 'integer' }, paid_cents: text, refunded_cents: text }), charges: paged(ref('Charge')) }),
   Plan: shape({ id, ...plan.properties, created_at: timestamp }),
   UsageRecord: shape({ id, subscription_id: id, period_number: { type: 'integer', minimum: 0 }, quantity: usageQuantity, recorded_at: timestamp },
@@ -311,6 +317,12 @@ export function openApi() {
   });
   const customerId = { name: 'id', in: 'path', required: true, schema: id };
   const merchantId = { name: 'X-Merchant-Id', in: 'header', required: true, schema: id };
+  paths['/dashboard/v1/customers/{id}/data-export'] = {
+    get: dashboardOperation('Exportar dados do cliente em JSON (proprietário)', 200, ref('CustomerDataExport'), [customerId, merchantId]),
+  };
+  paths['/dashboard/v1/customers/{id}/anonymize'] = {
+    put: dashboardOperation('Anonimizar dados do cliente (proprietário)', 200, ref('CustomerAnonymization'), [customerId, merchantId]),
+  };
   const roleInput = shape({ name: { ...text, maxLength: 80 }, permissions: customRolePermissions }, ['name', 'permissions']);
   paths['/dashboard/v1/custom-roles'] = {
     get: dashboardOperation('Listar funções personalizadas (proprietário)', 200, { type: 'array', items: ref('CustomTeamRole') }),

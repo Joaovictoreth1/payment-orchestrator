@@ -118,7 +118,7 @@ export async function createCheckoutInTransaction(client: PoolClient, merchant: 
   const amounts = cartTax(lines);
   const customer = input.customer_id;
   const code = input.promotion_code;
-  if (customer && !(await client.query('SELECT 1 FROM customers WHERE merchant_id = $1 AND id = $2 FOR KEY SHARE',
+  if (customer && !(await client.query('SELECT 1 FROM customers WHERE merchant_id = $1 AND id = $2 AND anonymized_at IS NULL FOR SHARE',
     [merchant, customer])).rowCount) return { error: 'customer' as const };
   const promotion = code && customer ? await checkPromotion(client, merchant, code, customer, currency, amounts.total_cents) : undefined;
   if (code && !promotion) return { error: 'promotion' as const };

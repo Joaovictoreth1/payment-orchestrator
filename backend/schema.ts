@@ -948,4 +948,7 @@ export const migrations = [
     ADD CHECK (custom_role_id IS NULL OR role = 'viewer'),
     ADD FOREIGN KEY (merchant_id, custom_role_id) REFERENCES custom_team_roles (merchant_id, id);
   ` },
+  { version: 1037, sql: `
+  ALTER TABLE customers ADD COLUMN anonymized_at timestamptz;
+  ` },
 ];
