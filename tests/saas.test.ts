@@ -547,6 +547,39 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
           entry.charge_id === session.charge_id && entry.kind === 'capture')?.amount_cents, settlement);
       }
     });
+    await t.test('quote conversion consumes credits once and issues the sandbox invoice', async () => {
+      const createBilling = (resource: string, amount_cents: number, idempotency: string, key = aKey.key) =>
+        request(`/api/v1/${resource}`, { key, idempotency, body: { customer_id: customer.id, amount_cents, description: 'Sandbox consulting' } });
+      assert.equal((await createBilling('credit-notes', 1600, 'note', bKey.key)).status, 404);
+      assert.equal((await createBilling('credit-notes', 1600, 'note', readKey.key)).status, 403);
+      const note = await createBilling('credit-notes', 1600, 'note');
+      assert.equal(note.status, 201);
+      assert.equal((await createBilling('credit-notes', 1700, 'note')).status, 409);
+      const response = await createBilling('quotes', 1200, 'quote');
+      assert.equal(response.status, 201);
+      const quote = await response.json();
+      const convert = (id: string, key = aKey.key) =>
+        request(`/api/v1/quotes/${id}/convert`, { key, method: 'POST' });
+      assert.equal((await convert(quote.id, bKey.key)).status, 404);
+      assert.equal((await convert(quote.id, readKey.key)).status, 403);
+      const results = await Promise.all([convert(quote.id), convert(quote.id)]);
+      assert.deepEqual(results.map(({ status }) => status).sort(), [200, 201]);
+      const [covered, replay] = await Promise.all(results.map((item) => item.json()));
+      assert.deepEqual(covered, replay);
+      assert.equal(covered.credit_cents, 1200);
+      assert.match(covered.invoice_number, /^\d+$/);
+      const next = await (await createBilling('quotes', 900, 'quote-2')).json();
+      const partial = await (await convert(next.id)).json();
+      assert.equal(partial.credit_cents, 400);
+      assert.equal(partial.invoice_number, null);
+      const payment = await (await request(`/api/v1/charges/${partial.charge_id}`, { key: aKey.key })).json();
+      assert.equal(payment.amount_cents, 500);
+      await getCheckout(payment.checkout_url, 'approved');
+      const invoiced = await (await convert(next.id)).json();
+      assert.match(invoiced.invoice_number, /^\d+$/);
+      const notes = await (await request('/api/v1/credit-notes', { key: aKey.key })).json();
+      assert.equal(notes.items[0].remaining_cents, 0);
+    });
     await t.test('scheduled CSV applies saved method and merchant filters', async () => {
       const path = '/dashboard/v1/csv-schedules';
       const options = { cookie: a.cookie, idempotency: 'daily-pix', body: { name: 'Pix diário', method: 'PIX', cadence: 'daily' } };

@@ -45,6 +45,15 @@ export function createPaymentClient({ baseUrl, apiKey, fetch: send = globalThis.
     return (response.status === 204 ? undefined : await response.json()) as Result<K>;
   }
   return {
+    quotes: {
+      list: (page?: Page) => request('GET quotes', { page }),
+      create: (body: Body<'POST quotes'>, key: string) => request('POST quotes', { body, key }),
+      convert: (id: string) => request('POST quotes/{id}/convert', { id }),
+    },
+    creditNotes: {
+      list: (page?: Page) => request('GET credit-notes', { page }),
+      create: (body: Body<'POST credit-notes'>, key: string) => request('POST credit-notes', { body, key }),
+    },
     savedCards: {
       list: (customerId: string, page?: Page) => request('GET saved-cards', { customerId, page }),
       create: (body: Body<'POST saved-cards'>, key: string) => request('POST saved-cards', { body, key }),

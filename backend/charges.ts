@@ -98,21 +98,22 @@ export async function applyResult(db: Pool, charge: Charge, result: ProviderResu
 }
 
 export async function createSandboxBillingCharge(client: PoolClient, baseUrl: string, merchant: string, customer: string | null, amount: number, key: Buffer,
-  method: 'PIX' | 'CARD' = 'PIX', savedCard = false) {
+  method: 'PIX' | 'CARD' = 'PIX', savedCard = false, quote = false) {
   const id = randomUUID();
   const { rows: [person] } = await client.query<{ email: string }>('SELECT email FROM customers WHERE merchant_id = $1 AND id = $2', [merchant, customer]);
-  const risk = await evaluateRisk(client, merchant, key, { amount, email: person?.email ?? null, ip: null, customer: customer ?? undefined });
-  const status = risk.decision === 'block' ? 'declined' : risk.decision === 'review' ? 'requires_review'
+  const risk = quote && amount === 0 ? undefined :
+    await evaluateRisk(client, merchant, key, { amount, email: person?.email ?? null, ip: null, customer: customer ?? undefined });
+  const status = risk?.decision === 'block' ? 'declined' : risk?.decision === 'review' ? 'requires_review'
     : amount === 0 || savedCard ? 'approved' : 'pending';
   const { rows: [charge] } = await client.query<Charge>(`
     INSERT INTO charges (id, merchant_id, amount_cents, method, provider, kind, status, checkout_url, customer_id)
     VALUES ($1, $2, $3, $7, 'sandbox', 'charge', $4, $5, $6) RETURNING *`,
   [id, merchant, amount, status, status === 'pending' ? sandboxCheckoutUrl(baseUrl, id, key) : null, customer, method]);
-  await recordRiskSignals(client, merchant, id, risk);
+  if (risk) await recordRiskSignals(client, merchant, id, risk);
   await recordEvent(client, merchant, id, 'created');
   await recordBillingResult(client, charge, baseUrl, key, person?.email);
   await queueEvent(client, merchant, 'charge.created', publicCharge(charge));
-  if (risk.decision) await publishRisk(client, charge, { kind: 'system', id: merchant, ip: null },
+  if (risk?.decision) await publishRisk(client, charge, { kind: 'system', id: merchant, ip: null },
     risk.decision === 'block' ? 'risk_blocked' : 'requires_review');
   return charge;
 }

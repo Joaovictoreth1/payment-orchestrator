@@ -654,4 +654,33 @@ export const migrations = [
     FOREIGN KEY (merchant_id, charge_id) REFERENCES charges (merchant_id, id)
   );
   ` },
+  { version: 1023, sql: `
+  CREATE TABLE billing_quotes (
+    merchant_id uuid NOT NULL, id uuid NOT NULL, customer_id uuid NOT NULL, request_key text NOT NULL,
+    description text NOT NULL, amount_cents integer NOT NULL CHECK (amount_cents BETWEEN 1 AND 100000000),
+    created_at timestamptz NOT NULL DEFAULT now(), charge_id uuid, credit_cents integer NOT NULL DEFAULT 0,
+    PRIMARY KEY (merchant_id, id), UNIQUE (merchant_id, request_key), UNIQUE (merchant_id, charge_id),
+    CHECK (credit_cents BETWEEN 0 AND amount_cents),
+    FOREIGN KEY (merchant_id, customer_id) REFERENCES customers (merchant_id, id),
+    FOREIGN KEY (merchant_id, charge_id) REFERENCES charges (merchant_id, id)
+  );
+  CREATE INDEX billing_quotes_recent ON billing_quotes (merchant_id, created_at DESC, id DESC);
+  CREATE TABLE credit_notes (
+    merchant_id uuid NOT NULL, id uuid NOT NULL, customer_id uuid NOT NULL, request_key text NOT NULL,
+    description text NOT NULL, amount_cents integer NOT NULL CHECK (amount_cents BETWEEN 1 AND 100000000),
+    remaining_cents integer NOT NULL CHECK (remaining_cents BETWEEN 0 AND amount_cents),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (merchant_id, id), UNIQUE (merchant_id, request_key),
+    FOREIGN KEY (merchant_id, customer_id) REFERENCES customers (merchant_id, id)
+  );
+  CREATE INDEX credit_notes_recent ON credit_notes (merchant_id, created_at DESC, id DESC);
+  CREATE INDEX credit_notes_available ON credit_notes (merchant_id, customer_id, created_at, id) WHERE remaining_cents > 0;
+  CREATE TABLE quote_credit_applications (
+    merchant_id uuid NOT NULL, quote_id uuid NOT NULL, credit_note_id uuid NOT NULL,
+    amount_cents integer NOT NULL CHECK (amount_cents > 0),
+    PRIMARY KEY (merchant_id, quote_id, credit_note_id),
+    FOREIGN KEY (merchant_id, quote_id) REFERENCES billing_quotes (merchant_id, id),
+    FOREIGN KEY (merchant_id, credit_note_id) REFERENCES credit_notes (merchant_id, id)
+  );
+  ` },
 ];

@@ -41,7 +41,7 @@ export async function markNotificationRead(db: Pool, merchant: string, user: str
 
 export async function notifyMembers(client: PoolClient, merchant: string, id: string, type: string, target: string) {
   const category = type.startsWith('charge.') || type.startsWith('dispute.') || type.startsWith('payout.') ? 'payments'
-    : type.startsWith('subscription.') ? 'billing'
+    : type.startsWith('subscription.') || type.startsWith('quote.') || type.startsWith('credit_note.') ? 'billing'
     : type.startsWith('catalog.') || type.startsWith('checkout.') ? 'catalog' : null;
   if (!category) return;
   await client.query(`INSERT INTO notifications (merchant_id, user_id, id, event_type, target_id)

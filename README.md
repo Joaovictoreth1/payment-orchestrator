@@ -90,6 +90,14 @@ cobranças em análise seguem o fluxo de revisão do painel. Ambas as operaçõe
 POST exigem `Idempotency-Key`. Revogar um cartão impede novas cobranças,
 mas preserva o histórico e as respostas de tentativas anteriores.
 
+Em **Orçamentos e créditos**, emita notas de crédito sandbox e crie
+orçamentos em BRL para clientes do lojista. Converter um orçamento gera uma
+única cobrança Pix para o valor restante; a fatura PDF é emitida quando o
+pagamento for aprovado. Se o crédito cobrir o total, não há pagamento a
+simular. As notas mais antigas são aplicadas primeiro; saldos não utilizados
+ficam disponíveis para o próximo orçamento convertido do mesmo cliente.
+Créditos não se aplicam a cobranças avulsas nem assinaturas.
+
 ### Saldo e saques sandbox
 
 `GET /api/v1/balance` retorna centavos disponíveis e pendentes como strings inteiras; `GET /api/v1/balance-entries` lista o extrato paginado. Cada lançamento tem uma contrapartida de mesmo valor e sinal oposto. Capturas, tarifas e reembolsos aprovados são lançados na própria transação da cobrança. Cobranças do provedor integrado não entram no saldo sandbox.

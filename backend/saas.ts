@@ -29,6 +29,7 @@ import { languageLinks, selectLanguage, type Language } from './language.ts';
 import { apiMessage } from './api-language.ts';
 import { boletoDetails, pixCode, pixSvg } from './sandbox-payment.ts';
 import { cardFixtures, chargeSavedCard, listSavedCards, revokeCard, saveCard } from './saved-cards.ts';
+import { convertQuote, createQuoteBilling, listQuoteBilling } from './quote-billing.ts';
 import { createRecipient, listRecipients, validateSplits } from './splits.ts';
 import { createSubscription, planFields, scheduleCancellation, scheduleCancellationInTransaction, subscriptionFields } from './subscriptions.ts';
 import { acceptInvite, audit, changeMember, createInvite, type Actor } from './teams.ts';
@@ -585,6 +586,35 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3
       `, [merchant, paging.limit + 1, paging.offset]);
       return send(res, 200, paginated(rows, paging));
+    }
+    if (collection === 'quotes' || collection === 'credit-notes') {
+      const authorize = async (client: PoolClient) => {
+        if (auth) await requireIntegrationWriter(client, merchant, auth.user_id);
+      };
+      if (!id && method === 'GET') {
+        const paging = page(searchParams);
+        return send(res, 200, paginated(await listQuoteBilling(db, merchant, collection, paging.limit + 1, paging.offset), paging));
+      }
+      if (method === 'POST' && collection === 'quotes' && id && rest.length === 1 && rest[0] === 'convert') {
+        const result = await convertQuote(db, merchant, id, actor, authorize, baseUrl, encryptionKey);
+        if (result.error === 'missing') throw new ApiError(404, 'Not found');
+        return send(res, result.created ? 201 : 200, result.item);
+      }
+      if (method === 'POST' && !id) {
+        const key = req.headers['idempotency-key'];
+        if (typeof key !== 'string' || !/^[\w.:-]{1,128}$/.test(key)) throw new ApiError(400, 'Valid Idempotency-Key required');
+        const { customer_id: customer, amount_cents: amount, description } = await json(req, ['customer_id', 'amount_cents', 'description']);
+        if (typeof customer !== 'string' || !uuid.test(customer)) throw new ApiError(400, 'Invalid customer_id');
+        if (typeof amount !== 'number' || !Number.isInteger(amount) || amount < 1 || amount > 100_000_000) {
+          throw new ApiError(400, 'Invalid amount_cents');
+        }
+        const input = { customer_id: customer.toLowerCase(), amount_cents: amount, description: string(description, 'description', 500).trim() };
+        if (!input.description) throw new ApiError(400, 'Invalid description');
+        const result = await createQuoteBilling(db, merchant, collection, input, key, actor, authorize);
+        if (result.error === 'missing') throw new ApiError(404, 'Not found');
+        if (result.error === 'conflict') throw new ApiError(409, 'Idempotency key already used with another request');
+        return send(res, result.created ? 201 : 200, result.item);
+      }
     }
     if (collection === 'saved-cards') {
       const authorize = async (client: PoolClient) => {

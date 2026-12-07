@@ -17,6 +17,7 @@ import { Overview } from './dashboard-overview.jsx';
 import { Revenue } from './dashboard-revenue.jsx';
 import { PaymentDetails, PaymentForm, Payments, RefundForm } from './dashboard-payments.jsx';
 import { Quickstart } from './dashboard-quickstart.jsx';
+import { QuoteBilling } from './dashboard-quote-billing.jsx';
 import { RiskRules } from './dashboard-risk.jsx';
 import { SearchPalette, searchLabels } from './dashboard-search.jsx';
 import { Billing, BillingForm } from './dashboard-subscriptions.jsx';
@@ -25,7 +26,7 @@ import './dashboard.css';
 
 const navigation = [
   [message('OPERATIONS'), [['overview', message('Overview'), 'grid'], ['revenue', message('Revenue'), 'grid'], ['charges', message('Payments'), 'wallet'], ['payment-links', message('Payment links'), 'link'], ['customers', message('Customers'), 'people'],
-    ['catalog', message('Catalog'), 'list'], ['plans', message('Plans'), 'list'], ['subscriptions', message('Subscriptions'), 'wallet'], ['coupons', message('Coupons'), 'list'],
+    ['catalog', message('Catalog'), 'list'], ['quotes', message('Quotes and credits'), 'list'], ['plans', message('Plans'), 'list'], ['subscriptions', message('Subscriptions'), 'wallet'], ['coupons', message('Coupons'), 'list'],
     ['ledger', message('Balance and statement'), 'wallet'], ['recipients', message('Recipients'), 'people'], ['disputes', message('Disputes'), 'list'], ['risk-rules', message('Risk'), 'list']]],
   [message('DEVELOPER'), [['quickstart', message('Quickstart'), 'start'], ['api-reference', message('API reference'), 'start'], ['api-keys', message('API keys'), 'key'],
     ['webhook-endpoints', 'Webhooks', 'webhook'], ['webhook-deliveries', message('Event explorer'), 'list'],
@@ -449,6 +450,13 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
             reload();
             notify(message('Catalog item archived.'));
           }) })}
+        {data && screen === 'quotes' && <QuoteBilling data={data} busy={busy} canWrite={canWrite}
+          onWrite={(path, input, key) => run(async () => {
+            await write(path, { method: 'POST', data: input, key });
+            reload();
+            return true;
+          })}
+          onCharge={(id) => navigate(() => ({ screen: 'charges', filters: emptyFilters, page: 0, selected: id }), true)} />}
         {data && ['plans', 'subscriptions'].includes(screen) && createElement(Billing, { key: screen, screen, data, busy,
           onCharge: (id) => navigate(() => ({ screen: 'charges', filters: emptyFilters, page: 0, selected: id }), true),
           onCreate: canWrite ? () => show({ kind: 'billing', title: screen === 'plans' ? message('New plan') : message('New subscription') }) : null,
