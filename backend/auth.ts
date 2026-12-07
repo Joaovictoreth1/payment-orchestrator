@@ -73,19 +73,22 @@ export async function authenticateSession(db: Pool, credential: string | undefin
   return rows[0];
 }
 
-export async function authenticateKey(db: Pool, credential: string | undefined) {
+export async function authenticateKey(db: Pool, credential: string | undefined, ip: string | null) {
   if (!credential || !/^sk_test_[\w-]{43}$/.test(credential)) return;
-  const { rows } = await db.query<{ merchant_id: string; id: string; scopes: ApiScope[] | null }>(
-    'SELECT merchant_id, id, scopes FROM api_keys WHERE token_hash = $1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())', [digest(credential)]);
+  const { rows } = await db.query<{ merchant_id: string; id: string; scopes: ApiScope[] | null; network_allowed: boolean }>(`
+    SELECT merchant_id, id, scopes, cardinality(ip_allowlist) = 0
+      OR COALESCE($2::inet <<= ANY(ip_allowlist), false) AS network_allowed
+    FROM api_keys WHERE token_hash = $1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())`,
+  [digest(credential), ip]);
   return rows[0];
 }
 
-export async function createApiKey(db: PoolClient, merchant: string, name: string, scopes: ApiScope[] | null, expiresAt: Date | null) {
+export async function createApiKey(db: PoolClient, merchant: string, name: string, scopes: ApiScope[] | null, expiresAt: Date | null, networks: string[]) {
   const key = token('sk_test_');
   const { rows } = await db.query(
-    `INSERT INTO api_keys (id, merchant_id, name, prefix, token_hash, scopes, expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7)
-     RETURNING id, name, prefix, created_at, scopes, expires_at`,
-    [randomUUID(), merchant, name, key.slice(0, 16), digest(key), scopes, expiresAt],
+    `INSERT INTO api_keys (id, merchant_id, name, prefix, token_hash, scopes, expires_at, ip_allowlist) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+     RETURNING id, name, prefix, created_at, scopes, expires_at, ip_allowlist::text[]`,
+    [randomUUID(), merchant, name, key.slice(0, 16), digest(key), scopes, expiresAt, networks],
   );
   return { ...rows[0], key };
 }

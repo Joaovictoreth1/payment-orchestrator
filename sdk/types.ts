@@ -14,6 +14,7 @@ export interface Schemas {
   HostedInvoice: { charge_id: string; due_at: string; reminder_queued_at: string | null; url: string };
   WebhookEndpoint: { id: string; url: string; created_at: string; disabled_at: string | null; event_types: Array<string>; previous_secret_until: string | null };
   ApiKeyUsageDay: { day: string; requests: number; errors: number };
+  ApiKeyIpAllowlist: { id: string; ip_allowlist: Array<string> };
   TeamActivity: { id: string; action: string; actor_id: string; actor_email: string | null; target_id: string; created_at: string };
   BalanceEntry: { id: string; kind: "capture" | "fee" | "refund" | "dispute" | "dispute_reversal" | "payout" | "split" | "split_refund" | "split_dispute" | "split_dispute_reversal"; source_id: string; charge_id: string | null; currency: "BRL" | "USD" | "EUR"; amount_cents: number; counter_account: string; counter_cents: number; available_at: string; created_at: string };
   Payout: { id: string; amount_cents: number; currency: "BRL" | "USD" | "EUR"; created_at: string; bank_account_id: string | null };

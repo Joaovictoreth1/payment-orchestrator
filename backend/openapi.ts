@@ -1,4 +1,4 @@
-import type { ApiScope } from './auth.ts';
+import { apiScopes, type ApiScope } from './auth.ts';
 import { catalogCurrencies } from './catalog.ts';
 import { challengeStates } from './checkout-challenge.ts';
 import { teamGrants } from './custom-team-roles.ts';
@@ -11,6 +11,7 @@ const amount = { type: 'integer', minimum: 1, maximum: 100_000_000 };
 const id = { type: 'string', format: 'uuid' };
 const text = { type: 'string' };
 const timestamp = { type: 'string', format: 'date-time' };
+const keyNetworkList = { type: 'array', maxItems: 20, items: { ...text, maxLength: 49, description: 'Rede IPv4 ou IPv6 em CIDR; máscara /0 não permitida.' } };
 const customRolePermissions = { type: 'array', items: { enum: teamGrants }, minItems: 1, maxItems: teamGrants.length, uniqueItems: true };
 const completedSteps = { type: 'array', items: { enum: onboardingSteps }, uniqueItems: true };
 const shape = (properties: object, required: string[] = []) => ({ type: 'object', properties, required, additionalProperties: false });
@@ -107,6 +108,7 @@ const schemas = {
     event_types: eventTypes, previous_secret_until: nullable(timestamp) }),
   ApiKeyUsageDay: shape({ day: { ...text, format: 'date' }, requests: { type: 'integer' }, errors: { type: 'integer' } },
     ['day', 'requests', 'errors']),
+  ApiKeyIpAllowlist: shape({ id, ip_allowlist: keyNetworkList }, ['id', 'ip_allowlist']),
   TeamActivity: shape({ id: text, action: text, actor_id: id, actor_email: nullable(text), target_id: text, created_at: timestamp },
     ['id', 'action', 'actor_id', 'actor_email', 'target_id', 'created_at']),
   BalanceEntry: shape({ id: text, kind: { enum: ['capture', 'fee', 'refund', 'dispute', 'dispute_reversal', 'payout', 'split', 'split_refund', 'split_dispute', 'split_dispute_reversal'] },
@@ -471,6 +473,21 @@ export function openApi() {
   paths['/dashboard/v1/api-keys/{id}/usage'] = {
     get: dashboardOperation('Consultar requisições e erros por dia UTC de uma chave (proprietário ou administrador)', 200,
       shape({ days: { type: 'array', items: ref('ApiKeyUsageDay'), minItems: 30, maxItems: 30 } }, ['days']), [customerId]),
+  };
+  paths['/dashboard/v1/api-keys/{id}/ip-allowlist'] = {
+    put: dashboardOperation('Atualizar redes permitidas da chave (proprietário ou administrador)', 200, ref('ApiKeyIpAllowlist'),
+      [customerId, merchantId], shape({ ip_allowlist: keyNetworkList }, ['ip_allowlist'])),
+  };
+  const keyFields = { name: { ...text, minLength: 1, maxLength: 80 }, ip_allowlist: keyNetworkList,
+    scopes: nullable({ type: 'array', minItems: 1, maxItems: apiScopes.length, items: { enum: apiScopes } }), expires_at: nullable(timestamp) };
+  const keySummary = { ...keyFields, id, prefix: text, created_at: timestamp };
+  paths['/dashboard/v1/api-keys'] = {
+    get: dashboardOperation('Listar chaves de teste e suas redes permitidas', 200, { type: 'array', items: shape({
+      ...keySummary, revoked_at: nullable(timestamp),
+    }, [...Object.keys(keySummary), 'revoked_at']) }),
+    post: dashboardOperation('Criar uma chave com redes permitidas opcionais', 201, shape({
+      ...keySummary, key: text,
+    }, [...Object.keys(keySummary), 'key']), [merchantId], shape(keyFields, ['name'])),
   };
   paths['/dashboard/v1/team-activity'] = {
     get: dashboardOperation('Listar alterações de acesso à equipe (proprietário ou administrador)', 200, paged(ref('TeamActivity')), [

@@ -305,12 +305,15 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
       const scopes = fields.getAll('scope');
       if (keys && !scopes.length) throw new Error(message('Select at least one permission.'));
       const date = fields.get('expires_at');
-      const form = keys ? { name: fields.get('name'), scopes, ...(date ? { expires_at: new Date(date).toISOString() } : {}) }
+      const form = keys ? { name: fields.get('name'), scopes, ip_allowlist: keyNetworks(fields), ...(date ? { expires_at: new Date(date).toISOString() } : {}) }
         : { url: fields.get('url') };
       const row = await write(screen, { method: 'POST', data: form });
       setModal({ kind: 'secret', title: screen === 'api-keys' ? message('Your new API key') : message('Your signing secret'), secret: row.key ?? row.secret });
       reload();
     });
+  }
+  function keyNetworks(fields) {
+    return String(fields.get('ip_allowlist') ?? '').split(/[\n,]+/).map((value) => value.trim()).filter(Boolean);
   }
   function submitCustomer(event) {
     event.preventDefault();
@@ -420,6 +423,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
         })}
         {data && ['api-keys', 'webhook-endpoints'].includes(screen) && createElement(Integrations, { data, screen,
           onUsage: canWrite ? (row) => show({ kind: 'key-usage', title: message('API key usage'), row }) : null,
+          onNetworks: canWrite ? (row) => show({ kind: 'key-networks', title: message('API key IP allowlist'), row }) : null,
           onWebhookSettings: canWrite ? (row) => show({ kind: 'webhook-settings', title: message('Webhook settings'), row }) : null,
           onCreate: canWrite ? () => show({ kind: 'integration', title: keys ? message('New API key') : message('New endpoint') }) : null,
           onRemove: canWrite ? (row) => show({ kind: 'confirm', title: keys ? message('Revoke key?') : message('Disable endpoint?'), row }) : null, onDeliveries: () => go('webhook-deliveries') })}
@@ -678,11 +682,26 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
             ['payouts:write', message('Sandbox payouts')], ['disputes:write', message('Sandbox disputes')], ['recipients:write', message('Sandbox recipients')],
             ['catalog:write', message('Catalog management')]].map(([scope, label]) =>
             <label key={scope}><input type="checkbox" name="scope" value={scope} defaultChecked={scope === 'read'} /> {label}</label>)}</fieldset>
-          <label>{message('Expiration (optional, local time)')}<input type="datetime-local" name="expires_at" /></label></>
+          <label>{message('Expiration (optional, local time)')}<input type="datetime-local" name="expires_at" /></label>
+          <label>{message('IP allowlist (CIDR)')}<textarea name="ip_allowlist" rows="3" maxLength={1000} placeholder="192.0.2.0/24" /></label>
+        </>
           : <label>{message('HTTPS endpoint URL')}<input name="url" type="url" required maxLength={2048} /></label>}
         <button className="primary" disabled={busy}>{keys ? message('Create key') : message('Create endpoint')}</button></form>,
       activeModal.kind === 'secret' && <><p className="info">{message('Save this value now. It cannot be displayed again.')}</p>
         <p><code className="secret">{modal.secret}</code></p><button className="primary" onClick={() => copy(modal.secret)}>{message('Copy secret')}</button></>,
+      activeModal.kind === 'key-networks' && <form className="stack" onSubmit={(event) => {
+        event.preventDefault();
+        const ip_allowlist = keyNetworks(new FormData(event.currentTarget));
+        void run(async () => {
+          await write(`api-keys/${modal.row.id}/ip-allowlist`, { method: 'PUT', data: { ip_allowlist } });
+          show(null); reload(); notify(message('API key allowlist saved.'));
+        });
+      }}>
+        <p>{message('Enter one IPv4 or IPv6 network per line. An empty list allows all networks.')}</p>
+        <label>{message('IP allowlist (CIDR)')}<textarea name="ip_allowlist" defaultValue={modal.row.ip_allowlist.join('\n')}
+          rows="5" maxLength={1000} /></label>
+        <button className="primary" disabled={busy}>{message('Save IP allowlist')}</button>
+      </form>,
       activeModal.kind === 'confirm' && <><p>{message('This action is permanent.') + " "}{keys ? message('The integration will no longer be able to authenticate with this key.') : message('This endpoint will stop receiving new events.')}</p>
         <div className="actions"><button className="secondary" disabled={busy} onClick={() => show(null)}>{message('Cancel')}</button>
           <button className="danger" disabled={busy} onClick={() => run(async () => {

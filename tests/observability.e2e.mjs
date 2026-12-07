@@ -63,6 +63,13 @@ test('dashboard shows team changes and API key usage counts', async ({ page }) =
   await expect(dialog.getByRole('img', { name: 'Daily API requests and errors' })).toBeVisible();
   await dialog.getByText('View usage counts').click();
   await expect(dialog.getByRole('row').nth(1).getByRole('cell').first()).toHaveText('1');
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Edit IP allowlist' }).click();
+  await dialog.getByLabel('IP allowlist (CIDR)').fill('192.0.2.0/24\n2001:db8::/32');
+  await dialog.getByRole('button', { name: 'Save IP allowlist' }).click();
+  await expect(page.getByText('API key allowlist saved.')).toBeVisible();
+  await expect(page.getByText(/192\.0\.2\.0\/24.*2001:db8::\/32/)).toBeVisible();
+  expect((await page.request.get('/api/v1/customers', { headers: { Authorization: `Bearer ${key}` } })).status()).toBe(403);
 });
 
 test('dashboard correlates authenticated API requests and resends a webhook from the event explorer', async ({ page }) => {

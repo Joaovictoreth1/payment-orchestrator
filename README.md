@@ -224,6 +224,20 @@ exigem proprietário e são auditadas. O SDK permite saques manuais com
 
 Em **Saldo e extrato → Relatórios por e-mail**, proprietários e administradores podem habilitar um resumo semanal (segunda-feira) ou mensal, à meia-noite UTC. O e-mail contém totais do extrato por tipo e receita líquida de reembolsos por método do período calendário encerrado, sem dados de pagadores. O destinatário é o e-mail do cadastro do lojista. O outbox recebe no máximo um relatório por lojista, frequência e período; após indisponibilidade o worker retoma períodos atrasados. É desativado por padrão e depende da configuração SMTP para entrega.
 
+### Redes permitidas para chaves de API
+
+Em **Chaves de API**, configure ou edite até 20 redes IPv4 ou IPv6 no formato
+CIDR. A lista vazia mantém o acesso sem restrição de rede. Máscaras `/0` não
+são aceitas; informe redes IPv4 com a notação IPv4, não IPv6 mapeado. As redes
+são armazenadas em forma canônica. Endereços fora da lista recebem
+`403 ip_not_allowed`, mesmo com chave e escopo válidos.
+
+O endereço vem da conexão e, quando configurado, da cadeia de proxies confiáveis
+em `TRUST_PROXY`; cabeçalhos de clientes diretos não substituem o endereço.
+Proprietários e administradores editam a lista, e as alterações geram
+`key.ip_allowlist_updated` na auditoria. O SDK exporta o tipo
+`Schemas['ApiKeyIpAllowlist']`; o gerenciamento exige sessão do painel.
+
 ### Lembrete de checkout não concluído
 
 No checkout de catálogo associado a um cliente fictício, o comprador pode

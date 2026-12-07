@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Pool, PoolClient } from 'pg';
 import { apiScopes, authenticateKey, authenticateSession, createApiKey, digest, login, session, signup, type ApiScope, type Role } from './auth.ts';
+import { normalizeKeyIp, parseKeyNetworks } from './api-key-networks.ts';
 import { brandBadge, brandStyles, escapeHtml, readBranding, readableBrandText, saveBranding, validateBranding } from './branding.ts';
 import { archiveCatalog, createPrice, createProduct, isCatalogCurrency, listCatalog, readCatalog } from './catalog.ts';
 import { archiveCatalogLink, catalogLinkResponse, createCatalogLink, listCatalogLinks, publicCatalogLink,
@@ -547,9 +548,10 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       if (!route) throw new ApiError(404, 'Not found');
       if (route.anonymous) return send(res, 200, openApi());
     }
-    const keyAuth = dashboard ? undefined : await authenticateKey(db, credential);
+    const keyAuth = dashboard ? undefined : await authenticateKey(db, credential, normalizeKeyIp(ip));
     if (route && keyAuth) trackApi(keyAuth.merchant_id, route.resource, keyAuth.id);
     if (keyAuth && !await apiLimit(keyAuth.id, res)) throw limited();
+    if (keyAuth && !keyAuth.network_allowed) throw new ApiError(403, 'API key network not allowed', 'ip_not_allowed');
     if (route && keyAuth?.scopes && !keyAuth.scopes.includes(scopeFor(route))) throw new ApiError(403, 'Insufficient API key scope', 'insufficient_scope');
     const auth = dashboard ? await authenticateSession(db, credential) : undefined;
     if (!auth && !keyAuth) throw new ApiError(401, 'Authentication required');
@@ -1285,8 +1287,11 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       });
       return send(res, method === 'GET' ? 200 : method === 'POST' ? 201 : 204, result);
     }
-    if (rest.length && !(dashboard && collection === 'webhook-endpoints' && id && rest.length === 1
-      && ((method === 'PUT' && rest[0] === 'filters') || (method === 'POST' && rest[0] === 'rotate-secret')))) {
+    const integrationAction = dashboard && id && rest.length === 1 && (
+      (collection === 'api-keys' && method === 'PUT' && rest[0] === 'ip-allowlist')
+      || (collection === 'webhook-endpoints' && ((method === 'PUT' && rest[0] === 'filters')
+        || (method === 'POST' && rest[0] === 'rotate-secret'))));
+    if (rest.length && !integrationAction) {
       throw new ApiError(404, 'Not found');
     }
     if (collection === 'plans' || collection === 'subscriptions') {
@@ -1493,23 +1498,42 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       }
     }
 
-    if (dashboard && collection === 'api-keys') {
+    if (dashboard && collection === 'api-keys' && rest.length === 1 && rest[0] === 'ip-allowlist' && id && method === 'PUT') {
+      const networks = parseKeyNetworks((await json(req, ['ip_allowlist'])).ip_allowlist);
+      if (!networks) throw new ApiError(400, 'Invalid API key network allowlist');
+      return send(res, 200, await transaction(db, async (client) => {
+        await requireIntegrationWriter(client, merchant, actor.id);
+        const { rows: [row] } = await client.query(`SELECT id, ip_allowlist::text[], ip_allowlist = $3::cidr[] AS unchanged
+          FROM api_keys WHERE merchant_id = $1 AND id = $2 AND revoked_at IS NULL FOR UPDATE`, [merchant, id, networks]);
+        if (!row) throw new ApiError(404, 'Not found');
+        if (row.unchanged) return { id, ip_allowlist: row.ip_allowlist };
+        const { rows: [updated] } = await client.query(`UPDATE api_keys SET ip_allowlist = $3
+          WHERE merchant_id = $1 AND id = $2 RETURNING id, ip_allowlist::text[]`, [merchant, id, networks]);
+        await audit(client, merchant, actor, 'key.ip_allowlist_updated', id);
+        return updated;
+      }));
+    }
+    if (dashboard && collection === 'api-keys' && !rest.length) {
       if (method === 'POST' && !id) {
-        const input = await json(req, ['name', 'scopes', 'expires_at']);
+        const input = await json(req, ['name', 'scopes', 'expires_at', 'ip_allowlist']);
         const scopes = input.scopes ?? null;
         if (scopes !== null && (!Array.isArray(scopes) || !scopes.length || scopes.length > apiScopes.length
           || scopes.some((item) => !apiScopes.includes(item)))) throw new ApiError(400, 'Invalid scopes');
         const expiry = optionalExpiry(input.expires_at);
+        const networks = parseKeyNetworks(input.ip_allowlist === undefined ? [] : input.ip_allowlist);
+        if (!networks) throw new ApiError(400, 'Invalid API key network allowlist');
         return send(res, 201, await transaction(db, async (client) => {
           await requireIntegrationWriter(client, merchant, actor.id);
           const key = await createApiKey(client, merchant, string(input.name, 'name', 80),
-            scopes === null ? null : [...new Set(scopes as ApiScope[])], expiry);
+            scopes === null ? null : [...new Set(scopes as ApiScope[])], expiry, networks);
           await audit(client, merchant, actor, 'key.created', key.id);
+          if (networks.length) await audit(client, merchant, actor, 'key.ip_allowlist_updated', key.id);
           return key;
         }));
       }
       if (method === 'GET' && !id) {
-        const { rows } = await db.query('SELECT id, name, prefix, created_at, revoked_at, scopes, expires_at FROM api_keys WHERE merchant_id = $1 ORDER BY created_at DESC', [merchant]);
+        const { rows } = await db.query(`SELECT id, name, prefix, created_at, revoked_at, scopes, expires_at, ip_allowlist::text[]
+          FROM api_keys WHERE merchant_id = $1 ORDER BY created_at DESC`, [merchant]);
         return send(res, 200, rows);
       }
       if (method === 'DELETE' && id) {

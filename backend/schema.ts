@@ -1021,4 +1021,8 @@ export const migrations = [
   );
   ALTER TABLE email_outbox ADD COLUMN checkout_recovery_id uuid REFERENCES checkout_recovery ON DELETE CASCADE;
   ` },
+  { version: 1044, sql: `
+  ALTER TABLE api_keys ADD COLUMN ip_allowlist cidr[] NOT NULL DEFAULT '{}',
+    ADD CHECK (cardinality(ip_allowlist) <= 20 AND array_position(ip_allowlist, NULL) IS NULL);
+  ` },
 ];

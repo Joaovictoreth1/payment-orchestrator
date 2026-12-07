@@ -83,7 +83,7 @@ export function ApiKeyUsage({ id }) {
   </div>;
 }
 
-export function Integrations({ screen, data, onCreate, onRemove, onDeliveries, onUsage, onWebhookSettings }) {
+export function Integrations({ screen, data, onCreate, onRemove, onDeliveries, onUsage, onWebhookSettings, onNetworks }) {
   const keys = screen === 'api-keys';
   return <section className="panel records">
     <div className="section-header"><div><h2>{keys ? message('Test keys') : message('Registered destinations')}</h2>
@@ -96,12 +96,14 @@ export function Integrations({ screen, data, onCreate, onRemove, onDeliveries, o
       return <li key={row.id}><div><strong>{keys ? row.name : row.url}</strong>
         <small>{keys && <><code>{row.prefix}…</code> · </>}{dateTime(row.created_at)}</small>
         {keys && <small>{row.scopes?.join(', ') ?? message('Full access')} · {row.expires_at ? `${message('Expires:')} ${dateTime(row.expires_at)}` : message('No expiration')}</small>}
+        {keys && <small>{message('IP allowlist (CIDR)')}: {row.ip_allowlist.join(', ') || message('All networks')}</small>}
         {!keys && <small>{row.event_types.join(', ') || message('All event types')}</small>}
         {!keys && row.previous_secret_until && Date.parse(row.previous_secret_until) > Date.now()
           && <small>{message('Previous secret valid until:')} {dateTime(row.previous_secret_until)}</small>}</div>
         <span className="pill">{expired && !row.revoked_at ? message('Expired key') : inactive ? message('Inactive') : message('Active key')}</span>
         <div className="actions">
           {keys && onUsage && <button className="secondary" onClick={() => onUsage(row)}>{message('View key usage')}</button>}
+          {keys && onNetworks && !inactive && <button className="secondary" onClick={() => onNetworks(row)}>{message('Edit IP allowlist')}</button>}
           {!keys && onWebhookSettings && !inactive && <button className="secondary" onClick={() => onWebhookSettings(row)}>{message('Webhook settings')}</button>}
           {onRemove && !inactive && <button className="secondary" onClick={() => onRemove(row)}>{keys ? message('Revoke') : message('Disable')}</button>}
         </div></li>;

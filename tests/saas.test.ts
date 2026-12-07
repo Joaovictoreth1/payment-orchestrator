@@ -13,6 +13,7 @@ import { MercadoPago, sandbox } from '../backend/providers.ts';
 import { reconcileRefundOne } from '../backend/refunds.ts';
 import { createSaasServer } from '../backend/saas.ts';
 import { billSubscriptionOne } from '../backend/subscriptions.ts';
+import { parseTrustProxy } from '../backend/trusted-proxy.ts';
 import { deliverOne, signDelivery } from '../backend/webhooks.ts';
 
 test('an unavailable database fails readiness but not liveness', async (t) => {
@@ -103,9 +104,9 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
     reconcileRefund: adapter.reconcileRefund.bind(adapter),
   };
   const origin = 'http://127.0.0.1';
-  const launch = async (pool = db) => {
+  const launch = async (pool = db, trustProxy?: ReturnType<typeof parseTrustProxy>) => {
     const server = createSaasServer({
-      db: pool, encryptionKey, providers: { sandbox: sandbox(origin, encryptionKey), mercado_pago: remote }, baseUrl: origin,
+      db: pool, encryptionKey, providers: { sandbox: sandbox(origin, encryptionKey), mercado_pago: remote }, baseUrl: origin, trustProxy,
     });
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
@@ -1095,6 +1096,37 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
       assert.equal((await request(sharedPath, { method: 'PUT', cookie: b.cookie })).status, 204);
       assert.equal((await list(b.cookie)).find(({ id }) => id === shared.id)?.read_at, readAt);
       assert.equal((await list(a.cookie)).find(({ id }) => id === shared.id)?.read_at, null);
+    });
+    await t.test('API key networks enforce CIDRs and use only trusted proxy attribution', async (t) => {
+      const [direct, proxied] = await Promise.all([launch(), launch(db, parseTrustProxy('127.0.0.1/32'))]);
+      t.after(() => Promise.all([direct.close(), proxied.close()]));
+      const make = (ip_allowlist: string[]) => request('/dashboard/v1/api-keys', {
+        cookie: a.cookie, body: { name: 'CIDR test', scopes: ['read'], ip_allowlist },
+      }, direct.base);
+      assert.equal((await make(['0.0.0.0/0'])).status, 400);
+      const response = await make(['2001:db8:10::1/48', '192.0.2.17/24', '192.0.2.1/24']);
+      assert.equal(response.status, 201);
+      const key = await response.json();
+      assert.deepEqual(key.ip_allowlist, ['192.0.2.0/24', '2001:db8:10::/48']);
+      const customers = (base: string, ip: string) => fetch(base + '/api/v1/customers', {
+        headers: { Authorization: 'Bearer ' + key.key, 'X-Forwarded-For': ip },
+      });
+      const rejected = await customers(direct.base, '192.0.2.17');
+      assert.equal(rejected.status, 403);
+      assert.equal((await rejected.json()).code, 'ip_not_allowed');
+      assert.equal((await customers(proxied.base, '192.0.2.17')).status, 200);
+      assert.equal((await customers(proxied.base, '2001:db8:10::1')).status, 200);
+      assert.equal((await customers(proxied.base, '2001:db8:11::1')).status, 403);
+      assert.equal((await customers(proxied.base, '192.0.2.17, 198.51.100.3')).status, 403);
+      const edit = (cookie: string, id: string, ip_allowlist: string[]) => request(`/dashboard/v1/api-keys/${id}/ip-allowlist`,
+        { cookie, body: { ip_allowlist }, method: 'PUT' }, direct.base);
+      assert.equal((await edit(a.cookie, bKey.id, [])).status, 404);
+      assert.equal((await edit(b.cookie, key.id, [])).status, 403);
+      assert.equal((await edit(a.cookie, key.id, ['127.0.0.1/32'])).status, 200);
+      assert.equal((await edit(a.cookie, key.id, ['127.0.0.1/32'])).status, 200);
+      assert.equal((await customers(direct.base, '2001:db8:11::1')).status, 200);
+      const auditRows = await db.query('SELECT action FROM audit_log WHERE merchant_id = $1 AND target_id = $2 ORDER BY id', [a.id, key.id]);
+      assert.deepEqual(auditRows.rows.map(({ action }) => action), ['key.created', 'key.ip_allowlist_updated', 'key.ip_allowlist_updated']);
     });
     await t.test('signed sandbox card challenges require completion and settle once', async (t) => {
       const checkoutServer = await launch();

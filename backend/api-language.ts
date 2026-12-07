@@ -1,6 +1,8 @@
 import type { Language } from './language.ts';
 
 export const apiPortuguese: Readonly<Record<string, string>> = {
+  'Invalid API key network allowlist': 'Lista de redes permitidas da chave de API inválida.',
+  'API key network not allowed': 'Rede não permitida para esta chave de API.',
   'Invalid saved view': 'Visualização salva inválida.',
   'Saved view limit reached': 'Limite de visualizações salvas atingido.',
   'A saved view already has this name': 'Já existe uma visualização salva com este nome.',
