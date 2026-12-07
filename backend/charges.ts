@@ -9,6 +9,7 @@ import { queueMail } from './email.ts';
 import { invoiceLink } from './invoices.ts';
 import type { Payment, Provider, ProviderResult, Status } from './providers.ts';
 import { sandboxCheckoutUrl } from './providers.ts';
+import type { RecordMetadata } from './record-metadata.ts';
 import { evaluateRisk, recordRiskSignals, riskOperator } from './risk.ts';
 import { boletoDetails, pixCode } from './sandbox-payment.ts';
 import { allocateSplits, saveSplits, type validateSplits } from './splits.ts';
@@ -16,8 +17,7 @@ import { heldCancellationDue } from './subscription-calendar.ts';
 import { audit, type Actor } from './teams.ts';
 import { queueEvent } from './webhooks.ts';
 
-export type Charge = Payment & {
-  tags: string[];
+export type Charge = Payment & RecordMetadata & {
   merchant_id: string; kind: 'charge' | 'payment_link'; provider: 'sandbox' | 'mercado_pago';
   status: Status | 'partially_refunded' | 'refunded' | 'requires_review' | 'expired'; checkout_url: string | null; provider_id: string | null;
   customer_id: string | null; refunded_cents: number; credit_cents: number;

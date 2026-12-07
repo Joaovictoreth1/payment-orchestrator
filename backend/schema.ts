@@ -1081,4 +1081,13 @@ export const migrations = [
     PRIMARY KEY (merchant_id, id), UNIQUE (merchant_id, request_key)
   );
   ` },
+  { version: 1051, sql: `
+  ALTER TABLE charges ADD COLUMN metadata jsonb NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(metadata) = 'object');
+  ALTER TABLE customers ADD COLUMN tags text[] NOT NULL DEFAULT '{}',
+    ADD COLUMN metadata jsonb NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(metadata) = 'object'),
+    ADD CHECK (cardinality(tags) <= 20 AND array_position(tags, NULL) IS NULL),
+    ADD CHECK (anonymized_at IS NULL OR (tags = '{}' AND metadata = '{}'));
+  CREATE INDEX charges_tags_gin ON charges USING gin (tags) WHERE kind = 'charge';
+  CREATE INDEX customers_tags_gin ON customers USING gin (tags);
+  ` },
 ];

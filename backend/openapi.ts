@@ -4,7 +4,8 @@ import { challengeStates } from './checkout-challenge.ts';
 import { teamGrants } from './custom-team-roles.ts';
 import { onboardingSteps } from './onboarding.ts';
 import { refundReasons } from './refunds.ts';
-import { batchChargeLimit, tagLimit, tagPattern } from './charge-batches.ts';
+import { batchChargeLimit } from './charge-batches.ts';
+import { metadataValueLimit, tagLimit, tagPattern } from './record-metadata.ts';
 import { cardFixtures } from './saved-cards.ts';
 import { savedChargeMethods, savedChargeSorts, savedChargeStatuses, savedCustomerSorts, savedCustomerStatuses, savedViewScreens } from './saved-views.ts';
 import { eventTypePattern } from './webhooks.ts';
@@ -14,6 +15,7 @@ const id = { type: 'string', format: 'uuid' };
 const chargeIds = { type: 'array', items: id, minItems: 1, maxItems: batchChargeLimit, uniqueItems: true };
 const tag = { type: 'string', pattern: tagPattern };
 const tags = { type: 'array', items: tag, maxItems: tagLimit, uniqueItems: true };
+const metadata = { type: 'object', maxProperties: tagLimit, propertyNames: tag, additionalProperties: { type: 'string', maxLength: metadataValueLimit } };
 const text = { type: 'string' };
 const timestamp = { type: 'string', format: 'date-time' };
 const utcDay = { ...text, format: 'date' };
@@ -145,7 +147,7 @@ const schemas = {
     churned_subscriptions: { type: 'integer' }, churn_rate: nullable({ type: 'number', minimum: 0, maximum: 1 }),
     days: { type: 'array', items: ref('RevenueDay') } },
   ['mrr_cents', 'active_subscriptions', 'starting_subscriptions', 'churned_subscriptions', 'churn_rate', 'days']),
-  Charge: shape({ id, ...paymentFields, amount_cents: { ...amount, minimum: 0 }, customer_id: nullable(id), currency: { const: 'BRL' }, tags,
+  Charge: shape({ id, ...paymentFields, amount_cents: { ...amount, minimum: 0 }, customer_id: nullable(id), currency: { const: 'BRL' }, tags, metadata,
     kind: { enum: ['charge', 'payment_link'] }, status: { enum: statuses },
     checkout_challenge: { enum: challengeStates, description: 'Estado do desafio simulado, quando escolhido no checkout de cartão sandbox.' },
     checkout_url: { ...nullable(text), description: 'Omitido como null para chaves com escopos sem charges:write.' },
@@ -156,7 +158,8 @@ const schemas = {
     reason: { enum: refundReasons } }),
   RefundSettings: shape({ threshold_cents: nullable(amount) }, ['threshold_cents']),
   OverviewKpis: shape({ current: overviewPeriod, previous: overviewPeriod }, ['current', 'previous']),
-  Customer: shape({ id, ...customer.properties, created_at: timestamp, anonymized_at: nullable(timestamp) }),
+  Customer: shape({ id, ...customer.properties, tags, metadata, created_at: timestamp, anonymized_at: nullable(timestamp) }),
+  RecordMetadata: shape({ id, tags, metadata }, ['id', 'tags', 'metadata']),
   CustomerAnonymization: shape({ id, anonymized_at: timestamp }),
   CustomerDataExport: shape({
     version: { const: 1 }, exported_at: timestamp, customer: ref('Customer'),
@@ -265,6 +268,8 @@ export const publicRoutes: Route[] = [
   { method: 'POST', resource: 'charge-batch-tags', summary: 'Adicionar tag às cobranças selecionadas',
     input: shape({ charge_ids: chargeIds, tag }, ['charge_ids', 'tag']),
     output: shape({ items: { type: 'array', items: shape({ id, tags }, ['id', 'tags']) } }, ['items']) },
+  { method: 'PUT', resource: 'charges/{id}/metadata', summary: 'Substituir etiquetas e metadados da cobrança',
+    input: shape({ tags, metadata }, ['tags', 'metadata']), output: ref('RecordMetadata') },
   { method: 'POST', resource: 'charge-batch-refunds', summary: 'Reembolsar o saldo restante das cobranças selecionadas',
     input: shape({ charge_ids: chargeIds, confirm: { const: true }, reason: { enum: refundReasons } }, ['charge_ids', 'confirm']),
     output: shape({ items: { type: 'array', items: { oneOf: [
@@ -287,6 +292,8 @@ export const publicRoutes: Route[] = [
   { method: 'POST', resource: 'customers', summary: 'Cadastrar cliente', input: customer, output: ref('Customer'), codes: [201] },
   { method: 'PUT', resource: 'customers/{id}/tax-id', summary: 'Definir ou remover CPF/CNPJ do cliente',
     input: shape({ tax_id: taxId }, ['tax_id']), output: ref('Customer') },
+  { method: 'PUT', resource: 'customers/{id}/metadata', summary: 'Substituir etiquetas e metadados do cliente',
+    input: shape({ tags, metadata }, ['tags', 'metadata']), output: ref('RecordMetadata') },
   { method: 'GET', resource: 'plans', summary: 'Listar planos', output: paged(ref('Plan')), paging: true },
   { method: 'GET', resource: 'plans/{id}', summary: 'Consultar plano', output: ref('Plan') },
   { method: 'POST', resource: 'plans', summary: 'Criar plano', input: plan, output: ref('Plan'), codes: [201] },
@@ -351,6 +358,8 @@ export function openApi() {
     if (route.resource === 'saved-cards' && route.method === 'GET') {
       parameters.push({ name: 'customer_id', in: 'query', required: true, schema: id });
     }
+    if (route.method === 'GET' && (route.resource === 'charges' || route.resource === 'customers'))
+      parameters.push({ name: 'tag', in: 'query', schema: tag });
     if (route.paging) parameters.push(
       { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100, default: 25 } },
       { name: 'offset', in: 'query', schema: { type: 'integer', minimum: 0, maximum: 1_000_000, default: 0 } },

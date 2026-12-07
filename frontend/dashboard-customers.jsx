@@ -4,6 +4,7 @@ import { api } from './dashboard-api.jsx';
 import { currency } from './dashboard-data.ts';
 import { Badge, dateTime, Pager } from './dashboard-payments.jsx';
 import { SavedCards } from './dashboard-saved-cards.jsx';
+import { RecordLabels } from './dashboard-record-metadata.jsx';
 
 const defaultFilters = { query: '', status: '', sort: 'newest' };
 
@@ -15,7 +16,8 @@ export function Customers({ data, open, onCreate, savedViews }) {
     setIndex(0);
   }
   const query = filters.query.trim().toLowerCase();
-  const rows = data.items.filter((row) => (!query || [row.name, row.email, row.id].some((value) => value.toLowerCase().includes(query)))
+  const rows = data.items.filter((row) => (query.startsWith('tag:') ? row.tags?.includes(query.slice(4).trim())
+    : !query || [row.name, row.email, row.id].some((value) => value.toLowerCase().includes(query)))
     && (!filters.status || (filters.status === 'anonymized') === Boolean(row.anonymized_at)));
   if (filters.sort === 'oldest') rows.reverse();
   if (filters.sort === 'name') rows.sort((a, b) => a.name.localeCompare(b.name));
@@ -25,7 +27,7 @@ export function Customers({ data, open, onCreate, savedViews }) {
       {onCreate && <button className="primary" onClick={onCreate}>{message('+ New customer')}</button>}</div>
     {data.truncated && <p className="muted">{message('Showing the 1,000 most recent customers.')}</p>}
     <div className="filters">
-      <label>{message('Search customers')}<input type="search" maxLength={128} value={filters.query}
+      <label>{message('Search customers')}<input type="search" maxLength={128} value={filters.query} placeholder={message('Name, email or tag:label')}
         onChange={(event) => apply({ ...filters, query: event.target.value })} /></label>
       <label>{message('Customer status')}<select value={filters.status} onChange={(event) => apply({ ...filters, status: event.target.value })}>
         <option value="">{message('All')}</option><option value="active">{message('Active')}</option>
@@ -38,14 +40,14 @@ export function Customers({ data, open, onCreate, savedViews }) {
     </div>
     {savedViews(filters, apply)}
     {rows.length ? <ul className="integration-list">{rows.slice(page * 10, page * 10 + 10).map((row) => <li key={row.id}>
-      <div><strong>{row.name}</strong><small>{row.email}</small></div>
+      <div><strong>{row.name}</strong><small>{row.email}</small>{row.tags?.length > 0 && <small>{row.tags.join(', ')}</small>}</div>
       <button className="secondary" onClick={() => open(row)}>{message('View history')}</button>
     </li>)}</ul> : <p className="empty">{data.items.length ? message('No results for these filters.') : message('No customers yet.')}</p>}
     {createElement(Pager, { page, total: rows.length, onPage: setIndex })}
   </section>;
 }
 
-export function CustomerDetails({ row, merchantId, managePortal, copy, busy, onCardCharge, onExport, onAnonymize, onTaxId }) {
+export function CustomerDetails({ row, merchantId, managePortal, copy, busy, onCardCharge, onExport, onAnonymize, onTaxId, onEditMetadata }) {
   const [offset, setOffset] = useState(0);
   const [result, setResult] = useState(null);
   const [portal, setPortal] = useState(null);
@@ -126,6 +128,7 @@ export function CustomerDetails({ row, merchantId, managePortal, copy, busy, onC
       <div><dt>{message('Gross paid')}</dt><dd>{currency(row.totals.paid_cents)}</dd></div>
       <div><dt>{message('Refunded total')}</dt><dd>{currency(row.totals.refunded_cents)}</dd></div>
     </dl>
+    <RecordLabels row={row} onEdit={onEditMetadata} />
     {onTaxId && <form className="stack" key={row.tax_id} onSubmit={(event) => {
       event.preventDefault();
       onTaxId(new FormData(event.currentTarget).get('tax_id').trim() || null);

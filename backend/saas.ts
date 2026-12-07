@@ -10,7 +10,7 @@ import { archiveCatalog, createPrice, createProduct, isCatalogCurrency, listCata
 import { archiveCatalogLink, catalogLinkResponse, createCatalogLink, listCatalogLinks, publicCatalogLink,
   redeemCatalogLink, validCatalogLink } from './catalog-links.ts';
 import { applyResult, createCharge, publicCharge, reviewCharge, type Charge, type Providers } from './charges.ts';
-import { parseChargeSelection, parseTag, refundChargeBatch, tagChargeBatch } from './charge-batches.ts';
+import { parseChargeSelection, refundChargeBatch, tagChargeBatch } from './charge-batches.ts';
 import { cartTax, checkoutCart, checkoutInput, checkoutResponse, createCheckoutSession, listCheckoutSessions, readCheckoutSession } from './checkout-sessions.ts';
 import { checkoutAction } from './checkout-challenge.ts';
 import { recoveryConsent, scheduleCheckoutRecovery, unsubscribeCheckoutRecovery, validRecoveryUnsubscribe } from './checkout-recovery.ts';
@@ -36,6 +36,7 @@ import { activePortalLink, createPortalLink, portalLink, portalPage, savePortalB
 import { sandboxCheckoutUrl, validMercadoSignature, validSandboxCheckout, type MercadoPago } from './providers.ts';
 import { databaseLimiter, limiter } from './rate-limit.ts';
 import { reportSettings, saveReportSettings } from './reports.ts';
+import { parseRecordMetadata, parseTag, writeRecordMetadata } from './record-metadata.ts';
 import { decideRefund, publicRefund, refundCharge, refundReasons } from './refunds.ts';
 import { riskRules, saveRiskRules, validateRiskRules } from './risk.ts';
 import { revenueAnalytics } from './revenue.ts';
@@ -618,7 +619,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       const charge = publicCharge(row);
       if (viewer || (keyAuth?.scopes && !keyAuth.scopes.includes('charges:write'))) charge.checkout_url = null;
       else if (charge.provider === 'sandbox' && charge.checkout_url) charge.checkout_url = sandboxCheckoutUrl(baseUrl, charge.id, encryptionKey);
-      return { ...charge, ...(row.kind === 'charge' ? { tags: row.tags } : {}) };
+      return { ...charge, ...(row.kind === 'charge' ? { tags: row.tags, metadata: row.metadata } : {}) };
     };
     if (auth && method !== 'GET' && req.headers['x-merchant-id'] !== merchant) {
       throw new ApiError(409, 'Merchant context changed; reload the dashboard', 'merchant_context_changed');
@@ -649,6 +650,18 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       const query = (searchParams.get('q') ?? '').trim();
       if (query.length < 2) return send(res, 200, { items: [] });
       if (query.length > 128) throw new ApiError(400, 'Invalid search query');
+      if (query.toLowerCase().startsWith('tag:')) {
+        const tag = parseTag(query.slice(4));
+        if (!tag) return send(res, 200, { items: [] });
+        const [payments, customers] = await Promise.all([
+          db.query(`SELECT id, 'charges' AS screen, amount_cents, status FROM charges
+            WHERE merchant_id = $1 AND kind = 'charge' AND tags @> ARRAY[$2::text]
+            ORDER BY created_at DESC, id DESC LIMIT 5`, [merchant, tag]),
+          db.query(`SELECT id, 'customers' AS screen, name, email FROM customers
+            WHERE merchant_id = $1 AND tags @> ARRAY[$2::text] ORDER BY created_at DESC, id DESC LIMIT 8`, [merchant, tag]),
+        ]);
+        return send(res, 200, { items: [...payments.rows, ...customers.rows] });
+      }
       const [payments, customers] = await Promise.all([
         db.query(`SELECT id, CASE WHEN kind = 'charge' THEN 'charges' ELSE 'payment-links' END AS screen, amount_cents, status
           FROM charges WHERE merchant_id = $1 AND (id = $2::uuid OR id = (
@@ -1402,6 +1415,15 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       });
       return send(res, method === 'GET' ? 200 : method === 'POST' ? 201 : 204, result);
     }
+    if ((collection === 'charges' || collection === 'customers') && id && rest.length === 1 && rest[0] === 'metadata' && method === 'PUT') {
+      const input = parseRecordMetadata(await json(req, ['tags', 'metadata']));
+      if (!input) throw new ApiError(400, 'Invalid tags or metadata');
+      const item = await writeRecordMetadata(db, merchant, collection, id, input, actor, async (client) => {
+        if (auth) await requireIntegrationWriter(client, merchant, auth.user_id);
+      });
+      if (!item) throw new ApiError(404, 'Not found');
+      return send(res, 200, item);
+    }
     if (collection === 'customers' && id && rest.length === 1 && rest[0] === 'tax-id' && method === 'PUT') {
       const input = await json(req, ['tax_id']);
       const taxId = input.tax_id === null ? null : parseCustomerTaxId(input.tax_id);
@@ -1548,8 +1570,11 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       }
       if (method === 'GET' && !id) {
         const paging = page(searchParams);
+        const tag = searchParams.has('tag') ? parseTag(searchParams.get('tag')) : null;
+        if (tag === undefined) throw new ApiError(400, 'Invalid tag filter');
         const { rows } = await db.query(`SELECT ${fields} FROM customers WHERE merchant_id = $1
-          ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3`, [merchant, paging.limit + 1, paging.offset]);
+          AND ($4::text IS NULL OR tags @> ARRAY[$4::text])
+          ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3`, [merchant, paging.limit + 1, paging.offset, tag]);
         return send(res, 200, paginated(rows, paging));
       }
       if (method === 'GET' && id) {
@@ -1593,9 +1618,12 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       }
       if (method === 'GET') {
         const paging = page(searchParams);
+        const tag = kind === 'charge' && searchParams.has('tag') ? parseTag(searchParams.get('tag')) : null;
+        if (tag === undefined) throw new ApiError(400, 'Invalid tag filter');
         const { rows } = await db.query<Charge>(`
           SELECT * FROM charges WHERE merchant_id = $1 AND kind = $2
-          ORDER BY created_at DESC, id DESC LIMIT $3 OFFSET $4`, [merchant, kind, paging.limit + 1, paging.offset]);
+          AND ($5::text IS NULL OR tags @> ARRAY[$5::text])
+          ORDER BY created_at DESC, id DESC LIMIT $3 OFFSET $4`, [merchant, kind, paging.limit + 1, paging.offset, tag]);
         return send(res, 200, paginated(rows.map(chargeResponse), paging));
       }
       if (method === 'POST' && !id) {

@@ -113,6 +113,16 @@ test('English dashboard search, customer portal revocation and report schedule',
   await capture('search');
   await search.press('Enter');
   await expect(dialog.getByRole('heading', { name: 'Round Eleven' })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Edit tags and metadata' }).click();
+  await dialog.getByLabel('Tags (comma separated)').fill('first-order, priority');
+  await dialog.getByLabel('Metadata (one key=value per line)').fill('channel=test-store');
+  await dialog.getByRole('button', { name: 'Save tags and metadata' }).click();
+  await expect(dialog.getByText('test-store', { exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Control+k');
+  await dialog.getByRole('searchbox').fill('tag:first-order');
+  await dialog.getByRole('button', { name: /Round Eleven/ }).click();
+  await expect(dialog.getByText('first-order', { exact: true })).toBeVisible();
   const create = dialog.getByRole('button', { name: 'Create portal link' });
   const open = dialog.getByRole('link', { name: 'Open portal' });
   await create.click();

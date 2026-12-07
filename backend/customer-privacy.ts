@@ -2,10 +2,10 @@ import type { Pool, PoolClient } from 'pg';
 import { transaction } from './db.ts';
 import { audit, type Actor } from './teams.ts';
 
-export const customerFields = 'id, name, email, document, tax_id, created_at, anonymized_at';
+export const customerFields = 'id, name, email, document, tax_id, tags, metadata, created_at, anonymized_at';
 
 const linkedRecords = {
-  payments: "SELECT id, kind, amount_cents, method, provider, status, refunded_cents, payer_email, created_at FROM charges",
+  payments: "SELECT id, kind, amount_cents, method, provider, status, refunded_cents, payer_email, tags, metadata, created_at FROM charges",
   subscriptions: "SELECT id, plan_id, status, created_at, canceled_at FROM subscriptions",
   quotes: "SELECT id, description, amount_cents, created_at, charge_id FROM billing_quotes",
   credit_notes: "SELECT id, description, amount_cents, remaining_cents, created_at FROM credit_notes",
@@ -53,15 +53,15 @@ export function anonymizeCustomer(db: Pool, merchant: string, id: string, actor:
     if (!customer) return { error: 'missing' as const };
     if (customer.anonymized_at) return { item: { id, anonymized_at: customer.anonymized_at } };
     const { rows: [item] } = await client.query(`UPDATE customers SET name = 'Anonymized customer',
-      email = id::text || '@anonymized.invalid', document = NULL, tax_id = NULL, anonymized_at = clock_timestamp()
+      email = id::text || '@anonymized.invalid', document = NULL, tax_id = NULL, tags = '{}', metadata = '{}', anonymized_at = clock_timestamp()
       WHERE merchant_id = $1 AND id = $2 RETURNING id, anonymized_at`, args);
     await client.query(`UPDATE portal_links SET revoked_at = COALESCE(revoked_at, $3)
       WHERE merchant_id = $1 AND customer_id = $2 AND revoked_at IS NULL`, [...args, item.anonymized_at]);
     await client.query(`UPDATE saved_cards SET revoked_at = $3
       WHERE merchant_id = $1 AND customer_id = $2 AND revoked_at IS NULL`, [...args, item.anonymized_at]);
     await client.query('DELETE FROM customer_billing_details WHERE merchant_id = $1 AND customer_id = $2', args);
-    await client.query(`UPDATE charges SET payer_email = NULL
-      WHERE merchant_id = $1 AND customer_id = $2 AND payer_email IS NOT NULL`, args);
+    await client.query(`UPDATE charges SET payer_email = NULL, tags = '{}', metadata = '{}'
+      WHERE merchant_id = $1 AND customer_id = $2 AND (payer_email IS NOT NULL OR tags <> '{}' OR metadata <> '{}')`, args);
     await client.query(`DELETE FROM charge_risk_signals r USING charges c
       WHERE r.merchant_id = c.merchant_id AND r.charge_id = c.id AND c.merchant_id = $1 AND c.customer_id = $2`, args);
     await client.query(`UPDATE disputes d SET evidence = NULL FROM charges c

@@ -2,6 +2,7 @@ import { dashboardLocale, message } from './dashboard-language.ts';
 import { createElement, useEffect, useMemo, useRef, useState } from 'react';
 import { currency, emptyFilters, filterPayments, formatBrlInput, methods, parseBrl, paymentCsv, statuses, validatePayment } from './dashboard-data.ts';
 import { FieldError, fieldErrorProps, focusInvalid } from './dashboard-feedback.jsx';
+import { RecordLabels } from './dashboard-record-metadata.jsx';
 
 export const dateTime = (value) => new Date(value).toLocaleString(dashboardLocale(), { dateStyle: 'short', timeStyle: 'short' });
 
@@ -63,7 +64,7 @@ export function Payments({ data, screen, open, copy, onCreate, filters, index, o
       <div className="actions"><button className="secondary" disabled={!rows.length} onClick={() => download(rows, screen)}>{message('↓ Export CSV')}</button>
         {onCreate && <button className="primary" onClick={onCreate}>{links ? message('+ New link') : message('+ New payment')}</button>}</div></div>
     <div className="filters">
-      <label>{message('Search')}<input type="search" name="query" value={draft} onChange={search} maxLength={128} placeholder={message('ID or provider')} /></label>
+      <label>{message('Search')}<input type="search" name="query" value={draft} onChange={search} maxLength={128} placeholder={links ? message('ID or provider') : message('ID, provider or tag:label')} /></label>
       <label>Status<select name="status" value={filters.status} onChange={change}><option value="">{message('All')}</option>
         {Object.entries(statuses).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>
       <label>{message('Method')}<select name="method" value={filters.method} onChange={change}><option value="">{message('All')}</option>
@@ -224,7 +225,7 @@ export function BulkCharges({ action, ids, busy, result, onSubmit }) {
   </form>;
 }
 
-export function PaymentDetails({ row, copy, onRefund, onDispute, onReview, onHostInvoice, onRefundDecision, currentUser, busy }) {
+export function PaymentDetails({ row, copy, onRefund, onDispute, onReview, onHostInvoice, onRefundDecision, currentUser, busy, onEditMetadata }) {
   const [hosted, setHosted] = useState(null);
   const paid = ['approved', 'partially_refunded', 'refunded'].includes(row.status);
   const contestable = !row.dispute_status && row.provider === 'sandbox' && paid && row.amount_cents > row.refunded_cents && !row.pending_refund_cents;
@@ -247,6 +248,7 @@ export function PaymentDetails({ row, copy, onRefund, onDispute, onReview, onHos
       {row.pending_refund_cents > 0 && <div><dt>{message('Pending refund')}</dt><dd>{currency(row.pending_refund_cents)}</dd></div>}
       {row.boleto && <div><dt>{message('Boleto due date (UTC)')}</dt><dd>{row.boleto.due_date}</dd></div>}
     </dl>
+    {row.kind === 'charge' && <RecordLabels row={row} onEdit={onEditMetadata} />}
     {row.refund_approvals?.length > 0 && <section><h3>{message('Refunds awaiting approval')}</h3>
       <ul className="integration-list">{row.refund_approvals.map((refund) => <li key={refund.id}>
         <span>{currency(refund.amount_cents)}{refund.reason && ` · ${refundReasonLabels[refund.reason]}`}</span>

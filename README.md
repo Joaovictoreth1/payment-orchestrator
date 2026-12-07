@@ -514,6 +514,22 @@ um resultado por ID. Consulte o detalhe de cada cobrança para acompanhar
 aprovações e processamento. Chaves precisam de `charges:write` para etiquetas
 ou `refunds:write` para reembolsos.
 
+### Etiquetas e metadados internos
+
+No detalhe de uma cobrança ou de um cliente, salve até 20 etiquetas e 20
+pares de chave e valor. As etiquetas são normalizadas para minúsculas e
+as chaves usam o mesmo alfabeto das etiquetas. Cada valor é texto de até
+256 caracteres. Não use os campos para dados pessoais ou de pagamento;
+eles não aparecem no checkout, nas faturas ou nos webhooks de pagamento.
+
+Use `tag:seguimento` nas buscas do painel ou `?tag=seguimento` nas listas
+paginadas `/api/v1/charges` e `/api/v1/customers`. A busca é exata e
+restrita ao lojista ativo. O `PUT /api/v1/{charges|customers}/:id/metadata`
+substitui o conjunto inteiro com `{"tags":["seguimento"],"metadata":{"canal":"loja"}}`;
+envie conjuntos vazios para limpar. O SDK disponibiliza `setMetadata` e
+filtro `tag`. O histórico de auditoria registra quem alterou o registro,
+sem copiar valores. Exportação e anonimização LGPD incluem esses campos.
+
 ### CPF/CNPJ nas faturas
 
 No cadastro, use `tax_id` para CPF ou CNPJ (inclusive CNPJ alfanumérico).

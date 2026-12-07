@@ -4,6 +4,7 @@ export type { Schemas } from './types.ts';
 type Body<K extends keyof Operations> = Operations[K]['body'];
 type Result<K extends keyof Operations> = Operations[K]['result'];
 type Page = { limit?: number; offset?: number };
+type TagPage = Page & { tag?: string };
 
 export class PaymentApiError extends Error {
   readonly status: number;
@@ -27,7 +28,7 @@ export function createPaymentClient({ baseUrl, apiKey, fetch: send = globalThis.
     throw new Error('Use HTTPS or a local sandbox URL');
   }
   async function request<K extends keyof Operations>(operation: K,
-    { id, page, body, key, customerId }: { id?: string; page?: Page; body?: Body<K>; key?: string; customerId?: string } = {}): Promise<Result<K>> {
+    { id, page, body, key, customerId }: { id?: string; page?: TagPage; body?: Body<K>; key?: string; customerId?: string } = {}): Promise<Result<K>> {
     const [method, path] = operation.split(' ');
     if (path.includes('{id}') && (!id || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id))) {
       throw new Error('Expected a UUID');
@@ -35,6 +36,7 @@ export function createPaymentClient({ baseUrl, apiKey, fetch: send = globalThis.
     const url = new URL(path.replace('{id}', () => id ?? ''), root);
     if (page?.limit !== undefined) url.searchParams.set('limit', String(page.limit));
     if (page?.offset !== undefined) url.searchParams.set('offset', String(page.offset));
+    if (page?.tag !== undefined) url.searchParams.set('tag', page.tag);
     if (customerId !== undefined) url.searchParams.set('customer_id', customerId);
     const response = await send(url, { method, redirect: 'error', headers: {
       Authorization: `Bearer ${apiKey}`,
@@ -109,11 +111,12 @@ export function createPaymentClient({ baseUrl, apiKey, fetch: send = globalThis.
       advance: (body: Body<'PUT sandbox-test-clock'>) => request('PUT sandbox-test-clock', { body }),
     },
     charges: {
-      list: (page?: Page) => request('GET charges', { page }),
+      list: (page?: TagPage) => request('GET charges', { page }),
       get: (id: string) => request('GET charges/{id}', { id }),
       create: (body: Body<'POST charges'>, key: string) => request('POST charges', { body, key }),
       tagSelected: (body: Body<'POST charge-batch-tags'>) => request('POST charge-batch-tags', { body }),
       refundSelected: (body: Body<'POST charge-batch-refunds'>, key: string) => request('POST charge-batch-refunds', { body, key }),
+      setMetadata: (id: string, body: Body<'PUT charges/{id}/metadata'>) => request('PUT charges/{id}/metadata', { id, body }),
     },
     paymentLinks: {
       list: (page?: Page) => request('GET payment-links', { page }),
@@ -127,10 +130,11 @@ export function createPaymentClient({ baseUrl, apiKey, fetch: send = globalThis.
       open: (chargeId: string) => request('POST charges/{id}/disputes', { id: chargeId }),
     },
     customers: {
-      list: (page?: Page) => request('GET customers', { page }),
+      list: (page?: TagPage) => request('GET customers', { page }),
       get: (id: string, page?: Page) => request('GET customers/{id}', { id, page }),
       create: (body: Body<'POST customers'>) => request('POST customers', { body }),
       setTaxId: (id: string, body: Body<'PUT customers/{id}/tax-id'>) => request('PUT customers/{id}/tax-id', { id, body }),
+      setMetadata: (id: string, body: Body<'PUT customers/{id}/metadata'>) => request('PUT customers/{id}/metadata', { id, body }),
     },
     plans: {
       list: (page?: Page) => request('GET plans', { page }),

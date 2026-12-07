@@ -22,6 +22,7 @@ function type(schema) {
     }
     return object;
   }
+  if (schema.type === 'object' && typeof schema.additionalProperties === 'object') return `Record<string, ${type(schema.additionalProperties)}>`;
   return ({ integer: 'number', number: 'number', boolean: 'boolean', string: 'string', null: 'null', object: 'Record<string, unknown>' })[schema.type] ?? 'unknown';
 }
 

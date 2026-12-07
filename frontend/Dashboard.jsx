@@ -16,6 +16,7 @@ import { Notifications } from './dashboard-notifications.jsx';
 import { Overview } from './dashboard-overview.jsx';
 import { Revenue } from './dashboard-revenue.jsx';
 import { BulkCharges, PaymentDetails, PaymentForm, Payments, RefundForm } from './dashboard-payments.jsx';
+import { MetadataForm } from './dashboard-record-metadata.jsx';
 import { Quickstart } from './dashboard-quickstart.jsx';
 import { QuoteBilling } from './dashboard-quote-billing.jsx';
 import { RiskRules } from './dashboard-risk.jsx';
@@ -266,6 +267,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
       })} />;
   }
   function show(value) { setError(''); setModal(value); }
+  function editMetadata(row) { show({ kind: 'metadata', row, title: message('Edit tags and metadata') }); }
   async function run(action) {
     setBusy(true); setError('');
     try { return await action(); } catch (failure) {
@@ -603,8 +605,14 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
           } else { show(null); notify(message('Tag applied.')); }
         })} />,
       activeModal.kind === 'key-usage' && canWrite && <ApiKeyUsage key={modal.row.id} id={modal.row.id} />,
+      activeModal.kind === 'metadata' && <MetadataForm row={modal.row} busy={busy}
+        onSave={(data) => run(async () => {
+          await write(`${screen}/${modal.row.id}/metadata`, { method: 'PUT', data });
+          show(null); reload(); notify(message('Tags and metadata saved.'));
+        })} />,
       activeModal.kind === 'detail' && (selectedDetail?.row ? (screen === 'customers'
         ? createElement(CustomerDetails, { key: selected, row: selectedDetail.row, copy, busy,
+          onEditMetadata: canWrite && !selectedDetail.row.anonymized_at ? editMetadata : null,
           onTaxId: canWrite && !selectedDetail.row.anonymized_at ? (tax_id) => run(async () => {
             await write(`customers/${selected}/tax-id`, { method: 'PUT', data: { tax_id } });
             reload(); notify(message('Tax ID saved.'));
@@ -621,6 +629,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
             setDetail(null); reload(); notify(message('Customer data anonymized.'));
           }) : null })
         : createElement(PaymentDetails, { key: selected, row: selectedDetail.row, copy,
+          onEditMetadata: canWrite && screen === 'charges' ? editMetadata : null,
           onHostInvoice: canWrite ? (row, setHosted) => run(async () => {
             const invoice = await write(`invoices/${row.id}/hosted`, { method: 'POST' });
             const url = new URL(invoice.url);

@@ -493,6 +493,28 @@ test('teams enforce roles, one-use invites, tenant switching and append-only aud
         data: { amount_cents: 1300, customer_id: person.id, provider: 'sandbox', method: 'PIX' } });
       assert.equal(pay.status, 201);
       const payment = await pay.json();
+      const annotations = { tags: [' Privacy-Test '], metadata: { source: 'demo', note: 'Ação' } };
+      const change = (id: string, cookie: string, data: object, resource = 'customers') =>
+        req(`${resource}/${id}/metadata`, { method: 'PUT', cookie, data });
+      assert.equal((await change(person.id, currentViewer, annotations)).status, 403);
+      assert.equal((await change(person.id, b.cookie, annotations)).status, 404);
+      assert.equal((await change(payment.id, b.cookie, annotations, 'charges')).status, 404);
+      for (const invalid of [{ ...annotations, tags: ['tag', 'TAG'] }, { ...annotations, metadata: { zero: 0 } },
+        { ...annotations, metadata: { bad: '\u0000' } }, { ...annotations, metadata: { long: 'x'.repeat(257) } }]) {
+        assert.equal((await change(person.id, admin, invalid)).status, 400);
+      }
+      const savedMetadata = await change(person.id, admin, annotations);
+      assert.equal(savedMetadata.status, 200);
+      assert.deepEqual(await savedMetadata.json(), { id: person.id, tags: ['privacy-test'], metadata: annotations.metadata });
+      assert.equal((await change(person.id, admin, annotations)).status, 200);
+      const lookup = async (resource: string, cookie: string) => (await (await req(resource, { cookie })).json()).items;
+      const tag = (resource: string) => resource + '?tag=privacy-test';
+      const searchPath = 'search?q=tag%3APRIVACY-TEST';
+      assert.equal((await change(payment.id, admin, annotations, 'charges')).status, 200);
+      assert.deepEqual((await lookup(tag('charges'), currentViewer)).map(({ id }: { id: string }) => id), [payment.id]);
+      assert.deepEqual((await lookup(tag('customers'), currentViewer)).map(({ id }: { id: string }) => id), [person.id]);
+      assert.deepEqual((await lookup(searchPath, currentViewer)).map(({ id }: { id: string }) => id), [payment.id, person.id]);
+      for (const path of [tag('charges'), tag('customers'), searchPath]) assert.deepEqual(await lookup(path, b.cookie), []);
       const saved = { fixture: 'visa', customer_id: person.id };
       const save = () => req('saved-cards', { cookie: admin, data: saved, idempotency: randomUUID() });
       const savedResponse = await save();
@@ -559,6 +581,8 @@ test('teams enforce roles, one-use invites, tenant switching and append-only aud
       const exported = await response.json();
       assert.equal(exported.customer.document, person.document);
       assert.equal(exported.customer.tax_id, '04252011000110');
+      assert.deepEqual(exported.customer.tags, ['privacy-test']);
+      assert.deepEqual(exported.payments[0].metadata, annotations.metadata);
       assert.equal(exported.payments[0].id, payment.id);
       assert.equal(exported.quotes[0].description, 'private memo');
       assert.equal(exported.saved_cards.length, 2);
@@ -579,6 +603,11 @@ test('teams enforce roles, one-use invites, tenant switching and append-only aud
       assert.equal(stored.email, `${person.id}@anonymized.invalid`);
       assert.equal(stored.document, null);
       assert.equal(stored.tax_id, null);
+      assert.deepEqual(stored.metadata, {});
+      assert.deepEqual(stored.tags, []);
+      assert.deepEqual(stored.charges.items[0].metadata, {});
+      assert.deepEqual(await lookup(searchPath, currentViewer), []);
+      assert.equal((await change(person.id, admin, annotations)).status, 404);
       const invoiceAfterErasure = await req(`invoices/${payment.id}`, { cookie: admin });
       assert.equal(invoiceAfterErasure.status, 200);
       assert.doesNotMatch(await invoiceAfterErasure.text(), /04252011000110/);
@@ -587,7 +616,7 @@ test('teams enforce roles, one-use invites, tenant switching and append-only aud
       const history = await db.query(`SELECT action FROM audit_log WHERE merchant_id = $1 AND target_id = $2 ORDER BY id`, [a.id, person.id]);
       assert.deepEqual(history.rows.map((row) => row.action),
         ['customer.tax_id_updated', 'customer.tax_id_updated', 'customer.tax_id_updated', 'customer.tax_id_updated',
-          'customer.portal_created', 'customer.billing_details_updated', 'customer.data_exported', 'customer.anonymized']);
+          'customer.metadata_updated', 'customer.portal_created', 'customer.billing_details_updated', 'customer.data_exported', 'customer.anonymized']);
       const erased = await (await req(exportPath, { cookie: a.cookie })).json();
       assert.equal(erased.quotes[0].description, '');
       assert.ok(erased.saved_cards[0].revoked_at);

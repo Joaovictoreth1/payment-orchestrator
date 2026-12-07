@@ -2,8 +2,8 @@ import { useEffect, useState } from 'react';
 import { api } from './dashboard-api.jsx';
 
 export const searchLabels = {
-  en: { title: 'Search dashboard', query: 'Search by customer, payment ID or idempotency key', looking: 'Searching…', empty: 'No results found.' },
-  'pt-BR': { title: 'Buscar no painel', query: 'Busque por cliente, ID da operação ou chave de idempotência', looking: 'Buscando…', empty: 'Nenhum resultado encontrado.' },
+  en: { title: 'Search dashboard', query: 'Search by customer, payment ID, idempotency key or tag:label', looking: 'Searching…', empty: 'No results found.' },
+  'pt-BR': { title: 'Buscar no painel', query: 'Busque por cliente, ID da operação, chave de idempotência ou tag:etiqueta', looking: 'Buscando…', empty: 'Nenhum resultado encontrado.' },
 };
 const normalize = (value) => value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 

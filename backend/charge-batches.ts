@@ -2,20 +2,12 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import type { Providers } from './charges.ts';
 import { transaction } from './db.ts';
+import { tagLimit } from './record-metadata.ts';
 import { publicRefund, refundCharge, type refundReasons } from './refunds.ts';
 import { audit, type Actor } from './teams.ts';
 
 export const batchChargeLimit = 20;
-export const tagLimit = 20;
-export const tagPattern = '^[a-z0-9][a-z0-9_-]{0,31}$';
-const tagSyntax = new RegExp(tagPattern);
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
-
-export function parseTag(value: unknown) {
-  if (typeof value !== 'string' || value.length > 64) return;
-  const tag = value.trim().toLowerCase();
-  return tagSyntax.test(tag) ? tag : undefined;
-}
 
 export function parseChargeSelection(input: unknown) {
   if (!Array.isArray(input) || input.length < 1 || input.length > batchChargeLimit) return;

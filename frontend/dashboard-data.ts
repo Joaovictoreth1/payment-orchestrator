@@ -2,6 +2,7 @@ import { dashboardLocale, message } from './dashboard-language.ts';
 type PaymentRow = {
   id: string; method: string; status: string; provider: string;
   amount_cents: number; created_at: string;
+  tags?: string[];
 };
 
 export const money = new Intl.NumberFormat(dashboardLocale(), { style: 'currency', currency: 'BRL' });
@@ -137,7 +138,9 @@ export function filterPayments<T extends PaymentRow>(rows: T[], filters: typeof 
   const query = filters.query.trim().toLowerCase();
   return rows.filter((row) => {
     const day = localDay(new Date(row.created_at));
-    return (!query || [row.id, row.provider].some((field) => field.toLowerCase().includes(query)))
+    const matches = query.startsWith('tag:') ? row.tags?.includes(query.slice(4).trim())
+      : !query || [row.id, row.provider].some((field) => field.toLowerCase().includes(query));
+    return matches
       && (!filters.status || row.status === filters.status) && (!filters.method || row.method === filters.method)
       && (!filters.from || day >= filters.from) && (!filters.to || day <= filters.to);
   }).sort((a, b) => {

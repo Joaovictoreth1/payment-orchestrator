@@ -27,11 +27,12 @@ export interface Schemas {
   RevenueDay: { day: string; pix_cents: string; card_cents: string; boleto_cents: string };
   RevenueRecognition: { as_of: string; rows: Array<{ source: "fixed_subscription" | "metered_subscription" | "plan_adjustment" | "invoice"; currency: "BRL"; total_cents: string; recognized_cents: string; deferred_cents: string }> };
   Revenue: { mrr_cents: string; active_subscriptions: number; starting_subscriptions: number; churned_subscriptions: number; churn_rate: number | null; days: Array<Schemas["RevenueDay"]> };
-  Charge: { id: string; amount_cents: number; method: "PIX" | "CARD" | "BOLETO"; provider: "sandbox" | "mercado_pago"; customer_id: string | null; currency: "BRL"; tags?: Array<string>; kind: "charge" | "payment_link"; status: "processing" | "pending" | "approved" | "declined" | "unknown" | "partially_refunded" | "refunded" | "requires_review" | "expired"; checkout_challenge?: "pending" | "succeeded" | "failed" | "abandoned"; checkout_url: string | null; refunded_cents: number; credit_cents?: number; created_at: string; updated_at: string; pix_code?: string; boleto?: Schemas["Boleto"] };
+  Charge: { id: string; amount_cents: number; method: "PIX" | "CARD" | "BOLETO"; provider: "sandbox" | "mercado_pago"; customer_id: string | null; currency: "BRL"; tags?: Array<string>; metadata?: Record<string, string>; kind: "charge" | "payment_link"; status: "processing" | "pending" | "approved" | "declined" | "unknown" | "partially_refunded" | "refunded" | "requires_review" | "expired"; checkout_challenge?: "pending" | "succeeded" | "failed" | "abandoned"; checkout_url: string | null; refunded_cents: number; credit_cents?: number; created_at: string; updated_at: string; pix_code?: string; boleto?: Schemas["Boleto"] };
   Refund: { id: string; charge_id: string; amount_cents: number; currency: "BRL"; status: "approved" | "pending" | "failed" | "awaiting_approval" | "rejected"; created_at: string; reason: "duplicate" | "requested_by_customer" | "service_issue" | "other" };
   RefundSettings: { threshold_cents: number | null };
   OverviewKpis: { current: { from: string; to: string; approved: number; declined: number; open: number; expired: number; volume_cents: string }; previous: { from: string; to: string; approved: number; declined: number; open: number; expired: number; volume_cents: string } };
-  Customer: { id: string; name: string; email: string; document: string | null; tax_id: string | null; created_at: string; anonymized_at: string | null };
+  Customer: { id: string; name: string; email: string; document: string | null; tax_id: string | null; tags: Array<string>; metadata: Record<string, string>; created_at: string; anonymized_at: string | null };
+  RecordMetadata: { id: string; tags: Array<string>; metadata: Record<string, string> };
   CustomerAnonymization: { id: string; anonymized_at: string };
   CustomerDataExport: { version: 1; exported_at: string; customer: Schemas["Customer"]; payments: Array<Record<string, unknown>>; subscriptions: Array<Record<string, unknown>>; quotes: Array<Record<string, unknown>>; credit_notes: Array<Record<string, unknown>>; saved_cards: Array<Record<string, unknown>>; disputes: Array<Record<string, unknown>> };
   CustomerDetail: { id: string; name: string; email: string; document: string | null; tax_id: string | null; created_at: string; anonymized_at: string | null; totals: { count?: number; paid_cents?: string; refunded_cents?: string }; charges: { items: Array<Schemas["Charge"]>; next_offset: number | null } };
@@ -89,6 +90,7 @@ export interface Operations {
   'POST invoices/{id}/hosted': { body: never; result: Schemas["HostedInvoice"] };
   'POST charges/{id}/disputes': { body: never; result: Schemas["Dispute"] };
   'POST charge-batch-tags': { body: { charge_ids: Array<string>; tag: string }; result: { items: Array<{ id: string; tags: Array<string> }> } };
+  'PUT charges/{id}/metadata': { body: { tags: Array<string>; metadata: Record<string, string> }; result: Schemas["RecordMetadata"] };
   'POST charge-batch-refunds': { body: { charge_ids: Array<string>; confirm: true; reason?: "duplicate" | "requested_by_customer" | "service_issue" | "other" }; result: { items: Array<{ charge_id: string; refund: Schemas["Refund"] } | { charge_id: string; error: "missing" | "conflict" | "balance" | "unavailable" }> } };
   'GET charges': { body: never; result: { items: Array<Schemas["Charge"]>; next_offset: number | null } };
   'POST charges': { body: { amount_cents: number; method: "PIX" | "CARD" | "BOLETO"; provider?: "sandbox" | "mercado_pago" | null; customer_id?: string; boleto_due_days?: number; payer_email?: string; apply_credit?: boolean; splits?: Array<{ recipient_id: string; kind: "fixed" | "percent"; value: number }> } & (({ provider: "mercado_pago"; method: "PIX" } & { payer_email: string }) | (({ provider?: Exclude<"sandbox" | "mercado_pago" | null, "mercado_pago"> } | { method: Exclude<"PIX" | "CARD" | "BOLETO", "PIX"> }) & { payer_email?: never })); result: Schemas["Charge"] };
@@ -101,6 +103,7 @@ export interface Operations {
   'POST customers': { body: { name: string; email: string; document?: string | null; tax_id?: string | null }; result: Schemas["Customer"] };
   'GET customers/{id}': { body: never; result: Schemas["CustomerDetail"] };
   'PUT customers/{id}/tax-id': { body: { tax_id: string | null }; result: Schemas["Customer"] };
+  'PUT customers/{id}/metadata': { body: { tags: Array<string>; metadata: Record<string, string> }; result: Schemas["RecordMetadata"] };
   'GET plans': { body: never; result: { items: Array<Schemas["Plan"]>; next_offset: number | null } };
   'POST plans': { body: { name: string; amount_cents: number; interval: "month" | "year"; trial_days?: number; billing_mode?: "fixed" | "metered" }; result: Schemas["Plan"] };
   'GET plans/{id}': { body: never; result: Schemas["Plan"] };

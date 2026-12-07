@@ -7,6 +7,8 @@ export const apiPortuguese: Readonly<Record<string, string>> = {
   'Invalid CPF or CNPJ': 'CPF ou CNPJ inválido.',
   'Select between 1 and 20 distinct charges': 'Selecione entre 1 e 20 cobranças distintas.',
   'Invalid charge tag': 'Etiqueta de cobrança inválida.',
+  'Invalid tag filter': 'Filtro de etiqueta inválido.',
+  'Invalid tags or metadata': 'Etiquetas ou metadados inválidos.',
   'Selected charge has reached the tag limit': 'Uma cobrança selecionada atingiu o limite de etiquetas.',
   'Confirm the bulk refund': 'Confirme o reembolso em lote.',
   'Invalid subscription resume date': 'Data de retomada da assinatura inválida.',
