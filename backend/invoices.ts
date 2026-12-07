@@ -1,9 +1,9 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
+import { queueBillingEmail } from './billing-email-templates.ts';
 import type { Currency } from './catalog.ts';
 import { taxIdLabel } from './customer-tax-id.ts';
 import { transaction } from './db.ts';
-import { queueMail } from './email.ts';
 import { audit, type Actor } from './teams.ts';
 
 type InvoiceDetails = { tax_id: string | null; tax_currency: Currency | null; net_cents: number | null; tax_cents: number | null;
@@ -109,8 +109,8 @@ export function hostInvoice(db: Pool, merchant: string, charge: string, actor: A
 
 export function queueOverdueInvoice(db: Pool, baseUrl: string, key: Buffer) {
   return transaction(db, async (client) => {
-    const { rows: [job] } = await client.query<{ charge_id: string; merchant_id: string; email: string }>(`
-      SELECT h.charge_id, h.merchant_id, COALESCE(c.payer_email, customer.email) AS email
+    const { rows: [job] } = await client.query<{ charge_id: string; merchant_id: string; email: string; amount_cents: number }>(`
+      SELECT h.charge_id, h.merchant_id, c.amount_cents, COALESCE(c.payer_email, customer.email) AS email
       FROM hosted_invoices h JOIN charges c ON c.merchant_id = h.merchant_id AND c.id = h.charge_id
       LEFT JOIN customers customer ON customer.merchant_id = c.merchant_id AND customer.id = c.customer_id
       WHERE h.reminder_queued_at IS NULL AND h.due_at <= sandbox_billing_now(h.merchant_id) AND c.status = 'pending'
@@ -119,10 +119,9 @@ export function queueOverdueInvoice(db: Pool, baseUrl: string, key: Buffer) {
       ORDER BY h.due_at, h.charge_id LIMIT 1 FOR UPDATE OF c, h SKIP LOCKED`);
     if (!job) return false;
     const url = invoiceLink(baseUrl, key, job.charge_id, Date.now(), hostedInvoicePath);
-    await queueMail(client, key, job.merchant_id, 'invoice-overdue:' + job.charge_id, {
-      to: job.email, subject: 'Fatura sandbox em atraso · Overdue sandbox invoice',
-      text: `Abra a fatura de teste / Open your sandbox invoice:\n${url}\nNenhum dinheiro será movimentado / No real money will move.`,
-    }, new Date(Date.now() + 86_400_000));
+    await queueBillingEmail(client, key, job.merchant_id, 'invoice', {
+      to: job.email, chargeId: job.charge_id, cents: job.amount_cents, link: url, expires: new Date(Date.now() + 86_400_000),
+    });
     await client.query('UPDATE hosted_invoices SET reminder_queued_at = clock_timestamp() WHERE merchant_id = $1 AND charge_id = $2',
       [job.merchant_id, job.charge_id]);
     return true;

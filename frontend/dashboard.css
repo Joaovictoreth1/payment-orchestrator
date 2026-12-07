@@ -85,6 +85,8 @@ input, select {
 input::placeholder { color: var(--muted); }
 label { display: grid; gap: .3rem; font-size: .84rem; font-weight: 650; }
 code { overflow-wrap: anywhere; }
+.billing-email-preview { margin-top: 1rem; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.billing-email-text { white-space: pre-wrap; }
 small { font-size: .77rem; }
 .muted { color: var(--muted); font-size: .85rem; }
 .eyebrow { font-size: .7rem; font-weight: 800; letter-spacing: .12em; color: var(--accent); }

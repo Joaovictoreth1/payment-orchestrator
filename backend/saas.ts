@@ -22,6 +22,8 @@ import { archivePromotion, createPromotion, promotions } from './promotions.ts';
 import { createSchedule, disableSchedule, downloadExport, listExports, listSchedules } from './csv-exports.ts';
 import { transaction } from './db.ts';
 import { parseDunning, readDunning, saveDunning } from './dunning.ts';
+import { parseBillingEmail } from './billing-email-render.ts';
+import { readBillingEmails, saveBillingEmail } from './billing-email-templates.ts';
 import { listDisputes, openDispute, updateDispute } from './disputes.ts';
 import { isMailbox } from './email.ts';
 import { findHostedInvoice, findInvoice, hostedInvoicePath, hostInvoice, invoicePdf, verifyInvoiceLink } from './invoices.ts';
@@ -1097,6 +1099,17 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       if (result.error === 'incomplete') throw new ApiError(409, 'Complete the sandbox checklist before verification');
       if (result.error === 'verified') throw new ApiError(409, 'Sandbox verification is complete');
       return send(res, 200, result.item);
+    }
+    if (resource === 'billing-email-templates') {
+      if (method === 'GET') return send(res, 200, await readBillingEmails(db, merchant));
+      if (method === 'PUT') {
+        if (auth && auth.role !== 'owner') throw new ApiError(403, 'Owner role required');
+        const template = parseBillingEmail(await json(req, ['kind', 'subject', 'intro', 'footer']));
+        if (!template) throw new ApiError(400, 'Invalid billing email template');
+        const saved = await saveBillingEmail(db, merchant, actor, template);
+        if (!saved) throw new ApiError(403, 'Owner role required');
+        return send(res, 200, saved);
+      }
     }
     if (resource === 'dunning-settings') {
       if (method === 'GET') return send(res, 200, await readDunning(db, merchant));

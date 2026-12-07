@@ -590,6 +590,22 @@ recusa, mesmo que o lojista salve outra configuração. O
 `billing:write` e aceita `{"retry_hours":[24,48,48],"grace_hours":48}`.
 O SDK expõe `dunningSettings.get()` e `dunningSettings.update(input)`.
 
+Em **Configurações → Modelos de e-mail de cobrança**, o proprietário
+personaliza assunto, introdução e rodapé do comprovante e do lembrete de
+fatura em atraso. A prévia usa dados fictícios e mostra o resultado
+enquanto você edita; ela não envia e-mails. Use `{{amount}}` para o
+valor da cobrança em BRL e `{{charge_id}}` para o ID. As variáveis são
+substituídas uma única vez. Não há suporte a HTML: a mensagem é enviada
+em texto simples, a prévia não interpreta marcação e o link assinado e
+o aviso sandbox continuam no corpo. O botão de restauração altera só o
+rascunho; salve para aplicar aos próximos e-mails.
+
+`GET /api/v1/billing-email-templates` requer `read` e devolve ambos os
+modelos; `PUT` requer `billing:write` e grava um modelo com
+`{"kind":"receipt","subject":"Pagamento {{charge_id}}","intro":"Valor: {{amount}}","footer":"Obrigado!"}`.
+Use `"kind":"invoice"` para lembretes de atraso. O SDK expõe
+`billingEmailTemplates.list()` e `billingEmailTemplates.update(input)`.
+
 #### Relógio de teste
 
 Em **Configurações**, o proprietário pode congelar e avançar o tempo de

@@ -86,11 +86,11 @@ export async function loadScreen(screen, signal, overviewRange = '') {
     return { ...rows, views: views.items };
   }
   if (screen === 'settings') {
-    const [clock, onboarding, settlement, refunds, dunning] = await Promise.all([
+    const [clock, onboarding, settlement, refunds, dunning, billingEmails] = await Promise.all([
       api('sandbox-test-clock', { signal }), api('sandbox-onboarding', { signal }), api('settlement-settings', { signal }),
-      api('refund-settings', { signal }), api('dunning-settings', { signal }),
+      api('refund-settings', { signal }), api('dunning-settings', { signal }), api('billing-email-templates', { signal }),
     ]);
-    return { clock, onboarding, settlement, refunds, dunning };
+    return { clock, onboarding, settlement, refunds, dunning, billingEmails };
   }
   if (['quickstart', 'audit-log'].includes(screen)) return {};
   return collect(screen, signal);

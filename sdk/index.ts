@@ -58,6 +58,10 @@ export function createPaymentClient({ baseUrl, apiKey, fetch: send = globalThis.
       get: () => request('GET dunning-settings'),
       update: (body: Body<'PUT dunning-settings'>) => request('PUT dunning-settings', { body }),
     },
+    billingEmailTemplates: {
+      list: () => request('GET billing-email-templates'),
+      update: (body: Body<'PUT billing-email-templates'>) => request('PUT billing-email-templates', { body }),
+    },
     payouts: {
       create: (body: Body<'POST payouts'>, key: string) => request('POST payouts', { body, key }),
     },

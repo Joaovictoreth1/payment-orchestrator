@@ -14,6 +14,7 @@ export const apiPortuguese: Readonly<Record<string, string>> = {
   'Invalid subscription resume date': 'Data de retomada da assinatura inválida.',
   'Reminder must be within the free trial': 'O lembrete deve estar dentro do período de teste gratuito.',
   'Invalid dunning schedule': 'Programação de tentativas de cobrança inválida.',
+  'Invalid billing email template': 'Modelo de e-mail de cobrança inválido.',
   'Subscription cannot be paused or resumed in its current state': 'A assinatura não pode ser pausada ou retomada no estado atual.',
   'Invalid refund approval threshold': 'Limite de aprovação de reembolso inválido.',
   'Invalid refund decision': 'Decisão de reembolso inválida.',

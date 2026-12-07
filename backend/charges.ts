@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { digest } from './auth.ts';
+import { queueBillingEmail } from './billing-email-templates.ts';
 import { allocateChargeCredits, reserveChargeCredits } from './charge-credits.ts';
 import { recordEvent } from './charge-events.ts';
 import { challengeTransition, type ChallengeState, type CheckoutAction } from './checkout-challenge.ts';
@@ -114,10 +115,8 @@ export async function applyResult(db: Pool, charge: Charge, incoming: ProviderRe
       if (result.status === 'approved') {
         const to = old.payer_email ?? (old.customer_id && (await client.query<{ email: string }>(
           'SELECT email FROM customers WHERE merchant_id = $1 AND id = $2', [old.merchant_id, old.customer_id])).rows[0]?.email);
-        const amount = (old.amount_cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
-        if (to) await queueMail(client, encryptionKey, old.merchant_id, 'receipt:' + old.id, {
-          to, subject: 'Comprovante de teste · Orquestrador',
-          text: `Pagamento sandbox aprovado: ${amount}.\nCobrança: ${old.id}\nFatura PDF: ${invoiceLink(baseUrl, encryptionKey, old.id)}\nEste comprovante não representa dinheiro real.`,
+        if (to) await queueBillingEmail(client, encryptionKey, old.merchant_id, 'receipt', {
+          to, chargeId: old.id, cents: old.amount_cents, link: invoiceLink(baseUrl, encryptionKey, old.id), platformDefault: old.provider !== 'sandbox',
         });
       }
       if (result.status === 'declined' || result.status === 'approved') {
@@ -159,9 +158,8 @@ async function recordBillingResult(client: PoolClient, charge: Charge, baseUrl: 
     await recordEvent(client, charge.merchant_id, charge.id, 'pending');
   } else if (charge.status === 'approved') {
     await recordEvent(client, charge.merchant_id, charge.id, 'paid');
-    if (email) await queueMail(client, key, charge.merchant_id, 'receipt:' + charge.id, {
-      to: email, subject: 'Comprovante de teste · Orquestrador',
-      text: `Pagamento sandbox aprovado.\nFatura PDF: ${invoiceLink(baseUrl, key, charge.id)}\nEste comprovante não representa dinheiro real.`,
+    if (email) await queueBillingEmail(client, key, charge.merchant_id, 'receipt', {
+      to: email, chargeId: charge.id, cents: charge.amount_cents, link: invoiceLink(baseUrl, key, charge.id),
     });
   }
 }

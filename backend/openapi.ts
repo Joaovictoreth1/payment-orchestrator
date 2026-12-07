@@ -1,4 +1,5 @@
 import { apiScopes, type ApiScope } from './auth.ts';
+import { billingEmailKinds, billingEmailLimits, billingEmailVariables } from './billing-email-render.ts';
 import { catalogCurrencies } from './catalog.ts';
 import { challengeStates } from './checkout-challenge.ts';
 import { teamGrants } from './custom-team-roles.ts';
@@ -13,6 +14,12 @@ import { eventTypePattern } from './webhooks.ts';
 
 const amount = { type: 'integer', minimum: 1, maximum: 100_000_000 };
 const dunningHours = { type: 'integer', minimum: 1, maximum: maxDunningHours };
+const emailTemplateFields = {
+  subject: { type: 'string', minLength: 1, maxLength: billingEmailLimits.subject },
+  intro: { type: 'string', maxLength: billingEmailLimits.intro },
+  footer: { type: 'string', maxLength: billingEmailLimits.footer },
+};
+const emailTemplateKeys = Object.keys(emailTemplateFields);
 const id = { type: 'string', format: 'uuid' };
 const chargeIds = { type: 'array', items: id, minItems: 1, maxItems: batchChargeLimit, uniqueItems: true };
 const tag = { type: 'string', pattern: tagPattern };
@@ -25,6 +32,7 @@ const keyNetworkList = { type: 'array', maxItems: 20, items: { ...text, maxLengt
 const customRolePermissions = { type: 'array', items: { enum: teamGrants }, minItems: 1, maxItems: teamGrants.length, uniqueItems: true };
 const completedSteps = { type: 'array', items: { enum: onboardingSteps }, uniqueItems: true };
 const shape = (properties: object, required: string[] = []) => ({ type: 'object', properties, required, additionalProperties: false });
+const emailTemplateUpdate = shape({ kind: { enum: billingEmailKinds }, ...emailTemplateFields }, ['kind', ...emailTemplateKeys]);
 const overviewFields = { from: utcDay, to: utcDay, approved: { type: 'integer' }, declined: { type: 'integer' },
   open: { type: 'integer' }, expired: { type: 'integer' }, volume_cents: { ...text, pattern: '^[0-9]+$' } };
 const overviewPeriod = shape(overviewFields, Object.keys(overviewFields));
@@ -191,6 +199,9 @@ const schemas = {
   SandboxClock: shape({ frozen_at: nullable(timestamp), billing_at: timestamp }, ['frozen_at', 'billing_at']),
   DunningSettings: shape({ retry_hours: { type: 'array', maxItems: maxDunningRetries, items: dunningHours },
     grace_hours: dunningHours }, ['retry_hours', 'grace_hours']),
+  BillingEmailTemplate: shape(emailTemplateFields, emailTemplateKeys),
+  BillingEmailUpdate: emailTemplateUpdate,
+  BillingEmailTemplates: shape({ receipt: ref('BillingEmailTemplate'), invoice: ref('BillingEmailTemplate') }, ['receipt', 'invoice']),
   SavedDashboardView: shape({ id, ...savedViewFields, created_at: timestamp }, ['id', 'screen', 'name', 'filters', 'created_at']),
   SandboxOnboarding: shape({ status: { enum: ['draft', 'verified'] }, completed_steps: completedSteps, verified_at: nullable(timestamp),
     limits: shape({ payout_cents: amount, daily_payout_cents: { type: 'integer' } }, ['payout_cents', 'daily_payout_cents']) },
@@ -214,6 +225,9 @@ const coupon = shape({ code: { ...text, pattern: '^[A-Za-z0-9_-]{1,40}$' }, kind
   expires_at: nullable(timestamp) }, ['code', 'kind', 'value']);
 export const publicRoutes: Route[] = [
   { method: 'GET', resource: 'sandbox-onboarding', summary: 'Consultar status e limites de verificação de teste', output: ref('SandboxOnboarding') },
+  { method: 'GET', resource: 'billing-email-templates', summary: 'Consultar modelos de e-mail do lojista', output: ref('BillingEmailTemplates') },
+  { method: 'PUT', resource: 'billing-email-templates', summary: `Configurar e-mail de texto simples: ${billingEmailVariables.map((v) => '{{' + v + '}}').join(', ')}`,
+    input: ref('BillingEmailUpdate'), output: ref('BillingEmailUpdate') },
   { method: 'GET', resource: 'dunning-settings', summary: 'Consultar tentativas de cobrança de assinatura', output: ref('DunningSettings') },
   { method: 'PUT', resource: 'dunning-settings', summary: 'Configurar tentativas de cobrança de assinatura',
     input: ref('DunningSettings'), output: ref('DunningSettings') },
@@ -405,6 +419,11 @@ export function openApi() {
     get: dashboardOperation('Consultar limite de aprovação de reembolso', 200, ref('RefundSettings')),
     put: dashboardOperation('Configurar segunda aprovação (proprietário)', 200, ref('RefundSettings'), [merchantId],
       shape({ threshold_cents: nullable(amount) }, ['threshold_cents'])),
+  };
+  paths['/dashboard/v1/billing-email-templates'] = {
+    get: dashboardOperation('Consultar modelos de e-mail de cobrança', 200, ref('BillingEmailTemplates')),
+    put: dashboardOperation('Atualizar modelo de comprovante ou fatura (proprietário)', 200, ref('BillingEmailUpdate'),
+      [merchantId], ref('BillingEmailUpdate')),
   };
   const refundDecision = dashboardOperation('Aprovar ou rejeitar como segundo operador', 200, ref('Refund'), [customerId, merchantId,
     { name: 'refundId', in: 'path', required: true, schema: id }], shape({ decision: { enum: ['approve', 'reject'] } }, ['decision']));

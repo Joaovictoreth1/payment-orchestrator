@@ -44,6 +44,9 @@ export interface Schemas {
   PlanChange: { id: string; source_plan_id: string; target_plan_id: string; period_start: string; period_end: string; effective_at: string; adjustment_cents: number; charge_id: string | null; credit_note_id: string | null };
   SandboxClock: { frozen_at: string | null; billing_at: string };
   DunningSettings: { retry_hours: Array<number>; grace_hours: number };
+  BillingEmailTemplate: { subject: string; intro: string; footer: string };
+  BillingEmailUpdate: { kind: "receipt" | "invoice"; subject: string; intro: string; footer: string };
+  BillingEmailTemplates: { receipt: Schemas["BillingEmailTemplate"]; invoice: Schemas["BillingEmailTemplate"] };
   SavedDashboardView: { id: string; screen: "charges" | "customers"; name: string; filters: { query?: string; status?: "" | "processing" | "pending" | "approved" | "declined" | "unknown" | "partially_refunded" | "refunded" | "expired" | "requires_review"; method?: "" | "PIX" | "CARD" | "BOLETO"; sort?: "newest" | "oldest" | "highest" | "lowest"; from?: string; to?: string } | { query?: string; status?: "" | "active" | "anonymized"; sort?: "newest" | "oldest" | "name" }; created_at: string };
   SandboxOnboarding: { status: "draft" | "verified"; completed_steps: Array<"business_profile" | "test_identity" | "sandbox_terms">; verified_at: string | null; limits: { payout_cents: number; daily_payout_cents: number } };
   CustomTeamRole: { id: string; name: string; permissions: Array<"customers:create" | "catalog:edit" | "plans:create" | "subscriptions:manage"> };
@@ -57,6 +60,8 @@ export interface Schemas {
 
 export interface Operations {
   'GET sandbox-onboarding': { body: never; result: Schemas["SandboxOnboarding"] };
+  'GET billing-email-templates': { body: never; result: Schemas["BillingEmailTemplates"] };
+  'PUT billing-email-templates': { body: Schemas["BillingEmailUpdate"]; result: Schemas["BillingEmailUpdate"] };
   'GET dunning-settings': { body: never; result: Schemas["DunningSettings"] };
   'PUT dunning-settings': { body: Schemas["DunningSettings"]; result: Schemas["DunningSettings"] };
   'GET sandbox-test-clock': { body: never; result: Schemas["SandboxClock"] };

@@ -1112,4 +1112,14 @@ export const migrations = [
   ALTER TABLE subscriptions ADD COLUMN dunning_intervals integer[];
   UPDATE subscriptions SET dunning_intervals = ARRAY[24, 48, 48, 48] WHERE dunning_at IS NOT NULL;
   ` },
+  { version: 1054, sql: `
+  CREATE TABLE merchant_billing_emails (
+    merchant_id uuid NOT NULL REFERENCES merchants ON DELETE CASCADE,
+    kind text NOT NULL CHECK (kind IN ('receipt', 'invoice')),
+    subject text NOT NULL CHECK (char_length(subject) BETWEEN 1 AND 160),
+    intro text NOT NULL CHECK (char_length(intro) <= 1500),
+    footer text NOT NULL CHECK (char_length(footer) <= 1000),
+    PRIMARY KEY (merchant_id, kind)
+  );
+  ` },
 ];
