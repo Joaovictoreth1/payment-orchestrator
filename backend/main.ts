@@ -6,7 +6,7 @@ import { expireBoletoOne, expireCatalogCheckoutOne, reconcileOne } from './charg
 import { runCsvExport } from './csv-exports.ts';
 import { sendMailOne, smtp } from './email.ts';
 import { queueOverdueInvoice } from './invoices.ts';
-import { configureSandboxLedger, runScheduledPayout, scheduledPayoutMerchants } from './ledger.ts';
+import { configureSandboxLedger, runConfiguredPayout, runScheduledPayout, scheduledPayoutMerchants } from './ledger.ts';
 import { createMetrics } from './metrics.ts';
 import { MercadoPago, sandbox } from './providers.ts';
 import { reconcileRefundOne } from './refunds.ts';
@@ -92,7 +92,7 @@ async function sweepPayouts() {
 const stopWorker = startWorker(async () => {
   const results = await Promise.allSettled([deliverOne(db, encryptionKey), reconcileOne(db, providers, encryptionKey, baseUrl), reconcileRefundOne(db, providers),
     billSubscriptionOne(db, baseUrl, encryptionKey), retrySubscriptionOne(db, baseUrl, encryptionKey),
-    sweepPayouts(), expireBoletoOne(db, encryptionKey, baseUrl), sweepRateLimits(), queueScheduledReport(db, encryptionKey),
+    sweepPayouts(), runConfiguredPayout(db), expireBoletoOne(db, encryptionKey, baseUrl), sweepRateLimits(), queueScheduledReport(db, encryptionKey),
     sweepApiRequestLogs(), runCsvExport(db), expireCatalogCheckoutOne(db, encryptionKey, baseUrl), mail && queueOverdueInvoice(db, baseUrl, encryptionKey)]);
   if (results.some(({ status }) => status === 'rejected')) log({ event: 'worker_error' });
   else metrics.tick();

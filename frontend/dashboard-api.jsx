@@ -45,10 +45,11 @@ export async function loadScreen(screen, signal) {
       links: links.items, truncated: [products, prices, sessions, customers, coupons, promotions, links].some((result) => result.truncated) };
   }
   if (screen === 'ledger') {
-    const [entries, balance, reports, settlement] = await Promise.all([
+    const [entries, balance, reports, settlement, bankAccounts, payoutSchedule] = await Promise.all([
       collect('balance-entries', signal), api('balance', { signal }), api('report-settings', { signal }), api('settlement-settings', { signal }),
+      api('sandbox-bank-accounts', { signal }), api('sandbox-payout-schedule', { signal }),
     ]);
-    return { ...entries, balance, reports, settlement };
+    return { ...entries, balance, reports, settlement, bankAccounts, payoutSchedule };
   }
   if (['branding', 'risk-rules', 'revenue'].includes(screen)) return api(screen, { signal });
   if (screen === 'overview') {

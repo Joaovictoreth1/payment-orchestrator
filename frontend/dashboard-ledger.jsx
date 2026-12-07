@@ -16,11 +16,51 @@ function exportStatement(items) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function Ledger({ data, busy, onPayout, onReport, onSettlement }) {
+function PayoutSettings({ accounts, schedule, code, busy, onBank, onSave }) {
+  const labels = { checking: message('Test checking account'), savings: message('Test savings account') };
+  const cadences = { manual: message('Manual'), daily: message('Daily'), weekly: message('Weekly') };
+  const unregistered = Object.keys(labels).filter((key) => !accounts.some((account) => account.fixture === key));
+  const selected = accounts.find((account) => account.id === schedule.bank_account_id);
+  return <section className="panel stack">
+    <h2>{message('Sandbox payout schedule')}</h2>
+    <p className="muted">{message('Use test bank accounts only. No real funds are transferred.')}</p>
+    {onBank && unregistered.length > 0 && <form className="stack" key={unregistered.join()} onSubmit={(event) => {
+      event.preventDefault();
+      onBank(new FormData(event.currentTarget).get('fixture'));
+    }}>
+      <label>{message('Sandbox bank account type')}<select name="fixture">
+        {unregistered.map((fixture) => <option key={fixture} value={fixture}>{labels[fixture]}</option>)}
+      </select></label>
+      <button className="secondary" disabled={busy}>{message('Add sandbox bank account')}</button>
+    </form>}
+    {onSave ? <form className="stack" key={JSON.stringify(schedule)} onSubmit={(event) => {
+      event.preventDefault();
+      const fields = new FormData(event.currentTarget);
+      onSave({ cadence: fields.get('cadence'), bank_account_id: fields.get('account') || null,
+        minimum_balance_cents: Number(fields.get('minimum')) });
+    }}>
+      <label>{message('Payout frequency')}<select name="cadence" defaultValue={schedule.cadence}>
+        {Object.entries(cadences).map(([key, value]) => <option key={key} value={key} disabled={key !== 'manual' && !accounts.length}>{value}</option>)}
+      </select></label>
+      <label>{message('Payout destination')}<select name="account" defaultValue={schedule.bank_account_id ?? ''}>
+        <option value="">{message('No bank account')}</option>
+        {accounts.map((account) => <option key={account.id} value={account.id}>{labels[account.fixture]}</option>)}
+      </select></label>
+      <label>{message('Minimum balance in minor units')} ({code})<input name="minimum" type="number"
+        min="0" max="100000000" step="1" required defaultValue={schedule.minimum_balance_cents} /></label>
+      <button className="secondary" disabled={busy}>{message('Save payout schedule')}</button>
+    </form> : <p>{cadences[schedule.cadence]} · {selected ? labels[selected.fixture] : message('No bank account')}</p>}
+    <p>{message('Minimum payout balance:')} {exactCurrency(schedule.minimum_balance_cents, undefined, code)}</p>
+    {schedule.next_at && <p>{message('Next payout:')} {dateTime(schedule.next_at)}</p>}
+  </section>;
+}
+
+export function Ledger({ data, busy, onPayout, onReport, onSettlement, onBank, onPayoutSchedule }) {
   const [index, setPage] = useState(0);
   const [invalid, setInvalid] = useState(false);
   const page = Math.min(index, Math.max(0, Math.ceil(data.items.length / 10) - 1));
   const code = data.balance.currency;
+  const withdrawable = BigInt(data.balance.available_cents) - BigInt(data.payoutSchedule.minimum_balance_cents);
   return <div className="stack">
     {onReport && <form className="panel stack" key={data.reports.cadence ?? 'off'} onSubmit={(event) => {
       event.preventDefault();
@@ -53,16 +93,17 @@ export function Ledger({ data, busy, onPayout, onReport, onSettlement }) {
         event.preventDefault();
         const input = String(new FormData(event.currentTarget).get('amount'));
         const amount = code === 'BRL' ? parseBrl(input) : Number(input);
-        const allowed = amount !== null && amount >= 1 && amount <= 100_000_000 && BigInt(amount) <= BigInt(data.balance.available_cents);
+        const allowed = amount !== null && Number.isInteger(amount) && amount >= 1 && amount <= 100_000_000 && BigInt(amount) <= withdrawable;
         setInvalid(!allowed);
         if (allowed) onPayout(amount);
       }}>
         {code === 'BRL' ? <label>{message('Amount in Brazilian reais')}<input name="amount" inputMode="decimal" maxLength={24} required placeholder="R$ 25,90" /></label>
           : <label>{message('Amount in minor units')} ({code})<input name="amount" type="number" min="1" max="100000000" step="1" required /></label>}
         {invalid && <p className="notice error" role="alert">{message('Enter an amount within the available balance.')}</p>}
-        <div className="actions"><button className="primary" disabled={busy || BigInt(data.balance.available_cents) < 1n}>{message('Simulate payout')}</button></div>
+        <div className="actions"><button className="primary" disabled={busy || withdrawable < 1n}>{message('Simulate payout')}</button></div>
       </form>}
     </section>
+    <PayoutSettings accounts={data.bankAccounts} schedule={data.payoutSchedule} code={code} busy={busy} onBank={onBank} onSave={onPayoutSchedule} />
     <section className="panel records">
       <div className="section-header"><div><h2>{message('Transaction statement')}</h2><p className="muted">{message('Every entry has an equal counter-entry.')}</p></div>
         <button className="secondary" disabled={!data.items.length} onClick={() => exportStatement(data.items)}>{message('Download CSV')}</button></div>

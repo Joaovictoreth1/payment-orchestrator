@@ -951,4 +951,26 @@ export const migrations = [
   { version: 1037, sql: `
   ALTER TABLE customers ADD COLUMN anonymized_at timestamptz;
   ` },
+  { version: 1038, sql: `
+  CREATE TABLE sandbox_bank_accounts (
+    merchant_id uuid NOT NULL REFERENCES merchants,
+    id uuid NOT NULL,
+    fixture text NOT NULL CHECK (fixture IN ('checking', 'savings')),
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (merchant_id, id), UNIQUE (merchant_id, fixture)
+  );
+  CREATE TABLE sandbox_payout_schedules (
+    merchant_id uuid PRIMARY KEY REFERENCES merchants,
+    bank_account_id uuid,
+    cadence text NOT NULL CHECK (cadence IN ('manual', 'daily', 'weekly')),
+    minimum_balance_cents integer NOT NULL CHECK (minimum_balance_cents BETWEEN 0 AND 100000000),
+    next_at timestamptz,
+    CHECK ((cadence = 'manual') = (next_at IS NULL)),
+    CHECK (cadence = 'manual' OR bank_account_id IS NOT NULL),
+    FOREIGN KEY (merchant_id, bank_account_id) REFERENCES sandbox_bank_accounts (merchant_id, id)
+  );
+  CREATE INDEX sandbox_payout_schedules_due ON sandbox_payout_schedules (next_at, merchant_id) WHERE next_at IS NOT NULL;
+  ALTER TABLE payouts ADD COLUMN bank_account_id uuid, ADD FOREIGN KEY (merchant_id, bank_account_id)
+    REFERENCES sandbox_bank_accounts (merchant_id, id);
+  ` },
 ];

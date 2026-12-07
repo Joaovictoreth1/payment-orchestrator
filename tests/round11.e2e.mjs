@@ -80,7 +80,7 @@ test('English dashboard search, customer portal revocation and report schedule',
   await expect(dialog).toHaveCount(0);
 
   await page.getByRole('button', { name: 'Balance and statement' }).click();
-  const cadence = page.getByLabel('Frequency');
+  const cadence = page.getByRole('combobox', { name: 'Frequency', exact: true });
   await cadence.selectOption('weekly');
   await page.getByRole('button', { name: 'Save schedule' }).click();
   await expect(page.getByText('Schedule saved.')).toBeVisible();
@@ -88,4 +88,15 @@ test('English dashboard search, customer portal revocation and report schedule',
   await capture('reports-en');
   await page.reload();
   await expect(cadence).toHaveValue('weekly');
+  await page.getByRole('button', { name: 'Add sandbox bank account' }).click();
+  await expect(page.getByText('Sandbox bank account added.')).toBeVisible();
+  await page.getByLabel('Payout frequency').selectOption('weekly');
+  await page.getByLabel('Payout destination').selectOption({ label: 'Test checking account' });
+  await page.getByLabel('Minimum balance in minor units').fill('257');
+  await page.getByRole('button', { name: 'Save payout schedule' }).click();
+  await expect(page.getByText('Payout schedule saved.')).toBeVisible();
+  await expect(page.getByText(/Next payout:/)).toBeVisible();
+  await page.reload();
+  await expect(page.getByLabel('Payout frequency')).toHaveValue('weekly');
+  await expect(page.getByLabel('Minimum balance in minor units')).toHaveValue('257');
 });

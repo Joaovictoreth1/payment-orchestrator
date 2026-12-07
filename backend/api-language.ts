@@ -1,6 +1,9 @@
 import type { Language } from './language.ts';
 
 export const apiPortuguese: Readonly<Record<string, string>> = {
+  'Invalid sandbox bank account fixture': 'Modelo de conta bancária sandbox inválido.',
+  'Invalid sandbox payout schedule': 'Agendamento de saques sandbox inválido.',
+  'Sandbox bank account not found': 'Conta bancária sandbox não encontrada.',
   'Active product not found': 'Produto ativo não encontrado.',
   'Active price not found': 'Preço ativo não encontrado.',
   'Cart prices must use one currency': 'Os preços do carrinho devem usar uma única moeda.',

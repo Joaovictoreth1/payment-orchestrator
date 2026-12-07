@@ -19,7 +19,8 @@ import { transaction } from './db.ts';
 import { listDisputes, openDispute, updateDispute } from './disputes.ts';
 import { isMailbox } from './email.ts';
 import { findHostedInvoice, findInvoice, hostedInvoicePath, hostInvoice, invoicePdf, verifyInvoiceLink } from './invoices.ts';
-import { balance, createPayout, readSettlement, saveSettlement, statement } from './ledger.ts';
+import { balance, bankFixtures, createBankAccount, createPayout, listBankAccounts, payoutCadences,
+  readPayoutSchedule, readSettlement, savePayoutSchedule, saveSettlement, statement } from './ledger.ts';
 import { authorizedMetric, createMetrics } from './metrics.ts';
 import { listNotifications, markNotificationRead, parseNotificationPreferences, preferences, savePreferences } from './notifications.ts';
 import { matchPublicRoute, openApi, scopeFor } from './openapi.ts';
@@ -977,6 +978,32 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       const paging = page(searchParams);
       const { rows } = await statement(db, merchant, paging.limit + 1, paging.offset);
       return send(res, 200, paginated(rows, paging));
+    }
+    if (auth && resource === 'sandbox-bank-accounts' && (method === 'GET' || method === 'POST')) {
+      if (method === 'GET') return send(res, 200, await listBankAccounts(db, merchant));
+      if (auth.role !== 'owner') throw new ApiError(403, 'Owner role required');
+      const { fixture } = await json(req, ['fixture']);
+      const selected = bankFixtures.find((value) => value === fixture);
+      if (!selected) throw new ApiError(400, 'Invalid sandbox bank account fixture');
+      const result = await createBankAccount(db, merchant, selected, actor);
+      if (!result) throw new ApiError(403, 'Owner role required');
+      return send(res, result.created ? 201 : 200, result.item);
+    }
+    if (auth && resource === 'sandbox-payout-schedule' && (method === 'GET' || method === 'PUT')) {
+      if (method === 'GET') return send(res, 200, await readPayoutSchedule(db, merchant));
+      if (auth.role !== 'owner') throw new ApiError(403, 'Owner role required');
+      const { cadence, minimum_balance_cents: minimum, bank_account_id: account } =
+        await json(req, ['cadence', 'minimum_balance_cents', 'bank_account_id']);
+      const selected = payoutCadences.find((value) => value === cadence);
+      if (!selected || typeof minimum !== 'number' || !Number.isInteger(minimum) || minimum < 0 || minimum > 100_000_000
+        || !(account === null ? selected === 'manual' : typeof account === 'string' && uuid.test(account))) {
+        throw new ApiError(400, 'Invalid sandbox payout schedule');
+      }
+      const result = await savePayoutSchedule(db, merchant, { cadence: selected, minimum_balance_cents: minimum,
+        bank_account_id: typeof account === 'string' ? account.toLowerCase() : null }, actor);
+      if (!result) throw new ApiError(403, 'Owner role required');
+      if (result.error === 'missing') throw new ApiError(404, 'Sandbox bank account not found');
+      return send(res, 200, result.item);
     }
     if (resource === 'payouts' && method === 'POST') {
       const key = req.headers['idempotency-key'];

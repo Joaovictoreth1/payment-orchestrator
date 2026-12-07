@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { session, signup } from '../backend/auth.ts';
 import { migrate, openDatabase } from '../backend/db.ts';
 import { sendMailOne } from '../backend/email.ts';
-import { configureSandboxLedger, runScheduledPayout, scheduledPayoutMerchants } from '../backend/ledger.ts';
+import { configureSandboxLedger, runConfiguredPayout, runScheduledPayout, scheduledPayoutMerchants } from '../backend/ledger.ts';
 import { sandbox } from '../backend/providers.ts';
 import { createSaasServer } from '../backend/saas.ts';
 
@@ -211,4 +211,57 @@ test('sandbox balance settles net entries and serializes payouts against availab
   assert.equal(otherReport.mrr_cents, '0');
   assert.equal(otherReport.churn_rate, null);
   assert.equal(otherReport.days.at(-1).boleto_cents, '0');
+  await t.test('configured sandbox payouts preserve the minimum and isolate destinations', async () => {
+    const accounts = dashboard + 'sandbox-bank-accounts';
+    const schedule = dashboard + 'sandbox-payout-schedule';
+    const save = (data: object, headers = auth) => fetch(origin + schedule, {
+      method: 'PUT', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(data),
+    });
+    const create = (fixture: string, headers = auth) => request(accounts, { fixture }, randomUUID(), headers);
+    const created = await create('checking');
+    assert.equal(created.status, 201);
+    const bank = await created.json();
+    const repeated = await create('checking');
+    assert.equal(repeated.status, 200);
+    assert.equal((await repeated.json()).id, bank.id);
+    assert.deepEqual(await (await request(accounts, undefined, undefined, otherAuth)).json(), []);
+    const input = { cadence: 'daily', bank_account_id: bank.id, minimum_balance_cents: 200 };
+    assert.equal((await save(input, otherAuth)).status, 404);
+    assert.equal((await save({ ...input, bank_account_id: null })).status, 400);
+    assert.equal((await request('/api/v1/sandbox-bank-accounts', undefined, undefined, { authorization: 'Bearer ' + readKey.key })).status, 404);
+    await db.query("UPDATE merchant_members SET role = 'admin' WHERE merchant_id = $1 AND user_id = $1", [merchant]);
+    assert.equal((await create('savings')).status, 403);
+    assert.equal((await save(input)).status, 403);
+    await db.query("UPDATE merchant_members SET role = 'owner' WHERE merchant_id = $1 AND user_id = $1", [merchant]);
+    assert.equal((await save(input)).status, 200);
+    const getSchedule = async () => (await request(schedule)).json();
+    const daily = await getSchedule();
+    assert.match(daily.next_at, /T00:00:00.000Z$/);
+    assert.deepEqual(await (await save(input)).json(), daily);
+    const before = Number((await summary()).available_cents);
+    assert.ok(before > 200);
+    assert.equal((await payout(randomUUID(), before - 199)).status, 409);
+    const manual = await payout(randomUUID(), 1);
+    assert.equal(manual.status, 201);
+    assert.equal((await manual.json()).bank_account_id, bank.id);
+    const due = () => db.query("UPDATE sandbox_payout_schedules SET next_at = now() - interval '1 hour' WHERE merchant_id = $1", [merchant]);
+    await due();
+    assert.deepEqual((await Promise.all([runConfiguredPayout(db), runConfiguredPayout(db)])).sort(), [false, true]);
+    assert.equal((await summary()).available_cents, '200');
+    const history = await db.query(`SELECT amount_cents, bank_account_id FROM payouts
+      WHERE merchant_id = $1 AND idempotency_key LIKE 'scheduled-payout/%'`, [merchant]);
+    assert.deepEqual(history.rows, [{ amount_cents: before - 201, bank_account_id: bank.id }]);
+    const weekly = await (await save({ ...input, cadence: 'weekly' })).json();
+    assert.equal(new Date(weekly.next_at).getUTCDay(), 1);
+    await due();
+    assert.equal(await runConfiguredPayout(db), true);
+    assert.equal((await summary()).available_cents, '200');
+    assert.equal((await save({ ...input, cadence: 'manual' })).status, 200);
+    assert.equal((await getSchedule()).next_at, null);
+    assert.equal(await runConfiguredPayout(db), false);
+    const actions = await db.query(`SELECT action FROM audit_log WHERE merchant_id = $1
+      AND action IN ('bank_account.created', 'payout.schedule_updated') ORDER BY id`, [merchant]);
+    assert.deepEqual(actions.rows.map(({ action }) => action),
+      ['bank_account.created', 'payout.schedule_updated', 'payout.schedule_updated', 'payout.schedule_updated']);
+  });
 });

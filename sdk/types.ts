@@ -16,7 +16,9 @@ export interface Schemas {
   ApiKeyUsageDay: { day: string; requests: number; errors: number };
   TeamActivity: { id: string; action: string; actor_id: string; actor_email: string | null; target_id: string; created_at: string };
   BalanceEntry: { id: string; kind: "capture" | "fee" | "refund" | "dispute" | "dispute_reversal" | "payout" | "split" | "split_refund" | "split_dispute" | "split_dispute_reversal"; source_id: string; charge_id: string | null; currency: "BRL" | "USD" | "EUR"; amount_cents: number; counter_account: string; counter_cents: number; available_at: string; created_at: string };
-  Payout: { id: string; amount_cents: number; currency: "BRL" | "USD" | "EUR"; created_at: string };
+  Payout: { id: string; amount_cents: number; currency: "BRL" | "USD" | "EUR"; created_at: string; bank_account_id: string | null };
+  SandboxBankAccount: { id: string; fixture: "checking" | "savings"; created_at: string };
+  SandboxPayoutSchedule: { bank_account_id: string | null; cadence: "manual" | "daily" | "weekly"; minimum_balance_cents: number; next_at: string | null };
   Recipient: { id: string; name: string; created_at: string; available_cents: string; pending_cents: string };
   Dispute: { id: string; charge_id: string; amount_cents: number; status: "open" | "won" | "lost"; evidence: string | null; evidence_at: string | null; evidence_due_at: string; created_at: string; resolved_at: string | null };
   Boleto: { due_date: string; expires_at: string; barcode: string; digitable_line: string };
@@ -73,6 +75,7 @@ export interface Operations {
   'POST catalog-prices': { body: { product_id: string; amount_cents: number; currency: "BRL" | "USD" | "EUR"; tax_rate?: { mode: "inclusive" | "exclusive"; basis_points: number } }; result: Schemas["CatalogPrice"] };
   'GET catalog-prices/{id}': { body: never; result: Schemas["CatalogPrice"] };
   'DELETE catalog-prices/{id}': { body: never; result: void };
+  'POST payouts': { body: { amount_cents: number }; result: Schemas["Payout"] };
   'POST invoices/{id}/hosted': { body: never; result: Schemas["HostedInvoice"] };
   'POST charges/{id}/disputes': { body: never; result: Schemas["Dispute"] };
   'GET charges': { body: never; result: { items: Array<Schemas["Charge"]>; next_offset: number | null } };

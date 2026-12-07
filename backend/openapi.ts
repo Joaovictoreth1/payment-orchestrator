@@ -99,7 +99,10 @@ const schemas = {
   BalanceEntry: shape({ id: text, kind: { enum: ['capture', 'fee', 'refund', 'dispute', 'dispute_reversal', 'payout', 'split', 'split_refund', 'split_dispute', 'split_dispute_reversal'] },
     source_id: id, charge_id: nullable(id), currency: { enum: catalogCurrencies }, amount_cents: { type: 'integer' }, counter_account: text,
     counter_cents: { type: 'integer' }, available_at: timestamp, created_at: timestamp }),
-  Payout: shape({ id, amount_cents: amount, currency: { enum: catalogCurrencies }, created_at: timestamp }),
+  Payout: shape({ id, amount_cents: amount, currency: { enum: catalogCurrencies }, created_at: timestamp, bank_account_id: nullable(id) }),
+  SandboxBankAccount: shape({ id, fixture: { enum: ['checking', 'savings'] }, created_at: timestamp }),
+  SandboxPayoutSchedule: shape({ bank_account_id: nullable(id), cadence: { enum: ['manual', 'daily', 'weekly'] },
+    minimum_balance_cents: { ...amount, minimum: 0 }, next_at: nullable(timestamp) }),
   Recipient: shape({ id, name: text, created_at: timestamp, available_cents: text, pending_cents: text }),
   Dispute: shape({ id, charge_id: id, amount_cents: amount, status: { enum: ['open', 'won', 'lost'] }, evidence: nullable(text),
     evidence_at: nullable(timestamp), evidence_due_at: timestamp, created_at: timestamp, resolved_at: nullable(timestamp) }),
@@ -317,6 +320,18 @@ export function openApi() {
   });
   const customerId = { name: 'id', in: 'path', required: true, schema: id };
   const merchantId = { name: 'X-Merchant-Id', in: 'header', required: true, schema: id };
+  const createBankAccount = dashboardOperation('Cadastrar conta bancária de teste (proprietário)', 201, ref('SandboxBankAccount'),
+    [merchantId], shape({ fixture: { enum: ['checking', 'savings'] } }, ['fixture']));
+  paths['/dashboard/v1/sandbox-bank-accounts'] = {
+    get: dashboardOperation('Listar contas bancárias de teste', 200, { type: 'array', items: ref('SandboxBankAccount') }),
+    post: { ...createBankAccount, responses: { ...createBankAccount.responses, 200: createBankAccount.responses[201] } },
+  };
+  paths['/dashboard/v1/sandbox-payout-schedule'] = {
+    get: dashboardOperation('Consultar agendamento de saques', 200, ref('SandboxPayoutSchedule')),
+    put: dashboardOperation('Configurar saques (proprietário)', 200, ref('SandboxPayoutSchedule'), [merchantId],
+      shape({ bank_account_id: nullable(id), cadence: { enum: ['manual', 'daily', 'weekly'] },
+        minimum_balance_cents: { ...amount, minimum: 0 } }, ['bank_account_id', 'cadence', 'minimum_balance_cents'])),
+  };
   paths['/dashboard/v1/customers/{id}/data-export'] = {
     get: dashboardOperation('Exportar dados do cliente em JSON (proprietário)', 200, ref('CustomerDataExport'), [customerId, merchantId]),
   };

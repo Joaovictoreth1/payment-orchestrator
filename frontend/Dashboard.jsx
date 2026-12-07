@@ -426,6 +426,14 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
           create: canWrite ? () => show({ kind: 'coupon', title: message('New coupon') }) : null,
           edit: canWrite ? (row) => show({ kind: 'coupon', title: message('Edit coupon'), row }) : null })}
         {data && screen === 'ledger' && createElement(Ledger, { data, busy, onPayout: canWrite ? submitPayout : null,
+          onBank: owner ? (fixture) => run(async () => {
+            await write('sandbox-bank-accounts', { method: 'POST', data: { fixture } });
+            reload(); notify(message('Sandbox bank account added.'));
+          }) : null,
+          onPayoutSchedule: owner ? (data) => run(async () => {
+            await write('sandbox-payout-schedule', { method: 'PUT', data });
+            reload(); notify(message('Payout schedule saved.'));
+          }) : null,
           onSettlement: owner ? (currency) => run(async () => {
             await write('settlement-settings', { method: 'PUT', data: { currency } }); reload(); notify(message('Settlement currency saved.'));
           }) : null,
