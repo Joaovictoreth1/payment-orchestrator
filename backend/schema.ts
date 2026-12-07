@@ -925,4 +925,14 @@ export const migrations = [
     FOREIGN KEY (merchant_id, credit_note_id) REFERENCES credit_notes (merchant_id, id)
   );
   ` },
+  { version: 1035, sql: `
+  CREATE TABLE sandbox_test_clocks (
+    merchant_id uuid PRIMARY KEY REFERENCES merchants(id),
+    frozen_at timestamptz NOT NULL
+  );
+  CREATE FUNCTION sandbox_billing_now(merchant uuid) RETURNS timestamptz
+  LANGUAGE sql STABLE STRICT AS $clock$
+    SELECT COALESCE((SELECT frozen_at FROM sandbox_test_clocks WHERE merchant_id = merchant), transaction_timestamp());
+  $clock$;
+  ` },
 ];

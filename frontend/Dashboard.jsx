@@ -21,6 +21,7 @@ import { QuoteBilling } from './dashboard-quote-billing.jsx';
 import { RiskRules } from './dashboard-risk.jsx';
 import { SearchPalette, searchLabels } from './dashboard-search.jsx';
 import { Billing, BillingForm, ChangePlan, UsageRecords } from './dashboard-subscriptions.jsx';
+import { SandboxClock } from './dashboard-test-clock.jsx';
 import { AuditLog, InviteAccess, RoleSelect, roles, Team, TeamActivity } from './dashboard-team.jsx';
 import './dashboard.css';
 
@@ -478,7 +479,14 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
         }) })}
         {data && screen === 'api-reference' && createElement(ApiReference, { data })}
         {data && screen === 'quickstart' && createElement(Quickstart, { copy })}
-        {data && screen === 'settings' && createElement(Settings, { merchant, theme, setTheme })}
+        {data && screen === 'settings' && <>
+          {createElement(Settings, { merchant, theme, setTheme })}
+          <SandboxClock clock={data.clock} busy={busy} advance={owner ? (frozen_at) => run(async () => {
+            await write('sandbox-test-clock', { method: 'PUT', data: { frozen_at } });
+            reload();
+            notify(message('Sandbox clock advanced.'));
+          }) : null} />
+        </>}
         {data && screen === 'notifications' && createElement(Notifications, { data, busy,
           onSave: (settings) => run(async () => {
             await write('notification-preferences', { method: 'PUT', data: settings });

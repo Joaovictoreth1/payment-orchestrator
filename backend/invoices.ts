@@ -92,7 +92,7 @@ export function hostInvoice(db: Pool, merchant: string, charge: string, actor: A
     if (!hostedStatuses.includes(payment.status)) return { error: 'state' as const };
     const { rowCount } = await client.query(`
       INSERT INTO hosted_invoices (merchant_id, charge_id, due_at)
-      SELECT merchant_id, id, LEAST(clock_timestamp() + interval '168 hours', boleto_expires_at)
+      SELECT merchant_id, id, LEAST(sandbox_billing_now(merchant_id) + interval '168 hours', boleto_expires_at)
       FROM charges WHERE merchant_id = $1 AND id = $2 ON CONFLICT DO NOTHING`, [merchant, charge]);
     if (rowCount) await audit(client, merchant, actor, 'invoice.hosted', charge);
     const row = await findHostedInvoice(client, charge);
@@ -107,7 +107,7 @@ export function queueOverdueInvoice(db: Pool, baseUrl: string, key: Buffer) {
       SELECT h.charge_id, h.merchant_id, COALESCE(c.payer_email, customer.email) AS email
       FROM hosted_invoices h JOIN charges c ON c.merchant_id = h.merchant_id AND c.id = h.charge_id
       LEFT JOIN customers customer ON customer.merchant_id = c.merchant_id AND customer.id = c.customer_id
-      WHERE h.reminder_queued_at IS NULL AND h.due_at <= now() AND c.status = 'pending'
+      WHERE h.reminder_queued_at IS NULL AND h.due_at <= sandbox_billing_now(h.merchant_id) AND c.status = 'pending'
         AND (c.boleto_expires_at IS NULL OR c.boleto_expires_at > now())
         AND COALESCE(c.payer_email, customer.email) IS NOT NULL
       ORDER BY h.due_at, h.charge_id LIMIT 1 FOR UPDATE OF c, h SKIP LOCKED`);

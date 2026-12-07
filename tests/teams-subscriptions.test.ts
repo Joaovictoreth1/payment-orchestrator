@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import { test } from 'node:test';
 import { digest, session, signup } from '../backend/auth.ts';
 import { migrate, openDatabase } from '../backend/db.ts';
+import { queueOverdueInvoice } from '../backend/invoices.ts';
 import { matchPublicRoute, publicRoutes } from '../backend/openapi.ts';
 import { sandbox } from '../backend/providers.ts';
 import { createSaasServer } from '../backend/saas.ts';
@@ -471,6 +472,45 @@ test('teams enforce roles, one-use invites, tenant switching and append-only aud
       assert.notEqual(final.current_charge_id, billed.current_charge_id);
       assert.equal((await checkout(final.current_charge_id, 'approved')).status, 200);
       assert.equal((await loadSubscription(sub.id)).status, 'canceled');
+    });
+
+    await t.test('sandbox clocks advance subscription dunning and invoice reminders only for their merchant', async () => {
+      const clock = 'sandbox-test-clock';
+      const readClock = async (cookie: string) => (await req(clock, { cookie })).json();
+      const setClock = (frozen_at: string, cookie = a.cookie) => req(clock, { cookie, method: 'PUT', data: { frozen_at } });
+      const start = new Date(Date.now() + 86_400_000).toISOString();
+      assert.equal((await setClock(start, guest)).status, 403);
+      assert.equal((await setClock(start, admin)).status, 403);
+      const readKey = await item('api-keys', admin, { name: 'Test clock readonly', scopes: ['read'] });
+      assert.equal((await req(clock, { key: readKey.key, method: 'PUT', data: { frozen_at: start } })).status, 403);
+      assert.equal((await setClock(start)).status, 200);
+      assert.equal((await setClock(start)).status, 200);
+      assert.equal((await setClock(new Date(Date.now() - 86_400_000).toISOString())).status, 409);
+      assert.deepEqual(await readClock(a.cookie), { frozen_at: start, billing_at: start });
+      assert.equal((await readClock(b.cookie)).frozen_at, null);
+      const sub = await item('subscriptions', admin, { plan_id: plan.id, customer_id: customer.id });
+      assert.equal(sub.next_bill_at, start);
+      await runBill();
+      const billed = await loadSubscription(sub.id);
+      assert.ok(billed.current_charge_id);
+      const standalone = await (await req('charges', { key: key.key, data: {
+        amount_cents: 1000, method: 'PIX', customer_id: customer.id,
+      }, idempotency: randomUUID() })).json();
+      const hosted = await (await req(`invoices/${standalone.id}/hosted`, { cookie: admin, method: 'POST' })).json();
+      assert.equal(Date.parse(hosted.due_at), Date.parse(start) + 7 * 86_400_000);
+      await checkout(billed.current_charge_id, 'declined');
+      const failed = await loadSubscription(sub.id);
+      assert.equal(Date.parse(failed.dunning_at), Date.parse(start) + 86_400_000);
+      assert.equal(await retrySubscriptionOne(db, origin, options.encryptionKey), false);
+      assert.equal((await req(clock, { key: key.key, method: 'PUT', data: {
+        frozen_at: new Date(Date.parse(start) + 8 * 86_400_000).toISOString(),
+      } })).status, 200);
+      assert.equal(await retrySubscriptionOne(db, origin, options.encryptionKey), true);
+      assert.notEqual((await loadSubscription(sub.id)).current_charge_id, billed.current_charge_id);
+      await queueOverdueInvoice(db, origin, options.encryptionKey);
+      const { rowCount } = await db.query('SELECT 1 FROM email_outbox WHERE merchant_id = $1 AND id = $2',
+        [a.id, 'invoice-overdue:' + standalone.id]);
+      assert.equal(rowCount, 1);
     });
 
     assert.equal((await req(`members/${adminAccount.user_id}`, { cookie: a.cookie, method: 'PATCH', data: { role: 'owner' } })).status, 204);

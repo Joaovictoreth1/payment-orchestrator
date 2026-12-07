@@ -32,6 +32,7 @@ export interface Schemas {
   Subscription: { id: string; plan_id: string; customer_id: string; current_charge_id: string | null; created_at: string; coupon_code: string | null; dunning_at: string | null; apply_credit: boolean; next_bill_at: string | null; status: "active" | "past_due" | "canceled"; cancel_at_period_end: boolean };
   PlanChangePreview: { source_plan_id: string; target_plan_id: string; period_start: string; period_end: string; effective_at: string; adjustment_cents: number; preview_token: string };
   PlanChange: { id: string; source_plan_id: string; target_plan_id: string; period_start: string; period_end: string; effective_at: string; adjustment_cents: number; charge_id: string | null; credit_note_id: string | null };
+  SandboxClock: { frozen_at: string | null; billing_at: string };
   Error: { error: string; code?: string };
   PortalLink: { id: string; url: string; expires_at: string };
   ReportSettings: { cadence: "weekly" | "monthly" | null; next_at: string | null };
@@ -41,6 +42,8 @@ export interface Schemas {
 }
 
 export interface Operations {
+  'GET sandbox-test-clock': { body: never; result: Schemas["SandboxClock"] };
+  'PUT sandbox-test-clock': { body: { frozen_at: string }; result: Schemas["SandboxClock"] };
   'GET quotes': { body: never; result: { items: Array<Schemas["Quote"]>; next_offset: number | null } };
   'POST quotes': { body: { customer_id: string; description: string; amount_cents: number; tax_rate?: { mode: "inclusive" | "exclusive"; basis_points: number } }; result: Schemas["Quote"] };
   'POST quotes/{id}/convert': { body: never; result: Schemas["Quote"] };

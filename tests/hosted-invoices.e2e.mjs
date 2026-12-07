@@ -78,4 +78,10 @@ test('dashboard shares an invoice with a PDF and a sandbox payment link', async 
   await dialog.getByRole('button', { name: 'Confirm plan change' }).click();
   await expect(dialog.getByText('Subscription plan changed.')).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'View proration payment' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await expect(page.getByText(/Billing follows real time:/)).toBeVisible();
+  await page.getByRole('spinbutton', { name: 'Days to advance' }).fill('8');
+  await page.getByRole('button', { name: 'Advance sandbox clock' }).click();
+  await expect(page.getByText(/Billing time is frozen:/)).toBeVisible();
 });

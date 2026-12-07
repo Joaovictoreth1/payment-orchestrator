@@ -40,8 +40,8 @@ export async function updateSubscriptionPayment(client: PoolClient, charge: Char
   const status = charge.status === 'declined' ? 'past_due' : 'active';
   const { rows: [subscription] } = await client.query<{ id: string }>(`
     UPDATE subscriptions SET status = $3,
-      dunning_started_at = CASE WHEN $3 = 'past_due' THEN COALESCE(dunning_started_at, now()) END,
-      dunning_at = CASE WHEN $3 = 'past_due' THEN COALESCE(dunning_at, now() + interval '1 day') END,
+      dunning_started_at = CASE WHEN $3 = 'past_due' THEN COALESCE(dunning_started_at, sandbox_billing_now($1)) END,
+      dunning_at = CASE WHEN $3 = 'past_due' THEN COALESCE(dunning_at, sandbox_billing_now($1) + interval '24 hours') END,
       dunning_attempt = CASE WHEN $3 = 'active' THEN 0 ELSE dunning_attempt END
     WHERE merchant_id = $1 AND current_charge_id = $2 AND status <> 'canceled'
     AND (status <> $3 OR ($3 = 'past_due' AND dunning_at IS NULL)) RETURNING id`,
@@ -207,7 +207,7 @@ export async function reviewCharge(db: Pool, providers: Providers, merchant: str
   const result = await transaction(db, async (client) => {
     if (!await riskOperator(client, merchant, actor)) return { error: 'forbidden' as const };
     const { rows: [subscription] } = await client.query<{ canceled: boolean; cancel_due: boolean; email: string; dunning_attempt: number }>(`
-      SELECT s.status = 'canceled' AS canceled, s.cancel_at_period_end AND s.next_bill_at <= now()
+      SELECT s.status = 'canceled' AS canceled, s.cancel_at_period_end AND s.next_bill_at <= sandbox_billing_now(s.merchant_id)
         AND (s.cancel_requested_at IS NULL OR s.next_bill_at >= s.cancel_requested_at
           OR (${heldCancellationDue})) AS cancel_due, c.email, s.dunning_attempt
       FROM subscriptions s JOIN customers c ON c.merchant_id = s.merchant_id AND c.id = s.customer_id
@@ -224,7 +224,7 @@ export async function reviewCharge(db: Pool, providers: Providers, merchant: str
       await publishRisk(client, updated, actor, outcome === 'approve' ? 'review_approved' : 'review_declined');
       await recordBillingResult(client, updated, baseUrl, encryptionKey, subscription.email);
       await queueEvent(client, merchant, 'charge.updated', publicCharge(updated));
-      await client.query(`UPDATE subscriptions SET dunning_at = GREATEST(dunning_at, now() + interval '2 days')
+      await client.query(`UPDATE subscriptions SET dunning_at = GREATEST(dunning_at, sandbox_billing_now($1) + interval '48 hours')
         WHERE merchant_id = $1 AND current_charge_id = $2 AND dunning_at IS NOT NULL`, [merchant, id]);
       if (status !== 'pending') await updateSubscriptionPayment(client, updated, encryptionKey);
       else if (subscription.dunning_attempt > 0) await queueMail(client, encryptionKey, merchant, 'dunning:review:' + id, {

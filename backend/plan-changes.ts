@@ -23,7 +23,7 @@ async function period(client: PoolClient, merchant: string, subscription: string
   await client.query('SELECT 1 FROM subscriptions WHERE merchant_id = $1 AND id = $2 FOR UPDATE', [merchant, subscription]);
   return (await client.query<Period>(`
     SELECT s.plan_id AS source_plan_id, target.id AS target_plan_id, s.period_number, s.customer_id,
-      p.period_start AS starts_at, s.next_bill_at AS ends_at, clock_timestamp() AS billing_now,
+      p.period_start AS starts_at, s.next_bill_at AS ends_at, sandbox_billing_now(s.merchant_id) AS billing_now,
       source.amount_cents AS source_amount, target.amount_cents AS target_amount,
       s.status = 'active' AND NOT s.cancel_at_period_end AND s.coupon_code IS NULL
         AND source.billing_mode = 'fixed' AND target.billing_mode = 'fixed' AND source.interval = target.interval
@@ -52,9 +52,9 @@ function quote(row: Period, effective: number): Quote | undefined {
     period_end: row.ends_at!, effective_at: new Date(effective), adjustment_cents: cents || 0 };
 }
 
-function sign(secret: Buffer, merchant: string, subscription: string, row: Period, effective: number) {
+function sign(secret: Buffer, merchant: string, subscription: string, row: Period, effective: number, issued: number) {
   return createHmac('sha256', secret).update(JSON.stringify(['subscription-plan-preview:v1', merchant, subscription,
-    row.source_plan_id, row.target_plan_id, row.period_number, row.starts_at, row.ends_at, effective])).digest('base64url');
+    row.source_plan_id, row.target_plan_id, row.period_number, row.starts_at, row.ends_at, effective, issued])).digest('base64url');
 }
 
 export function previewPlanChange(db: Pool, merchant: string, subscription: string, plan: string, secret: Buffer,
@@ -66,7 +66,8 @@ export function previewPlanChange(db: Pool, merchant: string, subscription: stri
     const effective = row.billing_now.getTime();
     const item = quote(row, effective);
     if (!item) return { error: 'state' as const };
-    return { item: { ...item, preview_token: effective + '.' + sign(secret, merchant, subscription, row, effective) } };
+    const issued = Date.now();
+    return { item: { ...item, preview_token: `${effective}.${issued}.${sign(secret, merchant, subscription, row, effective, issued)}` } };
   });
 }
 
@@ -84,11 +85,12 @@ export function applyPlanChange(db: Pool, merchant: string, subscription: string
     }
     const row = await period(client, merchant, subscription, plan);
     if (!row) return { error: 'missing' as const };
-    const [time, signature] = token.split('.');
+    const [time, issuedAt, signature] = token.split('.');
     const effective = Number(time);
+    const issued = Number(issuedAt);
     const now = row.billing_now.getTime();
-    if (now < effective || now >= effective + lifetime
-      || !timingSafeEqual(Buffer.from(signature), Buffer.from(sign(secret, merchant, subscription, row, effective)))) {
+    if (now < effective || now >= effective + lifetime || Date.now() >= issued + lifetime
+      || !timingSafeEqual(Buffer.from(signature), Buffer.from(sign(secret, merchant, subscription, row, effective, issued)))) {
       return { error: 'preview' as const };
     }
     const proposed = quote(row, effective);

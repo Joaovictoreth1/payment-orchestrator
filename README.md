@@ -326,6 +326,23 @@ O worker gera uma cobrança Pix no sandbox no início de cada período, após a 
 
 Eventos disponíveis: `subscription.created`, `subscription.billed`, `subscription.past_due`, `subscription.active`, `subscription.cancel_scheduled` e `subscription.canceled`. O evento de faturamento inclui a cobrança gerada.
 
+#### Relógio de teste
+
+Em **Configurações**, o proprietário pode congelar e avançar o tempo de
+faturamento sandbox de todo o lojista. Pela API, consulte
+`GET /api/v1/sandbox-test-clock` com escopo `read` e use
+`PUT /api/v1/sandbox-test-clock` com `billing:write` e
+`{ "frozen_at": "2030-01-01T12:00:00.000Z" }` (ajuste a data à janela
+permitida). O SDK oferece `sandboxTestClock.get()` e
+`sandboxTestClock.advance(body)`.
+
+Avance até 366 dias por chamada, sem retroceder nem voltar ao relógio
+real; reaplicar o mesmo instante não cria outro evento. Use um lojista
+dedicado a testes. O worker processa períodos e lembretes em segundo
+plano; o avanço não simula a aprovação dos pagamentos. Sessões de login,
+links assinados, vencimento de boleto, liquidação e envio efetivo de
+e-mail continuam seguindo o tempo real.
+
 #### Faturamento por consumo
 
 #### Alteração proporcional de plano

@@ -70,6 +70,7 @@ export async function loadScreen(screen, signal) {
       screen === 'charges' ? collect('recipients', signal) : null]);
     return { ...rows, customers: customers.items, recipients: recipients?.items };
   }
-  if (['settings', 'quickstart', 'audit-log'].includes(screen)) return {};
+  if (screen === 'settings') return { clock: await api('sandbox-test-clock', { signal }) };
+  if (['quickstart', 'audit-log'].includes(screen)) return {};
   return collect(screen, signal);
 }

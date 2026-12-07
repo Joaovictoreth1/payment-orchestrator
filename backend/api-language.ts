@@ -72,6 +72,8 @@ export const apiPortuguese: Readonly<Record<string, string>> = {
   'Invalid usage quantity': 'Quantidade de consumo inválida.',
   'Invalid plan_id': 'ID do plano inválido.',
   'Invalid plan change preview': 'Prévia de alteração de plano inválida.',
+  'Invalid sandbox clock timestamp': 'Data e hora do relógio de teste inválidas.',
+  'Advance the sandbox clock by at most 366 days without going backward': 'Avance o relógio de teste em até 366 dias, sem retroceder.',
   'Subscription is not eligible for a prorated plan change': 'A assinatura não permite alteração de plano proporcional.',
   'Plan change preview is stale or invalid': 'A prévia de alteração de plano expirou ou é inválida.',
   'Proration payment was blocked by sandbox risk rules': 'O pagamento proporcional foi bloqueado pelas regras de risco do sandbox.',

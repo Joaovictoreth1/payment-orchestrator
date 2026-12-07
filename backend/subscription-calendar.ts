@@ -8,6 +8,6 @@ export const heldCancellationDue = `
       SELECT age(date_trunc(p.interval, requested), date_trunc(p.interval, anchor)) AS elapsed
     ) periods
     WHERE CASE WHEN anchor + elapsed >= requested THEN anchor + elapsed
-      ELSE anchor + (elapsed + cadence) END <= now() AT TIME ZONE 'UTC'
+      ELSE anchor + (elapsed + cadence) END <= sandbox_billing_now(s.merchant_id) AT TIME ZONE 'UTC'
   )
 `;

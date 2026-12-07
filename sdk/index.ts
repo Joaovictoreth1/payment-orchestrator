@@ -94,6 +94,10 @@ export function createPaymentClient({ baseUrl, apiKey, fetch: send = globalThis.
       get: (id: string) => request('GET checkout-sessions/{id}', { id }),
       create: (body: Body<'POST checkout-sessions'>, key: string) => request('POST checkout-sessions', { body, key }),
     },
+    sandboxTestClock: {
+      get: () => request('GET sandbox-test-clock'),
+      advance: (body: Body<'PUT sandbox-test-clock'>) => request('PUT sandbox-test-clock', { body }),
+    },
     charges: {
       list: (page?: Page) => request('GET charges', { page }),
       get: (id: string) => request('GET charges/{id}', { id }),

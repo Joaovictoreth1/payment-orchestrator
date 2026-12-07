@@ -32,7 +32,7 @@ for (const [name, schema] of Object.entries(spec.components.schemas)) {
 lines.push('}', '', 'export interface Operations {');
 for (const [path, operations] of Object.entries(spec.paths)) {
   if (!/^\/api\/v1\/(charges|payment-links|refunds|customers|plans|subscriptions|coupons|promotion-codes|catalog-products|catalog-prices|catalog-payment-links|checkout-sessions|saved-cards|quotes|credit-notes)(\/|$)/.test(path)
-    && path !== '/api/v1/invoices/{id}/hosted' && path !== '/api/v1/webhook-endpoints') continue;
+    && path !== '/api/v1/invoices/{id}/hosted' && path !== '/api/v1/webhook-endpoints' && path !== '/api/v1/sandbox-test-clock') continue;
   for (const [method, operation] of Object.entries(operations)) {
     const input = operation.requestBody?.content['application/json'].schema;
     const response = Object.entries(operation.responses).find(([status]) => status.startsWith('2'))[1];

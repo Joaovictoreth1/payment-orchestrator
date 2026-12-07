@@ -39,6 +39,7 @@ import { createRecipient, listRecipients, validateSplits } from './splits.ts';
 import { createSubscription, planFields, scheduleCancellation, scheduleCancellationInTransaction, subscriptionFields } from './subscriptions.ts';
 import { listUsage, recordUsage } from './subscription-usage.ts';
 import { acceptInvite, audit, changeMember, createInvite, type Actor } from './teams.ts';
+import { advanceClock, readClock } from './test-clock.ts';
 import { confirmTotp, startTotp, verifyTotp } from './totp.ts';
 import { clientIp, type parseTrustProxy } from './trusted-proxy.ts';
 import { endpointUrl, registerEndpoint, resendDelivery, rotateEndpointSecret, updateEndpointFilters, validEventTypes } from './webhooks.ts';
@@ -929,6 +930,21 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       return sendInvoice(res, invoice);
     }
     if (resource === 'balance' && method === 'GET') return send(res, 200, await balance(db, merchant));
+    if (resource === 'sandbox-test-clock') {
+      if (method === 'GET') return send(res, 200, await readClock(db, merchant));
+      if (method === 'PUT') {
+        const { frozen_at: raw } = await json(req, ['frozen_at']);
+        if (typeof raw !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(raw)) {
+          throw new ApiError(400, 'Invalid sandbox clock timestamp');
+        }
+        const target = new Date(raw);
+        if (!Number.isFinite(target.getTime()) || target.toISOString() !== raw) throw new ApiError(400, 'Invalid sandbox clock timestamp');
+        const result = await advanceClock(db, merchant, target, actor);
+        if (result.error === 'forbidden') throw new ApiError(403, 'Owner role required');
+        if (result.error === 'range') throw new ApiError(409, 'Advance the sandbox clock by at most 366 days without going backward');
+        return send(res, 200, result.item);
+      }
+    }
     if (auth && resource === 'settlement-settings') {
       if (method === 'GET') return send(res, 200, await readSettlement(db, merchant));
       if (method === 'PUT') {
@@ -1039,7 +1055,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       }
       const key = req.headers['idempotency-key'];
       if (typeof key !== 'string' || !/^[\w.:-]{1,128}$/.test(key)) throw new ApiError(400, 'Valid Idempotency-Key required');
-      if (typeof token !== 'string' || !/^\d{13}\.[\w-]{43}$/.test(token)) throw new ApiError(400, 'Invalid plan change preview');
+      if (typeof token !== 'string' || !/^\d{13,15}\.\d{13}\.[\w-]{43}$/.test(token)) throw new ApiError(400, 'Invalid plan change preview');
       const result = await applyPlanChange(db, merchant, id, plan.toLowerCase(), token, key, actor, baseUrl, encryptionKey, authorize);
       if (result.error === 'missing') throw new ApiError(404, 'Not found');
       if (result.error === 'conflict') throw new ApiError(409, 'Idempotency key already used with another request');

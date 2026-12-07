@@ -33,7 +33,7 @@ export function recordUsage(db: Pool, merchant: string, subscription: string, ke
     if (prior) return prior.quantity === quantity ? { item: prior, created: false } : { error: 'conflict' as const };
     if (job.billing_mode !== 'metered') return { error: 'fixed' as const };
     const { rows: [window] } = await client.query<{ open: boolean }>(`
-      SELECT status <> 'canceled' AND clock_timestamp() >= billing_anchor AND clock_timestamp() < next_bill_at AS open
+      SELECT status <> 'canceled' AND sandbox_billing_now($1) >= billing_anchor AND sandbox_billing_now($1) < next_bill_at AS open
       FROM subscriptions WHERE merchant_id = $1 AND id = $2`, [merchant, subscription]);
     if (!window.open) return { error: 'closed' as const };
     const used = await periodUsage(client, merchant, subscription, job.period_number);
@@ -51,7 +51,7 @@ export async function saveMeteredInvoice(client: PoolClient, merchant: string, c
     (merchant_id, charge_id, quantity, unit_amount_cents, period_start, period_end) VALUES ($1,$2,$3,$4,$5,$6)`,
   [merchant, charge, details.quantity, details.unit_amount_cents, details.period_start, details.period_end]);
   await client.query(`INSERT INTO hosted_invoices (merchant_id, charge_id, due_at)
-    VALUES ($1,$2,clock_timestamp() + interval '168 hours')`, [merchant, charge]);
+    VALUES ($1,$2,sandbox_billing_now($1) + interval '168 hours')`, [merchant, charge]);
 }
 
 export async function copyMeteredInvoice(client: PoolClient, merchant: string, prior: string, replacement: string) {

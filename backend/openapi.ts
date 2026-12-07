@@ -134,6 +134,7 @@ const schemas = {
   PlanChange: shape({ id, source_plan_id: id, target_plan_id: id, period_start: timestamp, period_end: timestamp,
     effective_at: timestamp, adjustment_cents: { type: 'integer' }, charge_id: nullable(id), credit_note_id: nullable(id) },
   ['id', 'source_plan_id', 'target_plan_id', 'period_start', 'period_end', 'effective_at', 'adjustment_cents', 'charge_id', 'credit_note_id']),
+  SandboxClock: shape({ frozen_at: nullable(timestamp), billing_at: timestamp }, ['frozen_at', 'billing_at']),
   Error: shape({ error: text, code: text }, ['error']),
   PortalLink: shape({ id, url: { ...text, format: 'uri' }, expires_at: timestamp }, ['id', 'url', 'expires_at']),
   ReportSettings: shape({ cadence: nullable({ enum: ['weekly', 'monthly'] }), next_at: nullable(timestamp) }, ['cadence', 'next_at']),
@@ -151,6 +152,10 @@ const coupon = shape({ code: { ...text, pattern: '^[A-Za-z0-9_-]{1,40}$' }, kind
   periods: nullable({ type: 'integer', minimum: 1, maximum: 1200 }), max_redemptions: nullable({ type: 'integer', minimum: 1, maximum: 1_000_000_000 }),
   expires_at: nullable(timestamp) }, ['code', 'kind', 'value']);
 export const publicRoutes: Route[] = [
+  { method: 'GET', resource: 'sandbox-test-clock', summary: 'Consultar relógio de teste', output: ref('SandboxClock') },
+  { method: 'PUT', resource: 'sandbox-test-clock', summary: 'Avançar relógio de teste',
+    input: shape({ frozen_at: { ...timestamp, description: 'UTC com milissegundos no formato YYYY-MM-DDTHH:mm:ss.sssZ.' } }, ['frozen_at']),
+    output: ref('SandboxClock') },
   { method: 'GET', resource: 'openapi.json', summary: 'Consultar a especificação', output: { type: 'object' }, anonymous: true },
   { method: 'GET', resource: 'quotes', summary: 'Listar orçamentos de teste', output: paged(ref('Quote')), paging: true },
   { method: 'POST', resource: 'quotes', summary: 'Criar orçamento de teste', input: shape({ ...quoteFields, tax_rate: taxRate }, quoteRequired), output: ref('Quote'),

@@ -35,7 +35,7 @@ export async function createSubscription(db: Pool, merchant: string, plan: strin
           ((due.at AT TIME ZONE 'UTC') + ('1 ' || p.interval)::interval) AT TIME ZONE 'UTC' ELSE due.at END,
         $5, $6, $7, $8, $9
       FROM plans p JOIN customers c ON c.merchant_id = p.merchant_id
-      CROSS JOIN LATERAL (SELECT now() + make_interval(days => p.trial_days) AS at) due
+      CROSS JOIN LATERAL (SELECT sandbox_billing_now(p.merchant_id) + make_interval(days => p.trial_days) AS at) due
       WHERE p.merchant_id = $2 AND p.id = $3 AND c.id = $4 RETURNING ${subscriptionFields}`,
     [randomUUID(), merchant, plan, customer, code, coupon ? coupon.kind : null, coupon ? coupon.value : null, coupon ? coupon.periods : null, applyCredit]);
     if (subscription) await queueEvent(client, merchant, 'subscription.created', subscription, null);
@@ -49,7 +49,7 @@ export async function scheduleCancellation(db: Pool, merchant: string, id: strin
 
 export async function scheduleCancellationInTransaction(client: PoolClient, merchant: string, id: string, customer?: string) {
     const { rows: [subscription] } = await client.query<Subscription>(`
-      UPDATE subscriptions SET cancel_at_period_end = true, cancel_requested_at = clock_timestamp()
+      UPDATE subscriptions SET cancel_at_period_end = true, cancel_requested_at = sandbox_billing_now($1)
       WHERE merchant_id = $1 AND id = $2
         AND ($3::uuid IS NULL OR customer_id = $3) AND NOT cancel_at_period_end AND status <> 'canceled' RETURNING ${subscriptionFields}`, [merchant, id, customer ?? null]);
     if (!subscription) return (await client.query<Subscription>(
@@ -90,14 +90,14 @@ export async function billSubscriptionOne(db: Pool, baseUrl: string, key: Buffer
           AND (s.cancel_requested_at IS NULL OR s.next_bill_at >= s.cancel_requested_at
             OR (c.status = 'requires_review' AND (${heldCancellationDue}))) AS due
       ) cancellation
-      WHERE s.next_bill_at <= now()
+      WHERE s.next_bill_at <= sandbox_billing_now(s.merchant_id)
         AND (cancellation.due OR (s.dunning_at IS NULL AND c.status IS DISTINCT FROM 'requires_review'))
       ORDER BY s.next_bill_at, s.id LIMIT 1 FOR UPDATE OF s SKIP LOCKED`);
     if (!job) return false;
     if (job.cancel_due) {
       if (job.current_charge_id) await closeOpenCharge(client, job.merchant_id, job.current_charge_id);
       const { rows: [canceled] } = await client.query<Subscription>(`
-        UPDATE subscriptions SET status = 'canceled', canceled_at = now(), next_bill_at = NULL, dunning_at = NULL
+        UPDATE subscriptions SET status = 'canceled', canceled_at = sandbox_billing_now($1), next_bill_at = NULL, dunning_at = NULL
         WHERE merchant_id = $1 AND id = $2 RETURNING ${subscriptionFields}`, [job.merchant_id, job.id]);
       await queueEvent(client, job.merchant_id, 'subscription.canceled', canceled, null);
       return true;
@@ -120,7 +120,7 @@ export async function billSubscriptionOne(db: Pool, baseUrl: string, key: Buffer
         next_bill_at = CASE WHEN $6 THEN NULL ELSE
           ((billing_anchor AT TIME ZONE 'UTC') + (period_number + $7) * $5::interval) AT TIME ZONE 'UTC' END,
         status = CASE WHEN $6 THEN 'canceled' ELSE $4 END,
-        canceled_at = CASE WHEN $6 THEN clock_timestamp() ELSE canceled_at END
+        canceled_at = CASE WHEN $6 THEN sandbox_billing_now($1) ELSE canceled_at END
       WHERE merchant_id = $1 AND id = $2 RETURNING ${subscriptionFields}`,
     [job.merchant_id, job.id, charge.id, charge.status === 'approved' ? 'active' : missed ? 'past_due' : job.status,
       job.interval === 'month' ? '1 month' : '1 year', final, metered ? 2 : 1]);
@@ -143,8 +143,8 @@ export async function retrySubscriptionOne(db: Pool, baseUrl: string, key: Buffe
         c.amount_cents + c.credit_cents AS amount_cents, s.apply_credit, COALESCE(c.payer_email, customer.email) AS email
       FROM subscriptions s JOIN charges c ON c.merchant_id = s.merchant_id AND c.id = s.current_charge_id
       JOIN customers customer ON customer.merchant_id = s.merchant_id AND customer.id = s.customer_id
-      WHERE s.status = 'past_due' AND s.dunning_at <= now() AND c.status <> 'requires_review'
-        AND (NOT s.cancel_at_period_end OR s.next_bill_at > now() OR s.next_bill_at < s.cancel_requested_at)
+      WHERE s.status = 'past_due' AND s.dunning_at <= sandbox_billing_now(s.merchant_id) AND c.status <> 'requires_review'
+        AND (NOT s.cancel_at_period_end OR s.next_bill_at > sandbox_billing_now(s.merchant_id) OR s.next_bill_at < s.cancel_requested_at)
       ORDER BY s.dunning_at, s.id LIMIT 1 FOR UPDATE OF s SKIP LOCKED`);
     if (!job) return false;
     const attempt = job.dunning_attempt + 1;
@@ -152,7 +152,7 @@ export async function retrySubscriptionOne(db: Pool, baseUrl: string, key: Buffe
     if (attempt > 3) {
       await closeOpenCharge(client, job.merchant_id, job.current_charge_id);
       const { rows: [canceled] } = await client.query<Subscription>(`
-        UPDATE subscriptions SET status = 'canceled', canceled_at = now(), dunning_at = NULL, next_bill_at = NULL
+        UPDATE subscriptions SET status = 'canceled', canceled_at = sandbox_billing_now($1), dunning_at = NULL, next_bill_at = NULL
         WHERE merchant_id = $1 AND id = $2 RETURNING ${subscriptionFields}`, ids);
       await queueEvent(client, job.merchant_id, 'subscription.unpaid', canceled, null);
       await queueEvent(client, job.merchant_id, 'subscription.canceled', canceled, null);
@@ -163,7 +163,7 @@ export async function retrySubscriptionOne(db: Pool, baseUrl: string, key: Buffe
       const current = replacement?.id ?? job.current_charge_id;
       await client.query(`
         UPDATE subscriptions SET dunning_attempt = $3, current_charge_id = $4,
-          dunning_at = GREATEST(dunning_started_at + $5 * interval '1 day', now() + interval '2 days')
+          dunning_at = GREATEST(dunning_started_at + $5 * interval '1 day', sandbox_billing_now($1) + interval '2 days')
         WHERE merchant_id = $1 AND id = $2`, [...ids, attempt, current, attempt * 2 + 1]);
       await queueEvent(client, job.merchant_id, 'subscription.retry', { id: job.id, charge_id: current, attempt }, null);
       if (replacement?.status === 'approved') await updateSubscriptionPayment(client, replacement, key);
