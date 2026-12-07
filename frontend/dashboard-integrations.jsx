@@ -6,19 +6,41 @@ const deliveryStatus = (row) => row.delivered_at ? message('Delivered') : row.di
 
 export function Deliveries({ data, open, resend, busy }) {
   const [filter, setFilter] = useState('');
+  const [eventType, setEventType] = useState('');
   const [index, setIndex] = useState(0);
-  const rows = data.items.filter((row) => !filter || filter === deliveryStatus(row));
+  const eventTypes = [...new Set(data.items.map((row) => row.event.type))].sort();
+  const rows = data.items.filter((row) => (!filter || filter === deliveryStatus(row)) && (!eventType || row.event.type === eventType));
   const page = Math.min(index, Math.max(0, Math.ceil(rows.length / 10) - 1));
   return <section className="panel records">
     <div className="section-header"><div><h2>{message('Delivery log')}</h2><p className="muted">{message('Track automatic retries and inspect the event sent.')}</p></div>
       <label>Status<select value={filter} onChange={(event) => { setFilter(event.target.value); setIndex(0); }}>
-        <option value="">{message('All')}</option>{[message('Delivered'), message('Waiting'), message('Exhausted'), message('Disabled endpoint')].map((value) => <option key={value}>{value}</option>)}</select></label></div>
+        <option value="">{message('All')}</option>{[message('Delivered'), message('Waiting'), message('Exhausted'), message('Disabled endpoint')].map((value) => <option key={value}>{value}</option>)}</select></label>
+      <label>{message('Event type')}<select value={eventType} onChange={(event) => { setEventType(event.target.value); setIndex(0); }}>
+        <option value="">{message('All')}</option>{eventTypes.map((value) => <option key={value}>{value}</option>)}</select></label></div>
     {data.truncated && <p className="muted">{message('Showing the 1,000 most recent deliveries.')}</p>}
     {rows.length ? <ul className="integration-list">{rows.slice(page * 10, page * 10 + 10).map((row) => <li key={row.id}>
       <div><strong>{row.event.type}</strong><small>{dateTime(row.created_at)} · {row.attempts} {message('attempt(s)')}{row.replay_of ? ' ' + message('· Manual resend') : ''}</small></div>
       <span className="pill">{deliveryStatus(row)}</span><div className="actions"><button className="secondary" onClick={() => open(row)}>{message('View payload')}</button>
         {resend && !row.disabled_at && <button className="secondary" disabled={busy} onClick={() => resend(row)}>{message('Resend')}</button>}</div>
     </li>)}</ul> : <p className="empty">{data.items.length ? message('No deliveries with this status.') : message('Deliveries will appear when an event occurs.')}</p>}
+    {createElement(Pager, { page, total: rows.length, onPage: setIndex })}
+  </section>;
+}
+
+export function ApiRequestLogs({ data }) {
+  const [index, setIndex] = useState(0);
+  const [failuresOnly, setFailuresOnly] = useState(false);
+  const rows = failuresOnly ? data.items.filter((row) => row.status >= 400) : data.items;
+  const page = Math.min(index, Math.max(0, Math.ceil(rows.length / 10) - 1));
+  return <section className="panel records">
+    <div className="section-header"><p>{message('Authenticated API requests from the last 30 days.')}</p>
+      <label><input type="checkbox" checked={failuresOnly} onChange={(event) => { setFailuresOnly(event.target.checked); setIndex(0); }} />
+        {message('Errors only')}</label></div>
+    {data.truncated && <p className="muted">{message('Showing the 1,000 most recent requests.')}</p>}
+    {rows.length ? <ul className="integration-list">{rows.slice(page * 10, page * 10 + 10).map((row) => <li key={row.id}>
+      <div><strong>{row.method} {row.route}</strong><small>{dateTime(row.created_at)} · {row.duration_ms} ms</small><small><code>{row.id}</code></small></div>
+      <span className="pill">HTTP {row.status}</span>
+    </li>)}</ul> : <p className="empty">{message('No matching API requests.')}</p>}
     {createElement(Pager, { page, total: rows.length, onPage: setIndex })}
   </section>;
 }

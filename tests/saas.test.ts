@@ -483,6 +483,30 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
       assert.equal(paid.checkout_url, null);
     });
     assert.equal((await request(`/dashboard/v1/webhook-endpoints/${endpoint.id}`, { cookie: a.cookie, method: 'DELETE' })).status, 204);
+    await t.test('request logs use route templates and are isolated by merchant', async () => {
+      const response = await request(`/api/v1/customers/${customer.id}?secret=not-logged`, { key: aKey.key });
+      assert.equal(response.status, 200);
+      const requestId = response.headers.get('x-request-id');
+      const path = '/dashboard/v1/api-request-logs';
+      const readLogs = async (cookie: string) => {
+        const result = await request(path, { cookie });
+        assert.equal(result.status, 200);
+        return (await result.json()).items as { id: string; method: string; status: number; route: string; duration_ms: number }[];
+      };
+      let entry: Awaited<ReturnType<typeof readLogs>>[number] | undefined;
+      for (let i = 0; i < 30 && !entry; i++) {
+        entry = (await readLogs(a.cookie)).find(({ id }) => id === requestId);
+      }
+      assert.ok(entry);
+      assert.equal(entry.method, 'GET');
+      assert.equal(entry.status, 200);
+      assert.equal(entry.route, '/api/v1/customers/{id}');
+      assert.ok(entry.duration_ms >= 0);
+      assert.equal((await readLogs(b.cookie)).some(({ id }) => id === requestId), false);
+      assert.equal((await request(path, { key: aKey.key })).status, 401);
+      await db.query('UPDATE merchant_members SET role = $1 WHERE user_id = $2 AND merchant_id = $3', ['viewer', b.id, b.id]);
+      assert.equal((await request(path, { cookie: b.cookie })).status, 403);
+    });
     assert.equal((await request(resendPath, { cookie: a.cookie, method: 'POST' })).status, 409);
     assert.equal((await request(`/dashboard/v1/api-keys/${aKey.id}`, { cookie: a.cookie, method: 'DELETE' })).status, 204);
     assert.equal((await request('/api/v1/charges', { key: aKey.key })).status, 401);

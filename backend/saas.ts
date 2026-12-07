@@ -218,7 +218,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     return healthCheck;
   }
 
-  async function handle(req: IncomingMessage, res: ServerResponse) {
+  async function handle(req: IncomingMessage, res: ServerResponse, trackApi: (merchant: string, resource: string) => void) {
     if (!req.url?.startsWith('/')) throw new ApiError(404, 'Not found');
     const { pathname: path, searchParams } = new URL(req.url, baseUrl);
     const method = req.method;
@@ -436,6 +436,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       if (route.anonymous) return send(res, 200, openApi());
     }
     const keyAuth = dashboard ? undefined : await authenticateKey(db, credential);
+    if (route && keyAuth) trackApi(keyAuth.merchant_id, route.resource);
     if (keyAuth && !await apiLimit(keyAuth.id, res)) throw limited();
     if (route && keyAuth?.scopes && !keyAuth.scopes.includes(scopeFor(route))) throw new ApiError(403, 'Insufficient API key scope', 'insufficient_scope');
     const auth = dashboard ? await authenticateSession(db, credential) : undefined;
@@ -508,6 +509,16 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       return send(res, 200, await reportSettings(db, merchant));
     }
     if (id !== undefined && !uuid.test(id)) throw new ApiError(404, 'Not found');
+    if (dashboard && resource === 'api-request-logs' && method === 'GET') {
+      if (viewer) throw new ApiError(403, 'Admin or owner role required');
+      const paging = page(searchParams);
+      const { rows } = await db.query(`
+        SELECT id, method, route, status, duration_ms, created_at FROM api_request_logs
+        WHERE merchant_id = $1 AND created_at >= now() - interval '30 days'
+        ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3
+      `, [merchant, paging.limit + 1, paging.offset]);
+      return send(res, 200, paginated(rows, paging));
+    }
     if (collection === 'checkout-sessions' && !rest.length) {
       const showUrl = !viewer && (!keyAuth?.scopes || keyAuth.scopes.includes('charges:write'));
       if (method === 'GET') {
@@ -1014,12 +1025,18 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     res.setHeader('X-Request-Id', requestId);
     if (secure) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
     const method = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'].includes(req.method ?? '') ? req.method : 'OTHER';
+    let api: { merchant: string; resource: string } | undefined;
     res.once('finish', () => {
       const duration = performance.now() - start;
       metrics.observe(res.statusCode, duration / 1000);
       log?.({ event: 'request', request_id: requestId, method, status: res.statusCode, duration_ms: Math.round(duration) });
+      if (api) void db.query(`
+        INSERT INTO api_request_logs (id, merchant_id, method, route, status, duration_ms)
+        VALUES ($1, $2, $3, $4, $5, $6)
+      `, [requestId, api.merchant, method, '/api/v1/' + api.resource, res.statusCode, Math.round(duration)])
+        .catch(() => log?.({ event: 'api_request_log_failed', request_id: requestId }));
     });
-    void handle(req, res).catch((error: unknown) => {
+    void handle(req, res, (merchant, resource) => { api = { merchant, resource }; }).catch((error: unknown) => {
       req.resume();
       const dashboard = req.url?.startsWith('/dashboard/v1/');
       const localized = dashboard || req.url?.startsWith('/portal/') || req.url?.startsWith('/checkout/');

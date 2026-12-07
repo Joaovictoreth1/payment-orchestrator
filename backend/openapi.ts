@@ -213,6 +213,14 @@ export function openApi() {
   });
   const customerId = { name: 'id', in: 'path', required: true, schema: id };
   const merchantId = { name: 'X-Merchant-Id', in: 'header', required: true, schema: id };
+  paths['/dashboard/v1/api-request-logs'] = {
+    get: dashboardOperation('Listar requisições autenticadas dos últimos 30 dias (proprietário ou administrador)', 200,
+      paged(shape({ id, method: text, route: text, status: { type: 'integer' }, duration_ms: { type: 'integer' },
+        created_at: timestamp }, ['id', 'method', 'route', 'status', 'duration_ms', 'created_at'])), [
+        { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100, default: 25 } },
+        { name: 'offset', in: 'query', schema: { type: 'integer', minimum: 0, maximum: 1_000_000, default: 0 } },
+      ]),
+  };
   paths['/dashboard/v1/search'] = {
     get: dashboardOperation('Buscar cobranças, links e clientes deste lojista', 200, ref('DashboardSearch'), [
       { name: 'q', in: 'query', description: 'Sem resultados para termos com menos de dois caracteres.', schema: { ...text, maxLength: 128 } },

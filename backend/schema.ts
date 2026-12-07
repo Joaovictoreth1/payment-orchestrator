@@ -590,4 +590,14 @@ export const migrations = [
   );
   CREATE INDEX checkout_sessions_merchant_created ON checkout_sessions (merchant_id, created_at DESC, id DESC);
   ` },
+  { version: 1018, sql: `
+  CREATE TABLE api_request_logs (
+    id uuid PRIMARY KEY, merchant_id uuid NOT NULL REFERENCES merchants ON DELETE CASCADE,
+    method text NOT NULL, route text NOT NULL, status integer NOT NULL,
+    duration_ms integer NOT NULL CHECK (duration_ms >= 0),
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp()
+  );
+  CREATE INDEX api_request_logs_recent ON api_request_logs (merchant_id, created_at DESC, id DESC);
+  CREATE INDEX api_request_logs_expiry ON api_request_logs (created_at);
+  ` },
 ];

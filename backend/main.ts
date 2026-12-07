@@ -66,6 +66,14 @@ server.listen(Number(port), host, () => {
 let stopping = false;
 let lastPayoutSweep = 0;
 let lastRateLimitSweep = 0;
+let lastRequestLogSweep = 0;
+async function sweepApiRequestLogs() {
+  if (Date.now() - lastRequestLogSweep < 60_000) return;
+  lastRequestLogSweep = Date.now();
+  await db.query(`DELETE FROM api_request_logs WHERE id IN (
+    SELECT id FROM api_request_logs WHERE created_at < now() - interval '30 days' ORDER BY created_at LIMIT 10000
+  )`);
+}
 async function sweepRateLimits() {
   if (rateLimitStore !== 'postgres' || Date.now() - lastRateLimitSweep < 60_000) return;
   lastRateLimitSweep = Date.now();
@@ -82,7 +90,7 @@ async function sweepPayouts() {
 const stopWorker = startWorker(async () => {
   const results = await Promise.allSettled([deliverOne(db, encryptionKey), reconcileOne(db, providers, encryptionKey, baseUrl), reconcileRefundOne(db, providers),
     billSubscriptionOne(db, baseUrl, encryptionKey), retrySubscriptionOne(db, baseUrl, encryptionKey),
-    sweepPayouts(), expireBoletoOne(db, encryptionKey, baseUrl), sweepRateLimits(), queueScheduledReport(db, encryptionKey)]);
+    sweepPayouts(), expireBoletoOne(db, encryptionKey, baseUrl), sweepRateLimits(), queueScheduledReport(db, encryptionKey), sweepApiRequestLogs()]);
   if (results.some(({ status }) => status === 'rejected')) log({ event: 'worker_error' });
   else metrics.tick();
 }, async () => {

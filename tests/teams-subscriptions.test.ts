@@ -42,6 +42,7 @@ test('the served OpenAPI 3.1 document covers every registered public method and 
       publicRoutes.map((route) => `${route.method} /api/v1/${route.resource}`).sort());
     assert.deepEqual(documented.filter((route) => route.includes(' /dashboard/v1/')).sort(), [
       'DELETE /dashboard/v1/customers/{id}/portal/{linkId}',
+      'GET /dashboard/v1/api-request-logs',
       'GET /dashboard/v1/customers/{id}/portal',
       'GET /dashboard/v1/report-settings',
       'GET /dashboard/v1/search',

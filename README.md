@@ -167,6 +167,14 @@ Envie `{}` para reembolsar todo o saldo disponível. Reembolsos aprovados mudam 
 
 ### Reenvio de webhook e início rápido
 
+No **Explorador de eventos**, filtre as entregas por tipo de evento e status,
+inspecione o payload e agende reenvios preservando o histórico original. O
+**Registro de requisições da API**, disponível para proprietários e
+administradores, mostra requisições de rotas reconhecidas e autenticadas
+por chave nos últimos 30 dias. O registro inclui o ID de `X-Request-Id`,
+o método, o modelo da rota, o status e a duração; não inclui chaves, IDs de
+recursos, parâmetros de consulta ou corpos. A gravação é assíncrona.
+
 Na tela **Entregas**, **Reenviar** agenda uma nova entrega para um endpoint ativo, sem alterar a original. O evento mantém o ID e o corpo e recebe uma nova assinatura no envio. A rota `POST /dashboard/v1/webhook-deliveries/:id/resend` exige sessão do painel (não aceita chave de API) e permite até 10 novos reenvios por minuto por lojista. Se já houver um reenvio pendente para o mesmo evento e endpoint, a rota retorna esse reenvio com `200` em vez de criar outro com `201`.
 
 Em **Comece aqui**, copie exemplos de criação de cobrança com curl, Node.js e Python e de verificação de HMAC sobre o corpo bruto. Os exemplos usam `sk_test_...`, nunca uma chave real.
