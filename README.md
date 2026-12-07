@@ -224,6 +224,23 @@ exigem proprietário e são auditadas. O SDK permite saques manuais com
 
 Em **Saldo e extrato → Relatórios por e-mail**, proprietários e administradores podem habilitar um resumo semanal (segunda-feira) ou mensal, à meia-noite UTC. O e-mail contém totais do extrato por tipo e receita líquida de reembolsos por método do período calendário encerrado, sem dados de pagadores. O destinatário é o e-mail do cadastro do lojista. O outbox recebe no máximo um relatório por lojista, frequência e período; após indisponibilidade o worker retoma períodos atrasados. É desativado por padrão e depende da configuração SMTP para entrega.
 
+### Reconhecimento de receita sandbox
+
+Em **Receita**, consulte o valor reconhecido e diferido no relógio de
+faturamento do lojista. O relatório distribui faturas pagas de assinaturas
+fixas e ajustes de plano pelo tempo decorrido no período de serviço.
+Faturas por consumo são reconhecidas no fim do período e faturas avulsas
+pagas, integralmente. Faturas pendentes não entram. O valor faturado em BRL
+inclui créditos aplicados e impostos cobrados, desconta reembolsos e não usa a
+moeda de liquidação. Valores negativos podem aparecer em ajustes de plano.
+
+O CSV exporta os mesmos totais por origem em centavos. A API exige escopo
+`read`: `GET /api/v1/revenue-recognition` e
+`GET /api/v1/revenue-recognition.csv` (SDK:
+`client.revenueRecognition.get()` e `client.revenueRecognition.csv()`).
+O painel permite a leitura por qualquer membro do lojista. É uma visão
+operacional do estado atual, não um demonstrativo fiscal ou contábil.
+
 ### Verificação de lojista no sandbox
 
 Em **Configurações → Verificação sandbox**, o proprietário pode salvar três

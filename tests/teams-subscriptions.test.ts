@@ -55,6 +55,8 @@ test('the served OpenAPI 3.1 document covers every registered public method and 
       'GET /dashboard/v1/notification-preferences',
       'GET /dashboard/v1/notifications',
       'GET /dashboard/v1/report-settings',
+      'GET /dashboard/v1/revenue-recognition',
+      'GET /dashboard/v1/revenue-recognition.csv',
       'GET /dashboard/v1/sandbox-bank-accounts',
       'GET /dashboard/v1/sandbox-onboarding',
       'GET /dashboard/v1/sandbox-payout-schedule',

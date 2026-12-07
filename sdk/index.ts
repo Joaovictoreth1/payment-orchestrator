@@ -42,9 +42,13 @@ export function createPaymentClient({ baseUrl, apiKey, fetch: send = globalThis.
       ...(key === undefined ? {} : { 'Idempotency-Key': key }),
     }, body: body === undefined ? undefined : JSON.stringify(body) });
     if (!response.ok) throw new PaymentApiError(response, await response.json().catch(() => undefined));
-    return (response.status === 204 ? undefined : await response.json()) as Result<K>;
+    return (response.status === 204 ? undefined : path.endsWith('.csv') ? await response.text() : await response.json()) as Result<K>;
   }
   return {
+    revenueRecognition: {
+      get: () => request('GET revenue-recognition'),
+      csv: () => request('GET revenue-recognition.csv'),
+    },
     sandboxOnboarding: {
       get: () => request('GET sandbox-onboarding'),
     },

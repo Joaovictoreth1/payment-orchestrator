@@ -982,4 +982,10 @@ export const migrations = [
   );
   CREATE INDEX payouts_merchant_created ON payouts (merchant_id, created_at);
   ` },
+  { version: 1040, sql: `
+  UPDATE subscription_periods p SET period_end =
+    ((s.billing_anchor AT TIME ZONE 'UTC') + (p.period_number + 1) * ('1 ' || plan.interval)::interval) AT TIME ZONE 'UTC'
+  FROM subscriptions s JOIN plans plan ON plan.merchant_id = s.merchant_id AND plan.id = s.plan_id
+  WHERE s.merchant_id = p.merchant_id AND s.id = p.subscription_id AND p.period_end IS NULL;
+  ` },
 ];

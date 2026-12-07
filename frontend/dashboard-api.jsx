@@ -20,6 +20,10 @@ async function collect(path, signal) {
 }
 
 export async function loadScreen(screen, signal) {
+  if (screen === 'revenue') {
+    const [analytics, recognition] = await Promise.all([api('revenue', { signal }), api('revenue-recognition', { signal })]);
+    return { ...analytics, recognition };
+  }
   if (screen === 'team-activity') return api('team-activity?limit=25', { signal });
   if (screen === 'quotes') {
     const [quotes, credits, customers] = await Promise.all([collect('quotes', signal), collect('credit-notes', signal), collect('customers', signal)]);

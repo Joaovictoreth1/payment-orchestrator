@@ -112,6 +112,10 @@ const schemas = {
     ['due_date', 'expires_at', 'barcode', 'digitable_line']),
   RevenueDay: shape({ day: { type: 'string', format: 'date' }, pix_cents: text, card_cents: text, boleto_cents: text },
     ['day', 'pix_cents', 'card_cents', 'boleto_cents']),
+  RevenueRecognition: shape({ as_of: timestamp, rows: { type: 'array', items: shape({
+    source: { enum: ['fixed_subscription', 'metered_subscription', 'plan_adjustment', 'invoice'] },
+    currency: { enum: ['BRL'] }, total_cents: text, recognized_cents: text, deferred_cents: text,
+  }, ['source', 'currency', 'total_cents', 'recognized_cents', 'deferred_cents']) } }, ['as_of', 'rows']),
   Revenue: shape({ mrr_cents: text, active_subscriptions: { type: 'integer' }, starting_subscriptions: { type: 'integer' },
     churned_subscriptions: { type: 'integer' }, churn_rate: nullable({ type: 'number', minimum: 0, maximum: 1 }),
     days: { type: 'array', items: ref('RevenueDay') } },
@@ -213,6 +217,8 @@ export const publicRoutes: Route[] = [
   ]),
   { method: 'GET', resource: 'balance', summary: 'Consultar saldo sandbox', output: ref('Balance') },
   { method: 'GET', resource: 'revenue', summary: 'Consultar receita sandbox e métricas de assinaturas', output: ref('Revenue') },
+  { method: 'GET', resource: 'revenue-recognition', summary: 'Consultar receita reconhecida e diferida no sandbox', output: ref('RevenueRecognition') },
+  { method: 'GET', resource: 'revenue-recognition.csv', summary: 'Exportar receita reconhecida e diferida', output: text, media: 'text/csv' },
   { method: 'GET', resource: 'balance-entries', summary: 'Consultar extrato sandbox', output: paged(ref('BalanceEntry')), paging: true },
   { method: 'GET', resource: 'recipients', summary: 'Listar contas de repasse sandbox e saldos', output: paged(ref('Recipient')), paging: true },
   { method: 'POST', resource: 'recipients', summary: 'Criar conta de repasse sandbox', input: shape({ name: text }, ['name']),
@@ -326,6 +332,13 @@ export function openApi() {
   });
   const customerId = { name: 'id', in: 'path', required: true, schema: id };
   const merchantId = { name: 'X-Merchant-Id', in: 'header', required: true, schema: id };
+  paths['/dashboard/v1/revenue-recognition'] = {
+    get: dashboardOperation('Consultar receita reconhecida e diferida no sandbox', 200, ref('RevenueRecognition')),
+  };
+  const recognitionExport = dashboardOperation('Exportar receita reconhecida e diferida', 200, null);
+  paths['/dashboard/v1/revenue-recognition.csv'] = { get: { ...recognitionExport, responses: {
+    ...recognitionExport.responses, 200: { description: 'Arquivo CSV', content: { 'text/csv': { schema: text } } },
+  } } };
   paths['/dashboard/v1/sandbox-onboarding'] = {
     get: dashboardOperation('Consultar verificação de teste', 200, ref('SandboxOnboarding')),
     put: dashboardOperation('Atualizar checklist de teste (proprietário)', 200, ref('SandboxOnboarding'), [merchantId],

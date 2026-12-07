@@ -23,6 +23,7 @@ export interface Schemas {
   Dispute: { id: string; charge_id: string; amount_cents: number; status: "open" | "won" | "lost"; evidence: string | null; evidence_at: string | null; evidence_due_at: string; created_at: string; resolved_at: string | null };
   Boleto: { due_date: string; expires_at: string; barcode: string; digitable_line: string };
   RevenueDay: { day: string; pix_cents: string; card_cents: string; boleto_cents: string };
+  RevenueRecognition: { as_of: string; rows: Array<{ source: "fixed_subscription" | "metered_subscription" | "plan_adjustment" | "invoice"; currency: "BRL"; total_cents: string; recognized_cents: string; deferred_cents: string }> };
   Revenue: { mrr_cents: string; active_subscriptions: number; starting_subscriptions: number; churned_subscriptions: number; churn_rate: number | null; days: Array<Schemas["RevenueDay"]> };
   Charge: { id: string; amount_cents: number; method: "PIX" | "CARD" | "BOLETO"; provider: "sandbox" | "mercado_pago"; customer_id: string | null; currency: "BRL"; kind: "charge" | "payment_link"; status: "processing" | "pending" | "approved" | "declined" | "unknown" | "partially_refunded" | "refunded" | "requires_review" | "expired"; checkout_url: string | null; refunded_cents: number; credit_cents?: number; created_at: string; updated_at: string; pix_code?: string; boleto?: Schemas["Boleto"] };
   Refund: { id: string; charge_id: string; amount_cents: number; currency: "BRL"; status: "approved" | "pending" | "failed"; created_at: string };
@@ -77,6 +78,8 @@ export interface Operations {
   'POST catalog-prices': { body: { product_id: string; amount_cents: number; currency: "BRL" | "USD" | "EUR"; tax_rate?: { mode: "inclusive" | "exclusive"; basis_points: number } }; result: Schemas["CatalogPrice"] };
   'GET catalog-prices/{id}': { body: never; result: Schemas["CatalogPrice"] };
   'DELETE catalog-prices/{id}': { body: never; result: void };
+  'GET revenue-recognition': { body: never; result: Schemas["RevenueRecognition"] };
+  'GET revenue-recognition.csv': { body: never; result: string };
   'POST payouts': { body: { amount_cents: number }; result: Schemas["Payout"] };
   'POST invoices/{id}/hosted': { body: never; result: Schemas["HostedInvoice"] };
   'POST charges/{id}/disputes': { body: never; result: Schemas["Dispute"] };

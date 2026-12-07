@@ -33,11 +33,12 @@ lines.push('}', '', 'export interface Operations {');
 for (const [path, operations] of Object.entries(spec.paths)) {
   if (!/^\/api\/v1\/(charges|payment-links|refunds|customers|plans|subscriptions|coupons|promotion-codes|catalog-products|catalog-prices|catalog-payment-links|checkout-sessions|saved-cards|quotes|credit-notes)(\/|$)/.test(path)
     && path !== '/api/v1/invoices/{id}/hosted' && path !== '/api/v1/webhook-endpoints'
-    && path !== '/api/v1/sandbox-test-clock' && path !== '/api/v1/sandbox-onboarding' && path !== '/api/v1/payouts') continue;
+    && path !== '/api/v1/sandbox-test-clock' && path !== '/api/v1/sandbox-onboarding' && path !== '/api/v1/payouts'
+    && path !== '/api/v1/revenue-recognition' && path !== '/api/v1/revenue-recognition.csv') continue;
   for (const [method, operation] of Object.entries(operations)) {
     const input = operation.requestBody?.content['application/json'].schema;
     const response = Object.entries(operation.responses).find(([status]) => status.startsWith('2'))[1];
-    const output = response.content?.['application/json'].schema;
+    const output = Object.values(response.content ?? {})[0]?.schema;
     lines.push(`  '${method.toUpperCase()} ${path.slice('/api/v1/'.length)}': { body: ${input ? type(input) : 'never'}; result: ${output ? type(output) : 'void'} };`);
   }
 }

@@ -86,9 +86,10 @@ export async function billSubscriptionOne(db: Pool, baseUrl: string, key: Buffer
     const { rows: [job] } = await client.query<Subscription & {
       merchant_id: string; amount_cents: number; interval: 'month' | 'year'; period_number: number; charge_status: string | null; cancel_due: boolean;
       discount_kind: string | null; discount_value: number | null; discount_periods: number | null;
-      billing_mode: string; usage_start: Date; cancel_requested_at: Date | null;
+      billing_mode: string; usage_start: Date; fixed_period_end: Date; cancel_requested_at: Date | null;
     }>(`
       SELECT s.*, p.amount_cents, p.interval, p.billing_mode, c.status AS charge_status, cancellation.due AS cancel_due,
+        ((s.billing_anchor AT TIME ZONE 'UTC') + (s.period_number + 1) * ('1 ' || p.interval)::interval) AT TIME ZONE 'UTC' AS fixed_period_end,
         ((s.billing_anchor AT TIME ZONE 'UTC') + s.period_number * ('1 ' || p.interval)::interval) AT TIME ZONE 'UTC' AS usage_start
       FROM subscriptions s JOIN plans p ON p.merchant_id = s.merchant_id AND p.id = s.plan_id
       LEFT JOIN charges c ON c.merchant_id = s.merchant_id AND c.id = s.current_charge_id
@@ -116,7 +117,8 @@ export async function billSubscriptionOne(db: Pool, baseUrl: string, key: Buffer
       false, metered && amount === 0, job.apply_credit);
     await client.query(`INSERT INTO subscription_periods (merchant_id, subscription_id, period_number, period_start, charge_id, period_end, usage_quantity)
       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-    [job.merchant_id, job.id, job.period_number, metered ? job.usage_start : job.next_bill_at, charge.id, metered ? job.next_bill_at : null, quantity]);
+    [job.merchant_id, job.id, job.period_number, metered ? job.usage_start : job.next_bill_at, charge.id,
+      metered ? job.next_bill_at : job.fixed_period_end, quantity]);
     if (metered) await saveMeteredInvoice(client, job.merchant_id, charge.id, {
       quantity: quantity!, unit_amount_cents: job.amount_cents, period_start: job.usage_start, period_end: job.next_bill_at!,
     });
@@ -166,7 +168,11 @@ export async function retrySubscriptionOne(db: Pool, baseUrl: string, key: Buffe
     } else {
       const replacement = job.charge_status === 'declined'
         ? await createSandboxBillingCharge(client, baseUrl, job.merchant_id, job.customer_id, job.amount_cents, key, 'PIX', false, false, job.apply_credit) : null;
-      if (replacement) await copyMeteredInvoice(client, job.merchant_id, job.current_charge_id, replacement.id);
+      if (replacement) {
+        await copyMeteredInvoice(client, job.merchant_id, job.current_charge_id, replacement.id);
+        await client.query('UPDATE subscription_periods SET charge_id = $3 WHERE merchant_id = $1 AND charge_id = $2',
+          [job.merchant_id, job.current_charge_id, replacement.id]);
+      }
       const current = replacement?.id ?? job.current_charge_id;
       await client.query(`
         UPDATE subscriptions SET dunning_attempt = $3, current_charge_id = $4,

@@ -94,4 +94,10 @@ test('dashboard shares an invoice with a PDF and a sandbox payment link', async 
   await expect(page.getByText(/Sandbox merchant verified:/)).toBeVisible();
   await page.reload();
   await expect(page.getByText(/Sandbox merchant verified:/)).toBeVisible();
+  await page.getByRole('button', { name: 'Revenue', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Revenue recognition' })).toBeVisible();
+  await expect(page.getByRole('row', { name: /Fixed subscriptions/ })).toContainText('BRL 10.00');
+  const recognitionDownload = page.waitForEvent('download');
+  await page.getByRole('link', { name: 'Download recognition CSV' }).click();
+  expect((await recognitionDownload).suggestedFilename()).toBe('sandbox-revenue-recognition.csv');
 });

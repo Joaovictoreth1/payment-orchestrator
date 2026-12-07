@@ -33,6 +33,7 @@ import { reportSettings, saveReportSettings } from './reports.ts';
 import { publicRefund, refundCharge } from './refunds.ts';
 import { riskRules, saveRiskRules, validateRiskRules } from './risk.ts';
 import { revenueAnalytics } from './revenue.ts';
+import { recognitionCsv, revenueRecognition } from './revenue-recognition.ts';
 import { languageLinks, selectLanguage, type Language } from './language.ts';
 import { apiMessage } from './api-language.ts';
 import { boletoDetails, pixCode, pixSvg } from './sandbox-payment.ts';
@@ -893,6 +894,14 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       }
     }
     if (resource === 'revenue' && method === 'GET') return send(res, 200, await revenueAnalytics(db, merchant));
+    if (method === 'GET' && (resource === 'revenue-recognition' || resource === 'revenue-recognition.csv')) {
+      const report = await revenueRecognition(db, merchant);
+      if (resource.endsWith('.csv')) {
+        res.setHeader('Content-Disposition', 'attachment; filename="sandbox-revenue-recognition.csv"');
+        return send(res, 200, recognitionCsv(report), 'text/csv; charset=utf-8');
+      }
+      return send(res, 200, report);
+    }
     if (resource === 'recipients' && method === 'GET') {
       const paging = page(searchParams);
       const { rows } = await listRecipients(db, merchant, paging.limit + 1, paging.offset);
