@@ -60,7 +60,7 @@ const schemas = {
     revoked_at: nullable(timestamp) }, ['id', 'customer_id', 'fixture', 'last4', 'created_at', 'revoked_at']),
   CheckoutSession: shape({ id, charge_id: id, created_at: timestamp, method: checkoutMethod, status: { enum: statuses },
     amount_cents: amount, tax_cents: taxCents, currency: { enum: catalogCurrencies }, checkout_url: nullable(text),
-    settlement_currency: { const: 'BRL' }, settlement_amount_cents: amount, brl_cents_per_unit: { type: 'integer', minimum: 1 },
+    settlement_currency: { enum: catalogCurrencies }, settlement_amount_cents: { ...amount, minimum: 0 }, brl_cents_per_unit: { type: 'integer', minimum: 1 },
     line_items: { type: 'array', items: shape({ ...cartFields, name: text, unit_amount_cents: amount, tax_rate: taxRate },
       ['price_id', 'quantity', 'name', 'unit_amount_cents']) } },
   ['id', 'charge_id', 'created_at', 'method', 'status', 'amount_cents', 'currency', 'checkout_url', 'line_items',
@@ -68,7 +68,8 @@ const schemas = {
   CatalogProduct: shape({ ...catalogLifecycle, ...catalogProduct.properties }, ['id', 'name', 'description', 'created_at', 'archived_at']),
   CatalogPrice: shape({ ...catalogLifecycle, ...catalogPrice.properties, tax_rate: nullable(taxRate) },
     ['id', 'product_id', 'amount_cents', 'currency', 'created_at', 'archived_at']),
-  Balance: shape({ available_cents: text, pending_cents: text, currency: { const: 'BRL' } }, ['available_cents', 'pending_cents', 'currency']),
+  Balance: shape({ available_cents: text, pending_cents: text, currency: { enum: catalogCurrencies } }, ['available_cents', 'pending_cents', 'currency']),
+  SettlementSettings: shape({ currency: { enum: catalogCurrencies }, locked: { type: 'boolean' } }),
   HostedInvoice: shape({ charge_id: id, due_at: timestamp, reminder_queued_at: nullable(timestamp), url: text }),
   WebhookEndpoint: shape({ id, url: { ...text, format: 'uri' }, created_at: timestamp, disabled_at: nullable(timestamp),
     event_types: eventTypes, previous_secret_until: nullable(timestamp) }),
@@ -77,9 +78,9 @@ const schemas = {
   TeamActivity: shape({ id: text, action: text, actor_id: id, actor_email: nullable(text), target_id: text, created_at: timestamp },
     ['id', 'action', 'actor_id', 'actor_email', 'target_id', 'created_at']),
   BalanceEntry: shape({ id: text, kind: { enum: ['capture', 'fee', 'refund', 'dispute', 'dispute_reversal', 'payout', 'split', 'split_refund', 'split_dispute', 'split_dispute_reversal'] },
-    source_id: id, charge_id: nullable(id), amount_cents: { type: 'integer' }, counter_account: text,
+    source_id: id, charge_id: nullable(id), currency: { enum: catalogCurrencies }, amount_cents: { type: 'integer' }, counter_account: text,
     counter_cents: { type: 'integer' }, available_at: timestamp, created_at: timestamp }),
-  Payout: shape({ id, amount_cents: amount, currency: { const: 'BRL' }, created_at: timestamp }),
+  Payout: shape({ id, amount_cents: amount, currency: { enum: catalogCurrencies }, created_at: timestamp }),
   Recipient: shape({ id, name: text, created_at: timestamp, available_cents: text, pending_cents: text }),
   Dispute: shape({ id, charge_id: id, amount_cents: amount, status: { enum: ['open', 'won', 'lost'] }, evidence: nullable(text),
     evidence_at: nullable(timestamp), evidence_due_at: timestamp, created_at: timestamp, resolved_at: nullable(timestamp) }),
@@ -349,6 +350,11 @@ export function openApi() {
     get: dashboardOperation('Consultar a frequência do relatório por e-mail', 200, ref('ReportSettings')),
     put: dashboardOperation('Alterar a frequência do relatório por e-mail (proprietário ou administrador)', 200, ref('ReportSettings'), [merchantId],
       shape({ cadence: nullable({ enum: ['weekly', 'monthly'] }) }, ['cadence'])),
+  };
+  paths['/dashboard/v1/settlement-settings'] = {
+    get: dashboardOperation('Consultar a moeda de liquidação', 200, ref('SettlementSettings')),
+    put: dashboardOperation('Configurar moeda antes do primeiro checkout ou lançamento (proprietário)', 200,
+      ref('SettlementSettings'), [merchantId], shape({ currency: { enum: catalogCurrencies } })),
   };
   paths['/dashboard/v1/customers/{id}/portal'] = {
     get: dashboardOperation('Listar links ativos para o portal (proprietário ou administrador)', 200, paged(ref('PortalLink')), [

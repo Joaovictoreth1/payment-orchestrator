@@ -481,6 +481,49 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
       assert.equal((await charge(aKey.key, 2400, 'after-revocation')).status, 409);
       assert.equal((await charge()).status, 200);
     });
+    await t.test('settlement converts merchant ledger entries, balances, and payouts without mixing currencies', async () => {
+      const account = await signup();
+      const accountKey = (await makeKey(account.cookie)).key;
+      const settings = '/dashboard/v1/settlement-settings';
+      const update = (currency: string) => request(settings, { method: 'PUT', cookie: account.cookie, body: { currency } });
+      assert.equal((await update('GBP')).status, 400);
+      assert.equal((await update('EUR')).status, 200);
+      assert.equal((await update('USD')).status, 200);
+      assert.deepEqual(await (await request(settings, { cookie: a.cookie })).json().then(({ currency }) => currency), 'BRL');
+      assert.equal((await request('/api/v1/settlement-settings', { key: accountKey })).status, 404);
+      await db.query("UPDATE merchant_members SET role = 'admin' WHERE merchant_id = $1 AND user_id = $1", [account.id]);
+      assert.equal((await update('BRL')).status, 403);
+      await db.query("UPDATE merchant_members SET role = 'owner' WHERE merchant_id = $1 AND user_id = $1", [account.id]);
+
+      const product = await (await request('/api/v1/catalog-products', { key: accountKey, idempotency: randomUUID(),
+        body: { name: 'Settlement fixture' } })).json();
+      const price = await (await request('/api/v1/catalog-prices', { key: accountKey, idempotency: randomUUID(),
+        body: { product_id: product.id, amount_cents: 100, currency: 'EUR' } })).json();
+      const cart = await request('/api/v1/checkout-sessions', { key: accountKey, idempotency: randomUUID(),
+        body: { method: 'CARD', line_items: [{ price_id: price.id, quantity: 1 }] } });
+      assert.equal(cart.status, 201);
+      const session = await cart.json();
+      assert.deepEqual([session.settlement_currency, session.settlement_amount_cents], ['USD', 110]);
+      assert.equal((await update('EUR')).status, 409);
+      await getCheckout(session.checkout_url, 'approved');
+      const lookup = async () => (await request('/api/v1/balance', { key: accountKey })).json();
+      assert.deepEqual(await lookup(), { available_cents: '0', pending_cents: '110', currency: 'USD' });
+      const rows = await (await request('/api/v1/balance-entries', { key: accountKey })).json();
+      assert.deepEqual(rows.items.map(({ amount_cents, counter_cents, currency }: Record<string, unknown>) =>
+        [amount_cents, counter_cents, currency]), [[110, -110, 'USD']]);
+      await db.query("UPDATE sandbox_ledger_settings SET settle_seconds = 0");
+      try {
+        const payment = await (await request('/api/v1/charges', { key: accountKey, idempotency: randomUUID(),
+          body: { method: 'PIX', amount_cents: 500 } })).json();
+        await getCheckout(payment.checkout_url, 'approved');
+      } finally {
+        await db.query("UPDATE sandbox_ledger_settings SET settle_seconds = 86400");
+      }
+      const paid = await request('/api/v1/payouts', { key: accountKey, idempotency: randomUUID(), body: { amount_cents: 41 } });
+      assert.equal(paid.status, 201);
+      assert.equal((await paid.json()).currency, 'USD');
+      assert.deepEqual(await lookup(), { available_cents: '59', pending_cents: '110', currency: 'USD' });
+    });
     await t.test('checkout snapshots multiple active prices and creates one sandbox charge', async () => {
       const createLine = async (name: string, amount_cents: number, currency = 'BRL') => {
         const productResponse = await request('/api/v1/catalog-products', {

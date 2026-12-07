@@ -100,6 +100,17 @@ Se o pagamento restante for recusado, inclusive após análise de risco, o
 crédito volta ao saldo do cliente; a cobrança recusada permanece no histórico.
 Créditos não se aplicam a cobranças avulsas nem assinaturas.
 
+### Moeda de liquidação sandbox
+
+O proprietário pode escolher BRL, USD ou EUR em **Saldo e extrato**, antes
+do primeiro checkout de catálogo ou lançamento no extrato. Contas existentes
+usam BRL; a alteração fica bloqueada quando há histórico para não reinterpretar
+lançamentos ou alterar valores já exibidos. O saldo, o extrato, seu CSV e os
+saques exibem a moeda selecionada. Cobranças, reembolsos e receitas contábeis
+continuam em BRL. O câmbio é fixo e simulado: 1 USD = 5 BRL e 1 EUR = 5,50 BRL.
+Os lançamentos de cada cobrança convertem o saldo acumulado para evitar
+resíduos de arredondamento após estornos.
+
 ### Impostos sandbox
 
 Preços do catálogo e orçamentos aceitam `tax_rate: { mode, basis_points }`.

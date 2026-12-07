@@ -61,6 +61,7 @@ export const apiPortuguese: Readonly<Record<string, string>> = {
   'Invalid provider': 'Provedor inválido.',
   'Invalid report cadence': 'Frequência de relatórios inválida.',
   'Invalid tax rate': 'Alíquota de imposto inválida.',
+  'Settlement currency is locked': 'A moeda de liquidação não pode mais ser alterada.',
   'Invalid webhook event types': 'Tipos de evento de webhook inválidos.',
   'Invalid webhook secret overlap': 'Período de sobreposição de segredos inválido.',
   'Webhook secret overlap is still active': 'O período de sobreposição de segredos ainda está ativo.',

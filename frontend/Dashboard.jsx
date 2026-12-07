@@ -423,6 +423,9 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
           create: canWrite ? () => show({ kind: 'coupon', title: message('New coupon') }) : null,
           edit: canWrite ? (row) => show({ kind: 'coupon', title: message('Edit coupon'), row }) : null })}
         {data && screen === 'ledger' && createElement(Ledger, { data, busy, onPayout: canWrite ? submitPayout : null,
+          onSettlement: owner ? (currency) => run(async () => {
+            await write('settlement-settings', { method: 'PUT', data: { currency } }); reload(); notify(message('Settlement currency saved.'));
+          }) : null,
           onReport: canWrite ? (cadence) => run(async () => {
             await write('report-settings', { method: 'PUT', data: { cadence } }); reload(); notify(message('Schedule saved.'));
           }) : null })}

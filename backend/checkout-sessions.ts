@@ -4,20 +4,20 @@ import { digest } from './auth.ts';
 import type { Currency } from './catalog.ts';
 import { createSandboxBillingCharge, type Charge } from './charges.ts';
 import { transaction } from './db.ts';
+import { brlCentsPerUnit, settlementAmount } from './ledger.ts';
 import { sandboxCheckoutUrl } from './providers.ts';
 import { saveChargeTax, taxAmounts, type TaxRate } from './tax.ts';
 import { audit, type Actor } from './teams.ts';
 import { queueEvent } from './webhooks.ts';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
-const brlCentsPerUnit: Record<Currency, number> = { BRL: 100, USD: 500, EUR: 550 };
 type Item = { price_id: string; quantity: number };
 type Line = Item & { name: string; unit_amount_cents: number; tax_rate?: TaxRate };
 type Input = { method: 'CARD' | 'PIX'; line_items: Item[] };
 type Session = {
   id: string; charge_id: string; created_at: Date; line_items: Line[];
   method: Input['method']; status: Charge['status']; amount_cents: number; request_hash: string;
-  currency: Currency; brl_cents_per_unit: number;
+  currency: Currency; brl_cents_per_unit: number; settlement_currency: Currency;
 };
 
 export function checkoutInput(data: Record<string, unknown>): Input | undefined {
@@ -41,15 +41,16 @@ export function checkoutInput(data: Record<string, unknown>): Input | undefined 
 }
 
 const select = `SELECT s.id, s.charge_id, s.created_at, s.line_items, s.request_hash, s.currency,
-  s.brl_cents_per_unit, c.status, c.method, c.amount_cents
-  FROM checkout_sessions s JOIN charges c ON c.id = s.charge_id AND c.merchant_id = s.merchant_id`;
+  s.brl_cents_per_unit, c.status, c.method, c.amount_cents, m.settlement_currency
+  FROM checkout_sessions s JOIN charges c ON c.id = s.charge_id AND c.merchant_id = s.merchant_id
+  JOIN merchants m ON m.id = s.merchant_id`;
 
 export function checkoutResponse(row: Session, baseUrl: string, secret: Buffer, showUrl: boolean) {
-  const { id, charge_id, created_at, line_items, method, status, currency, brl_cents_per_unit } = row;
+  const { id, charge_id, created_at, line_items, method, status, currency, brl_cents_per_unit, settlement_currency } = row;
   const { total_cents: amount_cents, tax_cents } = cartTax(line_items);
   return { id, charge_id, created_at, line_items, method, status, amount_cents, currency,
     ...(line_items.some((line) => line.tax_rate) ? { tax_cents } : {}),
-    settlement_currency: 'BRL', settlement_amount_cents: row.amount_cents, brl_cents_per_unit,
+    settlement_currency, settlement_amount_cents: settlementAmount(row.amount_cents, settlement_currency), brl_cents_per_unit,
     checkout_url: showUrl && status === 'pending' ? sandboxCheckoutUrl(baseUrl, charge_id, secret) : null };
 }
 
@@ -101,6 +102,7 @@ export function createCheckoutSession(db: Pool, merchant: string, key: string, i
     const rate = brlCentsPerUnit[currency];
     const settlement = Math.floor((amounts.total_cents * rate + 50) / 100);
     if (settlement > 100_000_000) return { error: 'amount' as const };
+    await client.query('SELECT lock_sandbox_balance($1)', [merchant]);
     const charge = await createSandboxBillingCharge(client, baseUrl, merchant, null, settlement, secret, input.method);
     if (lines.some((line) => line.tax_rate)) await saveChargeTax(client, merchant, charge.id, currency, amounts);
     const id = randomUUID();

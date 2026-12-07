@@ -8,13 +8,14 @@ export const money = new Intl.NumberFormat(dashboardLocale(), { style: 'currency
 export const currency = (cents: number) => money.format(cents / 100);
 const integerFormats = { en: new Intl.NumberFormat('en'), 'pt-BR': new Intl.NumberFormat('pt-BR') };
 
-export function exactCurrency(cents: string, language = dashboardLocale()) {
+export function exactCurrency(cents: string, language = dashboardLocale(), code = 'BRL') {
   const amount = BigInt(cents);
   const absolute = amount < 0n ? -amount : amount;
   const sign = amount < 0n ? '−' : '';
   const whole = (language === 'en' ? integerFormats.en : integerFormats['pt-BR']).format(absolute / 100n);
   const fraction = String(absolute % 100n).padStart(2, '0');
-  return language === 'en' ? `${sign}BRL ${whole}.${fraction}` : `${sign}R$ ${whole},${fraction}`;
+  return language === 'en' ? `${sign}${code} ${whole}.${fraction}`
+    : `${sign}${code === 'BRL' ? 'R$' : code} ${whole},${fraction}`;
 }
 
 const brlInput = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });

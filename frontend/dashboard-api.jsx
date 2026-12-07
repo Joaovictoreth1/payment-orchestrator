@@ -42,8 +42,10 @@ export async function loadScreen(screen, signal) {
       truncated: products.truncated || prices.truncated || sessions.truncated };
   }
   if (screen === 'ledger') {
-    const [entries, balance, reports] = await Promise.all([collect('balance-entries', signal), api('balance', { signal }), api('report-settings', { signal })]);
-    return { ...entries, balance, reports };
+    const [entries, balance, reports, settlement] = await Promise.all([
+      collect('balance-entries', signal), api('balance', { signal }), api('report-settings', { signal }), api('settlement-settings', { signal }),
+    ]);
+    return { ...entries, balance, reports, settlement };
   }
   if (['branding', 'risk-rules', 'revenue'].includes(screen)) return api(screen, { signal });
   if (screen === 'overview') {

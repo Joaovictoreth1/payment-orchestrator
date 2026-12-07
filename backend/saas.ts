@@ -14,7 +14,7 @@ import { transaction } from './db.ts';
 import { listDisputes, openDispute, updateDispute } from './disputes.ts';
 import { isMailbox } from './email.ts';
 import { findHostedInvoice, findInvoice, hostedInvoicePath, hostInvoice, invoicePdf, verifyInvoiceLink } from './invoices.ts';
-import { balance, createPayout, statement } from './ledger.ts';
+import { balance, createPayout, readSettlement, saveSettlement, statement } from './ledger.ts';
 import { authorizedMetric, createMetrics } from './metrics.ts';
 import { listNotifications, markNotificationRead, parseNotificationPreferences, preferences, savePreferences } from './notifications.ts';
 import { matchPublicRoute, openApi, scopeFor } from './openapi.ts';
@@ -831,6 +831,18 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       return sendInvoice(res, invoice);
     }
     if (resource === 'balance' && method === 'GET') return send(res, 200, await balance(db, merchant));
+    if (auth && resource === 'settlement-settings') {
+      if (method === 'GET') return send(res, 200, await readSettlement(db, merchant));
+      if (method === 'PUT') {
+        if (auth.role !== 'owner') throw new ApiError(403, 'Owner role required');
+        const { currency } = await json(req, ['currency']);
+        if (!isCatalogCurrency(currency)) throw new ApiError(400, 'Invalid currency');
+        const saved = await saveSettlement(db, merchant, currency, actor);
+        if (!saved) throw new ApiError(403, 'Owner role required');
+        if ('error' in saved) throw new ApiError(409, 'Settlement currency is locked');
+        return send(res, 200, saved);
+      }
+    }
     if (auth && resource === 'branding') {
       if (auth.role !== 'owner') throw new ApiError(403, 'Owner role required');
       if (method === 'GET') return send(res, 200, await readBranding(db, merchant));
@@ -857,7 +869,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       const result = await createPayout(db, merchant, key, amount, actor);
       if (result.error === 'conflict') throw new ApiError(409, 'Idempotency key already used with another request');
       if (result.error === 'balance') throw new ApiError(409, 'Insufficient available balance');
-      return send(res, result.created ? 201 : 200, { ...result.payout, currency: 'BRL' });
+      return send(res, result.created ? 201 : 200, result.payout);
     }
     if (resource === 'disputes' && method === 'GET') {
       const paging = page(searchParams);

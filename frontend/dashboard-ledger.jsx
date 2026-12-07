@@ -8,7 +8,7 @@ const kinds = { capture: message('Capture'), fee: message('Fee'), refund: messag
 const statuses = { open: message('Open'), won: message('Won'), lost: message('Lost') };
 
 function exportStatement(items) {
-  const fields = ['id', 'kind', 'source_id', 'charge_id', 'amount_cents', 'counter_account', 'counter_cents', 'available_at', 'created_at'];
+  const fields = ['id', 'kind', 'source_id', 'charge_id', 'currency', 'amount_cents', 'counter_account', 'counter_cents', 'available_at', 'created_at'];
   const csv = [fields.join(','), ...items.map((entry) => fields.map((field) => entry[field] ?? '').join(','))].join('\r\n');
   const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
   const link = Object.assign(document.createElement('a'), { href: url, download: 'extrato-sandbox.csv' });
@@ -16,10 +16,11 @@ function exportStatement(items) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function Ledger({ data, busy, onPayout, onReport }) {
+export function Ledger({ data, busy, onPayout, onReport, onSettlement }) {
   const [index, setPage] = useState(0);
   const [invalid, setInvalid] = useState(false);
   const page = Math.min(index, Math.max(0, Math.ceil(data.items.length / 10) - 1));
+  const code = data.balance.currency;
   return <div className="stack">
     {onReport && <form className="panel stack" key={data.reports.cadence ?? 'off'} onSubmit={(event) => {
       event.preventDefault();
@@ -34,19 +35,31 @@ export function Ledger({ data, busy, onPayout, onReport }) {
       <button className="secondary" disabled={busy}>{message('Save schedule')}</button>
     </form>}
     <section className="panel records"><h2>{message('Sandbox balance')}</h2>
+      {onSettlement && <form className="stack" key={data.settlement.currency} onSubmit={(event) => {
+        event.preventDefault();
+        onSettlement(new FormData(event.currentTarget).get('currency'));
+      }}>
+        <label>{message('Settlement currency')}<select name="currency" defaultValue={data.settlement.currency} disabled={data.settlement.locked}>
+          {['BRL', 'USD', 'EUR'].map((option) => <option key={option}>{option}</option>)}
+        </select></label>
+        {data.settlement.locked ? <p className="muted">{message('Settlement currency is locked after the first checkout or ledger entry.')}</p>
+          : <button className="secondary" disabled={busy}>{message('Save settlement currency')}</button>}
+      </form>}
       <dl className="detail-list">
-        <div><dt>{message('Available')}</dt><dd><strong>{exactCurrency(data.balance.available_cents)}</strong></dd></div>
-        <div><dt>{message('Pending settlement')}</dt><dd><strong>{exactCurrency(data.balance.pending_cents)}</strong></dd></div>
+        <div><dt>{message('Available')}</dt><dd><strong>{exactCurrency(data.balance.available_cents, undefined, code)}</strong></dd></div>
+        <div><dt>{message('Pending settlement')}</dt><dd><strong>{exactCurrency(data.balance.pending_cents, undefined, code)}</strong></dd></div>
       </dl>
       {onPayout && <form className="stack" onSubmit={(event) => {
         event.preventDefault();
-        const amount = parseBrl(String(new FormData(event.currentTarget).get('amount')));
+        const input = String(new FormData(event.currentTarget).get('amount'));
+        const amount = code === 'BRL' ? parseBrl(input) : Number(input);
         const allowed = amount !== null && amount >= 1 && amount <= 100_000_000 && BigInt(amount) <= BigInt(data.balance.available_cents);
         setInvalid(!allowed);
         if (allowed) onPayout(amount);
       }}>
-        <label>{message('Amount in Brazilian reais')}<input name="amount" inputMode="decimal" maxLength={24} required placeholder="R$ 25,90" /></label>
-        {invalid && <p className="notice error" role="alert">{message('Enter an amount within the available balance (up to BRL 1,000,000.00).')}</p>}
+        {code === 'BRL' ? <label>{message('Amount in Brazilian reais')}<input name="amount" inputMode="decimal" maxLength={24} required placeholder="R$ 25,90" /></label>
+          : <label>{message('Amount in minor units')} ({code})<input name="amount" type="number" min="1" max="100000000" step="1" required /></label>}
+        {invalid && <p className="notice error" role="alert">{message('Enter an amount within the available balance.')}</p>}
         <div className="actions"><button className="primary" disabled={busy || BigInt(data.balance.available_cents) < 1n}>{message('Simulate payout')}</button></div>
       </form>}
     </section>
@@ -56,7 +69,7 @@ export function Ledger({ data, busy, onPayout, onReport }) {
       {data.truncated && <p className="muted">{message('Showing and exporting the 1,000 most recent entries.')}</p>}
       {data.items.length ? <ul className="integration-list">{data.items.slice(page * 10, page * 10 + 10).map((row) => <li key={row.id}>
         <div><strong>{kinds[row.kind]}</strong><small>{dateTime(row.created_at)}{" " + message('· Settlement') + " "}{dateTime(row.available_at)}</small></div>
-        <strong>{currency(row.amount_cents)}</strong></li>)}</ul> : <p className="empty">{message('No entries.')}</p>}
+        <strong>{row.currency === 'BRL' ? currency(row.amount_cents) : exactCurrency(row.amount_cents, undefined, row.currency)}</strong></li>)}</ul> : <p className="empty">{message('No entries.')}</p>}
       <Pager page={page} total={data.items.length} onPage={setPage} />
     </section>
   </div>;

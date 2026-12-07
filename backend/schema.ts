@@ -754,4 +754,35 @@ export const migrations = [
     FOREIGN KEY (merchant_id, charge_id) REFERENCES charges (merchant_id, id)
   );
   ` },
+  { version: 1029, sql: `
+  ALTER TABLE merchants ADD COLUMN settlement_currency text NOT NULL DEFAULT 'BRL'
+    CHECK (settlement_currency IN ('BRL', 'USD', 'EUR'));
+  ALTER TABLE balance_entries ADD COLUMN currency text NOT NULL DEFAULT 'BRL',
+    ADD COLUMN settlement_cents integer;
+  ALTER TABLE payouts ADD COLUMN currency text NOT NULL DEFAULT 'BRL';
+  CREATE INDEX balance_entries_settlement_charge ON balance_entries (merchant_id, charge_id);
+
+  CREATE FUNCTION sandbox_settlement_amount(brl bigint, currency text) RETURNS bigint
+  LANGUAGE sql IMMUTABLE STRICT AS $fx$
+    SELECT round(brl::numeric * 100 / CASE currency WHEN 'USD' THEN 500 WHEN 'EUR' THEN 550 ELSE 100 END)::bigint;
+  $fx$;
+  CREATE FUNCTION set_balance_entry_settlement() RETURNS trigger LANGUAGE plpgsql AS $settlement$
+  DECLARE prior bigint;
+  BEGIN
+    PERFORM lock_sandbox_balance(NEW.merchant_id);
+    SELECT settlement_currency INTO NEW.currency FROM merchants WHERE id = NEW.merchant_id;
+    IF NEW.currency = 'BRL' OR NEW.charge_id IS NULL THEN
+      NEW.settlement_cents := sandbox_settlement_amount(NEW.amount_cents, NEW.currency);
+    ELSE
+      SELECT COALESCE(sum(amount_cents), 0) INTO prior FROM balance_entries
+        WHERE merchant_id = NEW.merchant_id AND charge_id = NEW.charge_id;
+      NEW.settlement_cents := sandbox_settlement_amount(prior + NEW.amount_cents, NEW.currency)
+        - sandbox_settlement_amount(prior, NEW.currency);
+    END IF;
+    RETURN NEW;
+  END;
+  $settlement$;
+  CREATE TRIGGER balance_entry_settlement BEFORE INSERT ON balance_entries
+    FOR EACH ROW EXECUTE FUNCTION set_balance_entry_settlement();
+  ` },
 ];

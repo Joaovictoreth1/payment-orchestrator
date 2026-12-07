@@ -18,6 +18,11 @@ test('dashboard creates a catalog product, prices it in USD, and archives it', a
   await page.getByRole('button', { name: 'Archive product' }).click();
   await expect(page.getByText('Archived with product', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Add price' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Balance and statement', exact: true }).click();
+  await page.getByRole('combobox', { name: 'Settlement currency', exact: true }).selectOption('EUR');
+  await page.getByRole('button', { name: 'Save settlement currency' }).click();
+  await expect(page.getByText('Settlement currency saved.')).toBeVisible();
+  await expect(page.getByText('EUR 0.00', { exact: true })).toHaveCount(2);
 });
 
 test('dashboard builds a two-item cart and approves its hosted sandbox checkout', async ({ page }) => {
