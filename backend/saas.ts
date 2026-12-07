@@ -470,24 +470,24 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         ) AS checkout_expired FROM charges c WHERE c.id = $1 AND c.provider = 'sandbox'`, [checkoutId]);
       const charge = rows[0];
       if (!charge) throw new ApiError(404, 'Not found');
-      const [brand, order] = await Promise.all([readBranding(db, charge.merchant_id), checkoutCart(db, charge.merchant_id, charge.id)]);
       if (method === 'GET') {
+        const [brand, order] = await Promise.all([readBranding(db, charge.merchant_id), checkoutCart(db, charge.merchant_id, charge.id)]);
         const display = charge.checkout_expired && ['pending', 'processing', 'unknown', 'requires_review'].includes(charge.status)
           ? { ...charge, status: 'expired' as const } : charge;
         const consent = order && display.status === 'pending' ? await recoveryConsent(db, charge.merchant_id, charge.id) : undefined;
-        return checkout(res, display, brand, language, order, consent);
+        return checkout(res, display, brand, language, order, consent, searchParams.get('reminder') === 'unavailable');
       }
       const result = new URLSearchParams(await read(req, 'application/x-www-form-urlencoded')).get('outcome');
+      const location = new URLSearchParams({ lang: language });
       if (result === 'recovery_opt_in') {
         await scheduleCheckoutRecovery(db, charge.merchant_id, charge.id, baseUrl, encryptionKey, language);
-        const consent = order && await recoveryConsent(db, charge.merchant_id, charge.id);
-        return checkout(res, charge, brand, language, order, consent, !consent?.opted_in);
+        if (!(await recoveryConsent(db, charge.merchant_id, charge.id))?.opted_in) location.set('reminder', 'unavailable');
+      } else {
+        if (!checkoutAction(result)) throw new ApiError(400, 'Invalid outcome');
+        if (!await applyResult(db, charge, { checkout: result }, encryptionKey, baseUrl)) throw new ApiError(404, 'Not found');
       }
-      if (!checkoutAction(result)) throw new ApiError(400, 'Invalid outcome');
-      const updated = await applyResult(db, charge, { checkout: result }, encryptionKey, baseUrl);
-      if (!updated) throw new ApiError(404, 'Not found');
-      const consent = order && updated.status === 'pending' ? await recoveryConsent(db, charge.merchant_id, charge.id) : undefined;
-      return checkout(res, updated, brand, language, order, consent);
+      res.setHeader('Location', `${path}?${location}`);
+      return send(res, 303, null);
     }
 
     const dashboard = path.startsWith('/dashboard/v1/');

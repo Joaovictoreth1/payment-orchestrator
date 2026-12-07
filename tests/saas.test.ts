@@ -1257,9 +1257,17 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
         assert.equal(response.status, 201);
         return response.json();
       };
-      const post = (url: string, outcome: string) => fetch(checkoutServer.base + new URL(url).pathname + '?lang=en', {
-        method: 'POST', body: new URLSearchParams({ outcome }),
+      const post = (url: string, outcome: string, redirect: RequestRedirect = 'follow') => fetch(checkoutServer.base + new URL(url).pathname + '?lang=en', {
+        method: 'POST', body: new URLSearchParams({ outcome }), redirect,
       });
+      const resultPage = async (url: string, outcome: string) => {
+        const response = await post(url, outcome, 'manual');
+        assert.equal(response.status, 303);
+        assert.equal(response.headers.get('location'), new URL(url).pathname + '?lang=en');
+        const page = await fetch(new URL(response.headers.get('location')!, checkoutServer.base));
+        assert.equal(page.status, 200);
+        return page.text();
+      };
       const read = async (id: string) => (await api('/api/v1/charges/' + id, { key: aKey.key })).json();
       for (const [action, challenge, status] of [
         ['pass_3ds', 'succeeded', 'approved'], ['fail_3ds', 'failed', 'declined'], ['abandon_3ds', 'abandoned', 'declined'],
@@ -1268,13 +1276,13 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
         assert.equal((await post(card.checkout_url, 'pass_3ds')).status, 200);
         assert.equal((await read(card.id)).status, 'pending');
         assert.equal((await post(card.checkout_url + 'invalid', 'start_3ds')).status, 404);
-        const started = await post(card.checkout_url, 'start_3ds');
-        assert.match(await started.text(), /Sandbox 3-D Secure challenge/);
+        assert.match(await resultPage(card.checkout_url, 'start_3ds'), /Sandbox 3-D Secure challenge/);
         assert.equal((await api('/api/v1/charges/' + card.id, { key: bKey.key })).status, 404);
         await post(card.checkout_url, 'approved');
         assert.equal((await read(card.id)).checkout_challenge, 'pending');
         assert.equal((await read(card.id)).status, 'pending');
-        await Promise.all([post(card.checkout_url, action), post(card.checkout_url, action)]);
+        const pages = await Promise.all([resultPage(card.checkout_url, action), resultPage(card.checkout_url, action)]);
+        for (const page of pages) assert.match(page, status === 'approved' ? /Payment approved/ : /Payment declined/);
         await post(card.checkout_url, action === 'pass_3ds' ? 'fail_3ds' : 'pass_3ds');
         const settled = await read(card.id);
         assert.equal(settled.checkout_challenge, challenge);
@@ -1286,6 +1294,7 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
       const pix = await create('PIX');
       await post(pix.checkout_url, 'start_3ds');
       assert.equal((await read(pix.id)).checkout_challenge, undefined);
+      assert.match(await resultPage(pix.checkout_url, 'approved'), /Payment approved/);
     });
     assert.equal((await request(`/dashboard/v1/api-keys/${aKey.id}`, { cookie: a.cookie, method: 'DELETE' })).status, 204);
     assert.equal((await request('/api/v1/charges', { key: aKey.key })).status, 401);

@@ -51,6 +51,11 @@ test('dashboard builds a two-item cart and approves its hosted sandbox checkout'
   await expect(page.getByRole('button', { name: 'Simulate approval' })).toHaveCount(0);
   await page.getByRole('button', { name: 'Pass challenge' }).click();
   await expect(page.getByRole('status')).toHaveText('Payment approved');
+  const previous = await page.goBack();
+  if (previous) expect(previous.request().method()).toBe('GET');
+  await expect(page.getByRole('heading', { name: 'Sandbox checkout' })).toBeVisible();
+  await page.goForward();
+  await expect(page.getByRole('status')).toHaveText('Payment approved');
 
   await page.goto('/app?lang=en');
   await page.getByRole('button', { name: 'Catalog', exact: true }).click();
