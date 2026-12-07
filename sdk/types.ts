@@ -4,7 +4,8 @@ export interface Schemas {
   Quote: { id: string; customer_id: string; description: string; amount_cents: number; created_at: string; charge_id: string | null; credit_cents: number; invoice_number: string | null; tax_rate: { mode: "inclusive" | "exclusive"; basis_points: number } | null; net_cents?: number; tax_cents?: number; total_cents?: number };
   CreditNote: { id: string; customer_id: string; description: string; amount_cents: number; created_at: string; remaining_cents: number };
   SavedCard: { id: string; customer_id: string; fixture: "visa" | "mastercard"; last4: string; created_at: string; revoked_at: string | null };
-  CheckoutSession: { id: string; charge_id: string; created_at: string; method: "PIX" | "CARD"; status: "processing" | "pending" | "approved" | "declined" | "unknown" | "partially_refunded" | "refunded" | "requires_review" | "expired"; amount_cents: number; tax_cents?: number; currency: "BRL" | "USD" | "EUR"; checkout_url: string | null; settlement_currency: "BRL" | "USD" | "EUR"; settlement_amount_cents: number; brl_cents_per_unit: number; line_items: Array<{ price_id: string; quantity: number; name: string; unit_amount_cents: number; tax_rate?: { mode: "inclusive" | "exclusive"; basis_points: number } }> };
+  PromotionCode: { id: string; coupon_id: string; code: string; per_customer_limit: number; created_at: string; archived_at: string | null };
+  CheckoutSession: { id: string; charge_id: string; created_at: string; method: "PIX" | "CARD"; status: "processing" | "pending" | "approved" | "declined" | "unknown" | "partially_refunded" | "refunded" | "requires_review" | "expired"; amount_cents: number; tax_cents?: number; currency: "BRL" | "USD" | "EUR"; checkout_url: string | null; customer_id?: string; promotion_code?: string; discount_cents?: number; settlement_currency: "BRL" | "USD" | "EUR"; settlement_amount_cents: number; brl_cents_per_unit: number; line_items: Array<{ price_id: string; quantity: number; name: string; unit_amount_cents: number; tax_rate?: { mode: "inclusive" | "exclusive"; basis_points: number } }> };
   CatalogProduct: { id: string; created_at: string; archived_at: string | null; name: string; description: string };
   CatalogPrice: { id: string; created_at: string; archived_at: string | null; product_id: string; amount_cents: number; currency: "BRL" | "USD" | "EUR"; tax_rate?: { mode: "inclusive" | "exclusive"; basis_points: number } | null };
   Balance: { available_cents: string; pending_cents: string; currency: "BRL" | "USD" | "EUR" };
@@ -46,8 +47,11 @@ export interface Operations {
   'DELETE saved-cards/{id}': { body: never; result: void };
   'POST saved-cards/{id}/charges': { body: { amount_cents: number }; result: Schemas["Charge"] };
   'GET checkout-sessions': { body: never; result: { items: Array<Schemas["CheckoutSession"]>; next_offset: number | null } };
-  'POST checkout-sessions': { body: { method: "PIX" | "CARD"; line_items: Array<{ price_id: string; quantity: number }> }; result: Schemas["CheckoutSession"] };
+  'POST checkout-sessions': { body: { method: "PIX" | "CARD"; line_items: Array<{ price_id: string; quantity: number }>; customer_id?: string; promotion_code?: string }; result: Schemas["CheckoutSession"] };
   'GET checkout-sessions/{id}': { body: never; result: Schemas["CheckoutSession"] };
+  'GET promotion-codes': { body: never; result: { items: Array<Schemas["PromotionCode"]>; next_offset: number | null } };
+  'POST promotion-codes': { body: { coupon_id: string; code: string; per_customer_limit: number }; result: Schemas["PromotionCode"] };
+  'DELETE promotion-codes/{id}': { body: never; result: void };
   'GET catalog-products': { body: never; result: { items: Array<Schemas["CatalogProduct"]>; next_offset: number | null } };
   'POST catalog-products': { body: { name: string; description?: string }; result: Schemas["CatalogProduct"] };
   'GET catalog-products/{id}': { body: never; result: Schemas["CatalogProduct"] };

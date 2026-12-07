@@ -41,11 +41,19 @@ export function Catalog({ data, busy, canWrite, onCreate, onArchive }) {
   }));
   const submitCheckout = useCreate(onCreate, 'checkout-sessions', (form) => ({
     method: form.get('method'),
+    ...(form.get('customer_id') ? { customer_id: form.get('customer_id') } : {}),
+    ...(form.get('promotion_code') ? { promotion_code: form.get('promotion_code') } : {}),
     line_items: checkoutPrices.flatMap((price) => {
       const quantity = Number(form.get(price.id));
       return quantity ? [{ price_id: price.id, quantity }] : [];
     }),
   }));
+  const submitPromotion = useCreate(onCreate, 'promotion-codes', (form) => ({
+    code: form.get('code'),
+    coupon_id: form.get('coupon_id'),
+    per_customer_limit: Number(form.get('per_customer_limit')),
+  }));
+  const couponNames = new Map(data.coupons.map(({ id, code }) => [id, code]));
   return <>
     {data.truncated && <p className="info">{message('Only the most recent catalog items are shown.')}</p>}
     <section className="panel stack">
@@ -74,16 +82,41 @@ export function Catalog({ data, busy, canWrite, onCreate, onArchive }) {
         <label>{message('Payment method')}<select name="method">
           <option value="PIX">{methods.PIX}</option><option value="CARD">{methods.CARD}</option>
         </select></label>
+        {data.customers.length > 0 && <label>{message('Customer (optional)')}<select name="customer_id">
+          <option value="">{message('No customer')}</option>
+          {data.customers.map((row) => <option key={row.id} value={row.id}>{row.name} · {row.email}</option>)}
+        </select></label>}
+        {data.customers.length > 0 && data.promotions.some((row) => !row.archived_at) &&
+          <label>{message('Promotion code')}<input name="promotion_code" maxLength="40" /></label>}
         <button className="primary" disabled={busy}>{message('Create checkout')}</button>
       </form>}
       {data.sessions.length ? <ul>{data.sessions.map((session) => <li key={session.id}>
         <strong>{money(session.amount_cents, session.currency)}</strong>{' · ' + statuses[session.status]}
         {session.tax_cents != null && <p>{message('Tax:')} {money(session.tax_cents, session.currency)}</p>}
+        {session.promotion_code && <p>{message('Promotion discount:')} {money(session.discount_cents, session.currency)} · {session.promotion_code}</p>}
         {session.currency !== session.settlement_currency && <p>{message('Sandbox settlement:')}{' '}
           {money(session.settlement_amount_cents, session.settlement_currency)}</p>}
         <ul>{session.line_items.map((line) => <li key={line.price_id}>{line.quantity} × {line.name}</li>)}</ul>
         {session.checkout_url && <a href={session.checkout_url} rel="noreferrer">{message('Open checkout')}</a>}
       </li>)}</ul> : <p>{message('No checkout sessions yet.')}</p>}
+    </section>
+    <section className="panel stack">
+      <h2>{message('Promotion codes')}</h2>
+      {canWrite && data.coupons.length > 0 && <form className="stack" onSubmit={submitPromotion}>
+        <label>{message('Coupon')}<select name="coupon_id" required>
+          {data.coupons.map(({ id, code }) => <option key={id} value={id}>{code}</option>)}
+        </select></label>
+        <label>{message('New promotion code')}<input name="code" required maxLength="40" /></label>
+        <label>{message('Redemptions per customer')}<input name="per_customer_limit" type="number" min="1" max="10000" defaultValue="1" required /></label>
+        <button className="primary" disabled={busy}>{message('Create promotion code')}</button>
+      </form>}
+      {canWrite && !data.coupons.length && <p>{message('Create a coupon before adding a promotion code.')}</p>}
+      {data.promotions.length ? <ul>{data.promotions.map((row) => <li key={row.id}>
+        <strong>{row.code}</strong> · {couponNames.get(row.coupon_id) ?? message('Archived')}
+        <p>{message('Redemptions per customer')}: {row.per_customer_limit}</p>
+        {row.archived_at ? <p>{message('Archived')}</p> : canWrite && <button type="button" className="secondary"
+          disabled={busy} onClick={() => onArchive('promotion-codes', row.id)}>{message('Archive promotion code')}</button>}
+      </li>)}</ul> : <p>{message('No promotion codes yet.')}</p>}
     </section>
     <section className="panel stack">
       <h2>{message('Prices')}</h2>

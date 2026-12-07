@@ -48,7 +48,10 @@ const catalogLifecycle = { id, created_at: timestamp, archived_at: nullable(time
 const cartFields = { price_id: id, quantity: { type: 'integer', minimum: 1, maximum: 100 } };
 const cartItem = shape(cartFields, ['price_id', 'quantity']);
 const checkoutMethod = { enum: ['PIX', 'CARD'] };
-const checkoutInput = shape({ method: checkoutMethod, line_items: { type: 'array', items: cartItem, minItems: 1, maxItems: 20 } },
+const promotionFields = { coupon_id: id, code: { ...text, pattern: '^[A-Z0-9_-]{1,40}$' },
+  per_customer_limit: { type: 'integer', minimum: 1, maximum: 10000 } };
+const checkoutInput = shape({ method: checkoutMethod, line_items: { type: 'array', items: cartItem, minItems: 1, maxItems: 20 },
+  customer_id: id, promotion_code: promotionFields.code },
   ['method', 'line_items']);
 const quoteFields = { customer_id: id, description: { ...text, minLength: 1, maxLength: 500 }, amount_cents: amount };
 const quoteRequired = ['customer_id', 'description', 'amount_cents'];
@@ -61,8 +64,11 @@ const schemas = {
     ['id', ...quoteRequired, 'created_at', 'remaining_cents']),
   SavedCard: shape({ id, customer_id: id, fixture: { enum: cardFixtures }, last4: text, created_at: timestamp,
     revoked_at: nullable(timestamp) }, ['id', 'customer_id', 'fixture', 'last4', 'created_at', 'revoked_at']),
+  PromotionCode: shape({ id, ...promotionFields, created_at: timestamp, archived_at: nullable(timestamp) },
+    ['id', 'coupon_id', 'code', 'per_customer_limit', 'created_at', 'archived_at']),
   CheckoutSession: shape({ id, charge_id: id, created_at: timestamp, method: checkoutMethod, status: { enum: statuses },
-    amount_cents: amount, tax_cents: taxCents, currency: { enum: catalogCurrencies }, checkout_url: nullable(text),
+    amount_cents: { ...amount, minimum: 0 }, tax_cents: taxCents, currency: { enum: catalogCurrencies }, checkout_url: nullable(text),
+    customer_id: id, promotion_code: promotionFields.code, discount_cents: taxCents,
     settlement_currency: { enum: catalogCurrencies }, settlement_amount_cents: { ...amount, minimum: 0 }, brl_cents_per_unit: { type: 'integer', minimum: 1 },
     line_items: { type: 'array', items: shape({ ...cartFields, name: text, unit_amount_cents: amount, tax_rate: taxRate },
       ['price_id', 'quantity', 'name', 'unit_amount_cents']) } },
@@ -149,6 +155,10 @@ export const publicRoutes: Route[] = [
   { method: 'GET', resource: 'checkout-sessions/{id}', summary: 'Consultar sessão de checkout sandbox', output: ref('CheckoutSession') },
   { method: 'POST', resource: 'checkout-sessions', summary: 'Criar checkout sandbox com carrinho', input: checkoutInput,
     output: ref('CheckoutSession'), codes: [200, 201], idempotency: true },
+  { method: 'GET', resource: 'promotion-codes', summary: 'Listar códigos promocionais', output: paged(ref('PromotionCode')), paging: true },
+  { method: 'POST', resource: 'promotion-codes', summary: 'Criar código promocional para cupom existente',
+    input: shape(promotionFields, ['coupon_id', 'code', 'per_customer_limit']), output: ref('PromotionCode'), codes: [200, 201], idempotency: true },
+  { method: 'DELETE', resource: 'promotion-codes/{id}', summary: 'Arquivar código promocional', output: {}, codes: [204] },
   ...([
     ['catalog-products', 'CatalogProduct', catalogProduct],
     ['catalog-prices', 'CatalogPrice', catalogPrice],

@@ -88,4 +88,33 @@ test('dashboard shows the price and BRL settlement for a USD cart', async ({ pag
   await page.getByRole('listitem').filter({ hasText: 'Tax: $1.00' }).getByRole('link', { name: 'Open checkout' }).click();
   await expect(page.getByText('Tax: $1.00')).toBeVisible();
   await expect(page.getByText(/R\$45\.00/)).toBeVisible();
+
+  await page.goto('/app?lang=en');
+  await page.getByRole('button', { name: 'Customers', exact: true }).click();
+  await page.getByRole('button', { name: 'New customer' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Name').fill('Promotion customer');
+  await dialog.getByLabel('Email').fill('promo-customer@example.test');
+  await dialog.getByRole('button', { name: 'Add customer' }).click();
+  await expect(dialog.getByRole('heading', { name: 'Promotion customer' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Coupons', exact: true }).click();
+  await page.getByRole('button', { name: '+ New coupon' }).click();
+  await dialog.getByLabel('Code', { exact: true }).fill('SAVINGS');
+  await dialog.getByLabel('Percentage (%)').fill('20');
+  await dialog.getByRole('button', { name: 'Save coupon' }).click();
+  await expect(page.getByText('SAVINGS', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Catalog', exact: true }).click();
+  await page.getByLabel('New promotion code').fill('SAVE20');
+  await page.getByRole('button', { name: 'Create promotion code' }).click();
+  await expect(page.getByText('SAVE20', { exact: true })).toBeVisible();
+  await page.getByRole('spinbutton', { name: /Quantity: Taxed USD Tote/ }).fill('2');
+  await page.getByRole('combobox', { name: 'Payment method' }).selectOption('CARD');
+  await page.getByLabel('Customer (optional)').selectOption({ label: 'Promotion customer · promo-customer@example.test' });
+  await page.getByLabel('Promotion code', { exact: true }).fill('SAVE20');
+  await page.getByRole('button', { name: 'Create checkout' }).click();
+  await page.getByRole('listitem').filter({ hasText: 'Promotion discount: $1.80 · SAVE20' })
+    .getByRole('link', { name: 'Open checkout' }).click();
+  await expect(page.getByText('Promotion discount: $1.80')).toBeVisible();
+  await expect(page.getByText(/R\$36\.00/)).toBeVisible();
 });

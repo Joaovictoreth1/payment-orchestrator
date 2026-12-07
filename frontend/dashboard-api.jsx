@@ -35,11 +35,13 @@ export async function loadScreen(screen, signal) {
     return { ...entries, preferences };
   }
   if (screen === 'catalog') {
-    const [products, prices, sessions] = await Promise.all([
+    const [products, prices, sessions, customers, coupons, promotions] = await Promise.all([
       collect('catalog-products', signal), collect('catalog-prices', signal), collect('checkout-sessions', signal),
+      collect('customers', signal), collect('coupons', signal), collect('promotion-codes', signal),
     ]);
     return { products: products.items, prices: prices.items, sessions: sessions.items,
-      truncated: products.truncated || prices.truncated || sessions.truncated };
+      customers: customers.items, coupons: coupons.items, promotions: promotions.items,
+      truncated: [products, prices, sessions, customers, coupons, promotions].some((result) => result.truncated) };
   }
   if (screen === 'ledger') {
     const [entries, balance, reports, settlement] = await Promise.all([

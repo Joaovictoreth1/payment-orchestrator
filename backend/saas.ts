@@ -9,6 +9,7 @@ import { archiveCatalog, createPrice, createProduct, isCatalogCurrency, listCata
 import { applyResult, createCharge, publicCharge, reviewCharge, type Charge, type Providers } from './charges.ts';
 import { cartTax, checkoutCart, checkoutInput, checkoutResponse, createCheckoutSession, listCheckoutSessions, readCheckoutSession } from './checkout-sessions.ts';
 import { couponCode, couponFields, saveCoupon } from './coupons.ts';
+import { archivePromotion, createPromotion, promotions } from './promotions.ts';
 import { createSchedule, disableSchedule, downloadExport, listExports, listSchedules } from './csv-exports.ts';
 import { transaction } from './db.ts';
 import { listDisputes, openDispute, updateDispute } from './disputes.ts';
@@ -192,6 +193,8 @@ function checkout(res: ServerResponse, charge: Charge, brand: Awaited<ReturnType
   const cart = order ? `<h2>${en ? 'Order items' : 'Itens do pedido'}</h2><ul>${order.line_items.map((line) =>
     `<li>${line.quantity} × ${escapeHtml(line.name)} · ${(line.unit_amount_cents / 100).toLocaleString(language,
       { style: 'currency', currency: order.currency })}</li>`).join('')}</ul>${taxes ? `<p>${en ? 'Tax' : 'Imposto'}: ${(taxes.tax_cents / 100).toLocaleString(language,
+        { style: 'currency', currency: order.currency })}</p>` : ''}
+      ${order.promotion_code ? `<p>${en ? 'Promotion discount' : 'Desconto promocional'}: ${(order.discount_cents / 100).toLocaleString(language,
         { style: 'currency', currency: order.currency })}</p>` : ''}` : '';
   send(res, 200, `<!doctype html><html lang="${language}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title><link rel="stylesheet" href="/assets/dashboard.css">${brandStyles(brand)}<main class="saas-shell"><section class="panel stack">${languageLinks(language)}${brandBadge(brand)}<h1>${title}</h1><p>${en ? 'No real money will move.' : 'Nenhum dinheiro será movimentado.'}</p>${cart}<p>${amount} · ${{ PIX: 'Pix', CARD: en ? 'Card' : 'Cartão', BOLETO: 'Boleto' }[charge.method]}</p><p role="status">${messages[charge.status]}</p>${details}${buttons}</section></main></html>`, media.html, 'no-referrer', true);
 }
@@ -726,17 +729,45 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       if (method === 'POST' && !id) {
         const key = req.headers['idempotency-key'];
         if (typeof key !== 'string' || !/^[\w.:-]{1,128}$/.test(key)) throw new ApiError(400, 'Valid Idempotency-Key required');
-        const input = checkoutInput(await json(req, ['method', 'line_items']));
+        const input = checkoutInput(await json(req, ['method', 'line_items', 'customer_id', 'promotion_code']));
         if (!input) throw new ApiError(400, 'Invalid cart');
         const result = await createCheckoutSession(db, merchant, key, input, baseUrl, encryptionKey, actor, async (client) => {
           if (auth) await requireIntegrationWriter(client, merchant, auth.user_id);
         });
         if (result.error === 'conflict') throw new ApiError(409, 'Idempotency key already used with another request');
         if (result.error === 'price') throw new ApiError(404, 'Active price not found');
+        if (result.error === 'customer') throw new ApiError(404, 'Customer not found');
+        if (result.error === 'promotion') throw new ApiError(409, 'Promotion code unavailable');
         if (result.error === 'currency') throw new ApiError(400, 'Cart prices must use one currency');
         if (result.error === 'pixCurrency') throw new ApiError(400, 'Pix requires BRL prices');
         if (result.error === 'amount') throw new ApiError(400, 'Invalid amount_cents');
         return send(res, result.created ? 201 : 200, checkoutResponse(result.session, baseUrl, encryptionKey, showUrl));
+      }
+    }
+    if (collection === 'promotion-codes' && !rest.length) {
+      if (method === 'GET' && !id) {
+        const paging = page(searchParams);
+        const { rows } = await promotions(db, merchant, paging.limit + 1, paging.offset);
+        return send(res, 200, paginated(rows, paging));
+      }
+      const authorize = async (client: PoolClient) => {
+        if (auth) await requireIntegrationWriter(client, merchant, auth.user_id);
+      };
+      if (method === 'POST' && !id) {
+        const key = req.headers['idempotency-key'];
+        if (typeof key !== 'string' || !/^[\w.:-]{1,128}$/.test(key)) throw new ApiError(400, 'Valid Idempotency-Key required');
+        const { coupon_id: coupon, per_customer_limit: limit, code: value } = await json(req, ['coupon_id', 'per_customer_limit', 'code']);
+        const code = typeof value === 'string' ? value.trim().toUpperCase() : '';
+        if (!couponCode.test(code) || typeof coupon !== 'string' || !uuid.test(coupon)
+          || typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 10000) throw new ApiError(400, 'Invalid promotion code');
+        const result = await createPromotion(db, merchant, { code, coupon_id: coupon.toLowerCase(), per_customer_limit: limit }, key, actor, authorize);
+        if (result.error === 'missing') throw new ApiError(404, 'Coupon not found');
+        if (result.error === 'conflict') throw new ApiError(409, 'Promotion code or idempotency key already used');
+        return send(res, result.created ? 201 : 200, result.item);
+      }
+      if (method === 'DELETE' && id) {
+        if (!await archivePromotion(db, merchant, id, actor, authorize)) throw new ApiError(404, 'Not found');
+        return send(res, 204, null);
       }
     }
     if ((collection === 'catalog-products' || collection === 'catalog-prices') && !rest.length) {

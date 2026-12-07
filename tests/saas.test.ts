@@ -633,6 +633,54 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
       await getCheckout(session.checkout_url, 'approved');
       assert.match(await (await request(`/api/v1/invoices/${session.charge_id}`, { key: aKey.key })).text(), /Imposto: USD 0\.50/);
     });
+    await t.test('checkout promotion codes reserve one redemption per customer and release declines', async (context) => {
+      const server = await launch();
+      context.after(server.close);
+      const key = (await makeKey(a.cookie)).key;
+      const post = (resource: string, body: object, token = key, idempotency: string = randomUUID()) =>
+        request(`/api/v1/${resource}`, { key: token, idempotency, body }, server.base);
+      const couponResponse = await post('coupons', { code: 'PROMOBASE', kind: 'percent', value: 25, max_redemptions: 2 });
+      assert.equal(couponResponse.status, 201);
+      const coupon = await couponResponse.json();
+      const input = { coupon_id: coupon.id, code: 'SAVE25', per_customer_limit: 1 };
+      const promoKey = randomUUID();
+      assert.equal((await post('promotion-codes', input, bKey.key)).status, 404);
+      assert.equal((await post('promotion-codes', input, readKey.key)).status, 403);
+      const added = await post('promotion-codes', input, key, promoKey);
+      assert.equal(added.status, 201);
+      const promotion = await added.json();
+      assert.equal((await post('promotion-codes', input, key, promoKey)).status, 200);
+      assert.equal((await post('promotion-codes', { ...input, per_customer_limit: 2 }, key, promoKey)).status, 409);
+      assert.equal((await request(`/api/v1/promotion-codes/${promotion.id}`, { key: bKey.key, method: 'DELETE' }, server.base)).status, 404);
+
+      const product = await (await post('catalog-products', { name: 'Promoted item' })).json();
+      const price = await (await post('catalog-prices', { product_id: product.id, amount_cents: 800, currency: 'USD' })).json();
+      const cart = { method: 'CARD', line_items: [{ price_id: price.id, quantity: 1 }], promotion_code: 'save25', customer_id: customer.id };
+      const checkout = (idempotency = randomUUID()) => post('checkout-sessions', cart, key, idempotency);
+      assert.equal((await post('checkout-sessions', { ...cart, customer_id: randomUUID() })).status, 404);
+      assert.equal((await post('checkout-sessions', cart, readKey.key)).status, 403);
+      const attempts = await Promise.all([randomUUID(), randomUUID()].map(async (id) => ({ id, response: await checkout(id) })));
+      assert.deepEqual(attempts.map(({ response }) => response.status).sort(), [201, 409]);
+      const winner = attempts.find(({ response }) => response.status === 201)!;
+      const session = await winner.response.json();
+      assert.deepEqual([session.amount_cents, session.discount_cents, session.settlement_amount_cents], [600, 200, 3000]);
+      assert.equal((await checkout(winner.id)).status, 200);
+      const signed = server.base + new URL(session.checkout_url).pathname;
+      assert.match(await (await fetch(signed)).text(), /Desconto promocional/);
+      for (let i = 0; i < 2; i++) await fetch(signed, { method: 'POST', body: new URLSearchParams({ outcome: 'declined' }) });
+      const counter = async () => (await db.query('SELECT redeemed FROM coupons WHERE id = $1', [coupon.id])).rows[0].redeemed;
+      assert.equal(await counter(), 0);
+      assert.equal((await checkout()).status, 201);
+      assert.equal(await counter(), 1);
+      const alternate = await post('promotion-codes', { ...input, code: 'ALTERNATE' });
+      assert.equal(alternate.status, 201);
+      const other = { ...cart, promotion_code: 'ALTERNATE' };
+      assert.equal((await post('checkout-sessions', other)).status, 201);
+      assert.equal(await counter(), 2);
+      assert.equal((await checkout()).status, 409);
+      assert.equal((await request(`/api/v1/promotion-codes/${promotion.id}`, { key, method: 'DELETE' }, server.base)).status, 204);
+      assert.equal((await checkout()).status, 409);
+    });
     await t.test('quote conversion consumes credits once and issues the sandbox invoice', async () => {
       const createBilling = (resource: string, amount_cents: number, idempotency: string, key = aKey.key) =>
         request(`/api/v1/${resource}`, { key, idempotency, body: { customer_id: customer.id, amount_cents, description: 'Sandbox consulting' } });

@@ -817,4 +817,38 @@ export const migrations = [
     WHEN (NEW.status IN ('declined', 'expired') AND OLD.status IS DISTINCT FROM NEW.status AND NEW.credit_cents > 0)
     EXECUTE FUNCTION restore_charge_credits();
   ` },
+  { version: 1031, sql: `
+  ALTER TABLE coupons ADD UNIQUE (merchant_id, id);
+  CREATE TABLE promotion_codes (
+    id uuid PRIMARY KEY, merchant_id uuid NOT NULL, coupon_id uuid NOT NULL, code text NOT NULL,
+    per_customer_limit integer NOT NULL CHECK (per_customer_limit > 0), request_key text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(), archived_at timestamptz,
+    FOREIGN KEY (merchant_id, coupon_id) REFERENCES coupons (merchant_id, id),
+    UNIQUE (merchant_id, id), UNIQUE (merchant_id, code), UNIQUE (merchant_id, request_key)
+  );
+  CREATE TABLE promotion_redemptions (
+    merchant_id uuid NOT NULL, promotion_id uuid NOT NULL, customer_id uuid NOT NULL, charge_id uuid NOT NULL,
+    released_at timestamptz, PRIMARY KEY (merchant_id, charge_id),
+    FOREIGN KEY (merchant_id, promotion_id) REFERENCES promotion_codes (merchant_id, id),
+    FOREIGN KEY (merchant_id, charge_id) REFERENCES charges (merchant_id, id),
+    FOREIGN KEY (merchant_id, customer_id) REFERENCES customers (merchant_id, id)
+  );
+  CREATE INDEX promotion_redemptions_by_customer ON promotion_redemptions (merchant_id, promotion_id, customer_id)
+    WHERE released_at IS NULL;
+  ALTER TABLE checkout_sessions ADD COLUMN promotion_code text, ADD COLUMN discount_cents integer NOT NULL DEFAULT 0;
+  CREATE FUNCTION release_promotion_redemption() RETURNS trigger LANGUAGE plpgsql AS $promotion$
+  BEGIN
+    WITH released AS (
+      UPDATE promotion_redemptions SET released_at = now()
+      WHERE merchant_id = NEW.merchant_id AND charge_id = NEW.id AND released_at IS NULL RETURNING merchant_id, promotion_id
+    )
+    UPDATE coupons c SET redeemed = redeemed - 1 FROM released r JOIN promotion_codes p
+      ON p.merchant_id = r.merchant_id AND p.id = r.promotion_id WHERE c.merchant_id = p.merchant_id AND c.id = p.coupon_id;
+    RETURN NEW;
+  END;
+  $promotion$;
+  CREATE TRIGGER release_promotion_redemption AFTER UPDATE OF status ON charges FOR EACH ROW
+    WHEN (NEW.status IN ('declined', 'expired') AND OLD.status IS DISTINCT FROM NEW.status)
+    EXECUTE FUNCTION release_promotion_redemption();
+  ` },
 ];

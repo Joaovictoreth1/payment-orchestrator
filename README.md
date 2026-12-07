@@ -73,6 +73,17 @@ no servidor. Abra a `checkout_url` retornada para simular o pagamento com
 cartão ou Pix. Trate essa URL como privada: quem a tiver pode simular o
 pagamento. Chaves somente de leitura não recebem a URL.
 
+Na área **Catálogo**, crie um código promocional a partir de um cupom existente.
+A API disponibiliza `GET /api/v1/promotion-codes` (`read`),
+`POST /api/v1/promotion-codes` e `DELETE /api/v1/promotion-codes/{id}`
+(`billing:write`). Para criar, envie `Idempotency-Key` e os campos
+`code`, `coupon_id` e `per_customer_limit`. Informe `promotion_code`
+e um `customer_id` do mesmo lojista ao criar a sessão de checkout.
+O desconto é aplicado ao total com impostos; cupons de valor fixo só se aplicam
+a carrinhos BRL. A sessão informa `discount_cents` na moeda do carrinho.
+O limite do cupom é compartilhado com assinaturas e outros códigos associados.
+Uma sessão pendente reserva o resgate; recusa ou expiração o libera uma única vez.
+
 Pix aceita apenas BRL. Para cartões, o total do carrinho é convertido ao
 centavo mais próximo (meios centavos arredondados para cima) usando taxas
 fixas de teste: USD 1 = BRL 5,00 e EUR 1 = BRL 5,50. A sessão registra
