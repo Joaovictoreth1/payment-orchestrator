@@ -55,7 +55,11 @@ export async function loadScreen(screen, signal) {
     const [metrics, charges, links, customers] = await Promise.all([api('metrics', { signal }), collect('charges', signal), collect('payment-links', signal), collect('customers', signal)]);
     return { metrics, items: [...charges.items, ...links.items], truncated: charges.truncated || links.truncated, customers: customers.items };
   }
-  if (['api-keys', 'webhook-endpoints', 'members'].includes(screen)) return { items: await api(screen, { signal }) };
+  if (screen === 'members') {
+    const [items, customRoles] = await Promise.all([api(screen, { signal }), api('custom-roles', { signal })]);
+    return { items, customRoles };
+  }
+  if (['api-keys', 'webhook-endpoints'].includes(screen)) return { items: await api(screen, { signal }) };
   if (screen === 'subscriptions') {
     const [subscriptions, plans, customers] = await Promise.all([collect(screen, signal), collect('plans', signal), collect('customers', signal)]);
     return { ...subscriptions, plans: plans.items, customers: customers.items };

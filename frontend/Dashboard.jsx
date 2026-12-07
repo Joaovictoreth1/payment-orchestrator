@@ -22,7 +22,7 @@ import { RiskRules } from './dashboard-risk.jsx';
 import { SearchPalette, searchLabels } from './dashboard-search.jsx';
 import { Billing, BillingForm, ChangePlan, UsageRecords } from './dashboard-subscriptions.jsx';
 import { SandboxClock } from './dashboard-test-clock.jsx';
-import { AuditLog, InviteAccess, RoleSelect, roles, Team, TeamActivity } from './dashboard-team.jsx';
+import { AuditLog, CustomRoleForm, InviteAccess, RoleSelect, roles, Team, TeamActivity } from './dashboard-team.jsx';
 import './dashboard.css';
 
 const navigation = [
@@ -162,6 +162,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
   const [view, setView] = useState(stateFromLocation);
   const { screen, selected } = view;
   const canWrite = merchant.role !== 'viewer';
+  const can = (permission) => canWrite || merchant.permissions?.includes(permission);
   const owner = merchant.role === 'owner';
   const accessible = (entry) => (!['members', 'branding'].includes(entry) || owner)
     && (!['team-activity', 'audit-log', 'risk-rules', 'api-request-logs', 'csv-exports'].includes(entry) || canWrite);
@@ -337,7 +338,8 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
         const invite = await write('invites', { method: 'POST', data });
         show({ kind: 'invite-url', title: message('Invitation link'), invite });
       } else {
-        await write(`members/${modal.row.id}`, { method: 'PATCH', data });
+        const assignment = roles[data.role] ? data : { role: 'viewer', custom_role_id: data.role };
+        await write(`members/${modal.row.id}`, { method: 'PATCH', data: assignment });
         show(null); reload(); notify(message('Access updated.'));
         if (modal.row.id === merchant.user_id && data.role !== merchant.role) await refreshAccount();
       }
@@ -419,7 +421,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
             await write(`csv-schedules/${id}`, { method: 'DELETE' });
             reload();
           }) })}
-        {data && screen === 'customers' && createElement(Customers, { data, open: openRecord, onCreate: canWrite ? () => show({ kind: 'customer', title: message('New customer') }) : null })}
+        {data && screen === 'customers' && createElement(Customers, { data, open: openRecord, onCreate: can('customers:create') ? () => show({ kind: 'customer', title: message('New customer') }) : null })}
         {data && screen === 'coupons' && createElement(Coupons, { data,
           create: canWrite ? () => show({ kind: 'coupon', title: message('New coupon') }) : null,
           edit: canWrite ? (row) => show({ kind: 'coupon', title: message('Edit coupon'), row }) : null })}
@@ -444,7 +446,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
         {data && screen === 'branding' && owner && createElement(Branding, { data, busy, onSave: (data) => run(async () => {
           await write('branding', { method: 'PUT', data }); reload(); notify(message('Checkout branding saved.'));
         }) })}
-        {data && screen === 'catalog' && createElement(Catalog, { data, busy, canWrite,
+        {data && screen === 'catalog' && createElement(Catalog, { data, busy, canWrite, canEditCatalog: can('catalog:edit'),
           onCreate: (resource, input, key) => run(async () => {
             await write(resource, { method: 'POST', data: input, key });
             reload();
@@ -465,13 +467,15 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
           onCharge={(id) => navigate(() => ({ screen: 'charges', filters: emptyFilters, page: 0, selected: id }), true)} />}
         {data && ['plans', 'subscriptions'].includes(screen) && createElement(Billing, { key: screen, screen, data, busy,
           onUsage: (row) => show({ kind: 'usage-records', title: message('Usage records'), row }),
-          onChangePlan: canWrite ? (row) => show({ kind: 'change-plan', title: message('Change plan'), row, plans: data.plans }) : null,
+          onChangePlan: can('subscriptions:manage') ? (row) => show({ kind: 'change-plan', title: message('Change plan'), row, plans: data.plans }) : null,
           onCharge: (id) => navigate(() => ({ screen: 'charges', filters: emptyFilters, page: 0, selected: id }), true),
-          onCreate: canWrite ? () => show({ kind: 'billing', title: screen === 'plans' ? message('New plan') : message('New subscription') }) : null,
-          onCancel: canWrite ? (row) => show({ kind: 'cancel-subscription', title: message('Cancel at the end of the period?'), row }) : null })}
+          onCreate: can(screen === 'plans' ? 'plans:create' : 'subscriptions:manage') ?
+            () => show({ kind: 'billing', title: screen === 'plans' ? message('New plan') : message('New subscription') }) : null,
+          onCancel: can('subscriptions:manage') ? (row) => show({ kind: 'cancel-subscription', title: message('Cancel at the end of the period?'), row }) : null })}
         {data && screen === 'members' && owner && createElement(Team, { data, busy,
           onInvite: () => show({ kind: 'invite-member', title: message('Invite member') }),
-          onEdit: (row) => show({ kind: 'edit-member', title: message('Edit access'), row }) })}
+          onEdit: (row) => show({ kind: 'edit-member', title: message('Edit access'), row, customRoles: data.customRoles }),
+          onRole: (row) => show({ kind: 'custom-role', title: row ? message('Edit custom role') : message('New custom role'), row }) })}
         {data && screen === 'audit-log' && canWrite && createElement(AuditLog, { revision })}
         {data && screen === 'team-activity' && canWrite && createElement(TeamActivity, { data })}
         {data && screen === 'risk-rules' && canWrite && createElement(RiskRules, { data, busy, onSave: (rules) => run(async () => {
@@ -566,13 +570,17 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
           navigate(() => ({ screen: 'charges', filters: emptyFilters, page: 0, selected: id }), true);
         }} />,
       activeModal.kind === 'usage-records' && <UsageRecords key={modal.row.id} row={modal.row} busy={busy}
-        save={canWrite ? (path, quantity, key) => run(async () => {
+        save={can('subscriptions:manage') ? (path, quantity, key) => run(async () => {
           await write(path, { method: 'POST', data: { quantity }, key });
           return true;
         }) : null} />,
+      activeModal.kind === 'custom-role' && <CustomRoleForm row={modal.row} busy={busy} save={(data) => run(async () => {
+        await write(modal.row ? `custom-roles/${modal.row.id}` : 'custom-roles', { method: modal.row ? 'PUT' : 'POST', data });
+        show(null); reload(); notify(message('Role saved.'));
+      })} />,
       ['invite-member', 'edit-member'].includes(activeModal.kind) && <form className="stack" onSubmit={submitTeam}>
         {modal.kind === 'invite-member' ? <label>{message('Email')}<input name="email" type="email" required maxLength={254} /></label> : <p>{modal.row.email}</p>}
-        {createElement(RoleSelect, { key: modal.row?.id, initial: modal.row?.role })}
+        {createElement(RoleSelect, { key: modal.row?.id, initial: modal.row?.custom_role_id ?? modal.row?.role, customRoles: modal.customRoles })}
         <button className="primary" disabled={busy}>{modal.kind === 'invite-member' ? message('Create invitation') : message('Save role')}</button>
         {modal.kind === 'edit-member' && <button type="button" className="danger" disabled={busy}
           onClick={() => show({ kind: 'remove-member', title: message('Remove member?'), row: modal.row })}>{message('Remove access')}</button>}

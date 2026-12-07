@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
+import type { TeamGrant } from './custom-team-roles.ts';
 import { transaction } from './db.ts';
 
 export const digest = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -61,10 +62,13 @@ export type Role = 'owner' | 'admin' | 'viewer';
 
 export async function authenticateSession(db: Pool, credential: string | undefined) {
   if (!credential || !/^[\w-]{43}$/.test(credential)) return;
-  const { rows } = await db.query<{ user_id: string; email: string; merchant_id: string | null; role: Role | null }>(`
-    SELECT u.id AS user_id, u.email, m.merchant_id, m.role FROM sessions s
+  const { rows } = await db.query<{ user_id: string; email: string; merchant_id: string | null; role: Role | null;
+    custom_role_id: string | null; permissions: TeamGrant[] }>(`
+    SELECT u.id AS user_id, u.email, m.merchant_id, m.role, m.custom_role_id,
+      COALESCE(r.permissions, '{}') AS permissions FROM sessions s
     JOIN users u ON u.id = s.user_id
     LEFT JOIN merchant_members m ON m.merchant_id = s.merchant_id AND m.user_id = s.user_id
+    LEFT JOIN custom_team_roles r ON r.merchant_id = m.merchant_id AND r.id = m.custom_role_id
     WHERE s.token_hash = $1 AND s.expires_at > now()`, [digest(credential)]);
   return rows[0];
 }

@@ -5,21 +5,53 @@ import { dateTime } from './dashboard-payments.jsx';
 
 export const roles = { owner: message('Owner'), admin: message('Admin'), viewer: message('Viewer') };
 
-export function RoleSelect({ initial = 'viewer' }) {
+const grants = {
+  'customers:create': message('Create customers'), 'catalog:edit': message('Manage catalog products and prices'),
+  'plans:create': message('Create plans'), 'subscriptions:manage': message('Manage subscriptions'),
+};
+
+export function RoleSelect({ initial = 'viewer', customRoles = [] }) {
   return <label>{message('Role')}<select name="role" defaultValue={initial}>
     {Object.entries(roles).map(([key, title]) => <option key={key} value={key}>{title}</option>)}
+    {customRoles.map((role) => <option key={role.id} value={role.id}>{role.name}</option>)}
   </select></label>;
 }
 
-export function Team({ data, onInvite, onEdit, busy }) {
-  return <section className="panel records">
+export function Team({ data, onInvite, onEdit, onRole, busy }) {
+  return <><section className="panel records">
     <div className="section-header"><div><h2>{message('Merchant members')}</h2><p className="muted">{message('Manage who has access to this workspace and their permissions.')}</p></div>
       <button className="primary" disabled={busy} onClick={onInvite}>{message('+ Invite member')}</button></div>
     <ul className="integration-list">{data.items.map((row) => <li key={row.id}>
-      <div><strong>{row.email}</strong><small>{roles[row.role]}</small></div>
+      <div><strong>{row.email}</strong><small>{row.custom_role_name ?? roles[row.role]}</small></div>
       <button className="secondary" disabled={busy} onClick={() => onEdit(row)}>{message('Edit access')}</button>
     </li>)}</ul>
-  </section>;
+  </section>
+  <section className="panel records">
+    <div className="section-header">
+      <div><h2>{message('Custom roles')}</h2><p className="muted">{message('Add selected permissions to the Viewer role.')}</p></div>
+      <button className="primary" disabled={busy} onClick={() => onRole(null)}>{message('New custom role')}</button>
+    </div>
+    <ul className="integration-list">{data.customRoles.map((role) => <li key={role.id}>
+      <div><strong>{role.name}</strong><small>{role.permissions.map((grant) => grants[grant]).join(' · ')}</small></div>
+      <button className="secondary" disabled={busy} onClick={() => onRole(role)}>{message('Edit custom role')}</button>
+    </li>)}</ul>
+  </section></>;
+}
+
+export function CustomRoleForm({ row, busy, save }) {
+  return <form className="stack" onSubmit={(event) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    save({ name: form.get('name'), permissions: form.getAll('permissions') });
+  }}>
+    <label>{message('Name')}<input name="name" maxLength={80} defaultValue={row?.name} required /></label>
+    <fieldset><legend>{message('Grant permissions')}</legend>
+      {Object.entries(grants).map(([grant, label]) => <label key={grant}>
+        <input type="checkbox" name="permissions" value={grant} defaultChecked={row?.permissions.includes(grant)} />{label}
+      </label>)}
+    </fieldset>
+    <button className="primary" disabled={busy}>{message('Save role')}</button>
+  </form>;
 }
 
 export function InviteAccess({ token, signedIn, onAccess, onClose }) {
@@ -55,6 +87,7 @@ const actions = {
   'webhook.disabled': message('Webhook disabled'), 'webhook.resent': message('Webhook resent'), 'refund.requested': message('Refund requested'),
   'member.invited': message('Invitation created'), 'member.accepted': message('Invitation accepted'), 'member.removed': message('Member removed'),
   'member.role.owner': message('Changed to owner'), 'member.role.admin': message('Changed to admin'), 'member.role.viewer': message('Changed to viewer'),
+  'member.role.custom': message('Assigned a custom role'),
 };
 
 export function TeamActivity({ data }) {

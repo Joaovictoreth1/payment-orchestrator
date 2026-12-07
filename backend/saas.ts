@@ -11,6 +11,7 @@ import { archiveCatalogLink, catalogLinkResponse, createCatalogLink, listCatalog
 import { applyResult, createCharge, publicCharge, reviewCharge, type Charge, type Providers } from './charges.ts';
 import { cartTax, checkoutCart, checkoutInput, checkoutResponse, createCheckoutSession, listCheckoutSessions, readCheckoutSession } from './checkout-sessions.ts';
 import { couponCode, couponFields, saveCoupon } from './coupons.ts';
+import { canManage, customRoles, grantFor, saveCustomRole, validTeamGrants } from './custom-team-roles.ts';
 import { archivePromotion, createPromotion, promotions } from './promotions.ts';
 import { createSchedule, disableSchedule, downloadExport, listExports, listSchedules } from './csv-exports.ts';
 import { transaction } from './db.ts';
@@ -521,7 +522,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         JOIN merchants m ON m.id = mm.merchant_id WHERE mm.user_id = $1 ORDER BY m.email, m.id`, [auth.user_id]);
       const factor = await db.query('SELECT 1 FROM user_totp WHERE user_id = $1 AND confirmed', [auth.user_id]);
       return send(res, 200, { id: auth.merchant_id, email: auth.email, role: auth.role, merchants: rows, user_id: auth.user_id,
-        totp_enabled: Boolean(factor.rowCount) });
+        custom_role_id: auth.custom_role_id, permissions: auth.permissions, totp_enabled: Boolean(factor.rowCount) });
     }
     if (auth && resource === 'switch-merchant' && method === 'POST') {
       const { merchant_id: target } = await json(req, ['merchant_id']);
@@ -545,7 +546,13 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       throw new ApiError(409, 'Merchant context changed; reload the dashboard', 'merchant_context_changed');
     }
     const personalWrite = method === 'PUT' && (resource === 'notification-preferences' || /^notifications\/[^/]+\/read$/.test(resource));
-    if (viewer && method !== 'GET' && !personalWrite) throw new ApiError(403, 'Read-only role');
+    const grant = grantFor(method, resource);
+    if (viewer && method !== 'GET' && !personalWrite && (!grant || !auth.permissions.includes(grant))) {
+      throw new ApiError(403, 'Read-only role');
+    }
+    const authorizeGranted = async (client: PoolClient) => {
+      if (auth && !await canManage(client, merchant, auth.user_id, grant)) throw new ApiError(403, 'Insufficient team permissions');
+    };
     if (dashboard && resource === 'metrics' && method === 'GET') {
       const { rows } = await db.query(`
         SELECT status, count(*)::int AS count, sum(amount_cents)::text AS amount_cents
@@ -849,9 +856,6 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         const { rows } = await listCatalog(db, merchant, collection, paging.limit + 1, paging.offset);
         return send(res, 200, paginated(rows, paging));
       }
-      const authorize = async (client: PoolClient) => {
-        if (auth) await requireIntegrationWriter(client, merchant, auth.user_id);
-      };
       if (method === 'POST' && !id) {
         const key = req.headers['idempotency-key'];
         if (typeof key !== 'string' || !/^[\w.:-]{1,128}$/.test(key)) throw new ApiError(400, 'Valid Idempotency-Key required');
@@ -861,7 +865,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
             const name = string(body.name, 'name', 120).trim();
             if (!name) throw new ApiError(400, 'Invalid name');
             const description = body.description === undefined ? '' : string(body.description, 'description', 1000, 0).trim();
-            return createProduct(db, merchant, key, { name, description }, actor, authorize);
+            return createProduct(db, merchant, key, { name, description }, actor, authorizeGranted);
           }
           const body = await json(req, ['product_id', 'amount_cents', 'currency', 'tax_rate']);
           const product = body.product_id;
@@ -874,14 +878,14 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
           const taxRate = body.tax_rate;
           if (taxRate !== undefined && !isTaxRate(taxRate)) throw new ApiError(400, 'Invalid tax rate');
           return createPrice(db, merchant, key, { product_id: product.toLowerCase(), amount_cents: amount, currency: body.currency,
-            ...(taxRate ? { tax_rate: { mode: taxRate.mode, basis_points: taxRate.basis_points } } : {}) }, actor, authorize);
+            ...(taxRate ? { tax_rate: { mode: taxRate.mode, basis_points: taxRate.basis_points } } : {}) }, actor, authorizeGranted);
         })();
         if (result.error === 'missing') throw new ApiError(404, 'Active product not found');
         if (result.error === 'conflict') throw new ApiError(409, 'Idempotency key already used with another request');
         return send(res, result.created ? 201 : 200, result.item);
       }
       if (method === 'DELETE' && id) {
-        if (!await archiveCatalog(db, merchant, collection, id, actor, authorize)) throw new ApiError(404, 'Not found');
+        if (!await archiveCatalog(db, merchant, collection, id, actor, authorizeGranted)) throw new ApiError(404, 'Not found');
         return send(res, 204, null);
       }
     }
@@ -1044,11 +1048,8 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       const preview = rest[0] === 'plan-change-preview';
       const { plan_id: plan, preview_token: token } = await json(req, preview ? ['plan_id'] : ['plan_id', 'preview_token']);
       if (typeof plan !== 'string' || !uuid.test(plan)) throw new ApiError(400, 'Invalid plan_id');
-      const authorize = async (client: PoolClient) => {
-        if (auth) await requireIntegrationWriter(client, merchant, auth.user_id);
-      };
       if (preview) {
-        const result = await previewPlanChange(db, merchant, id, plan.toLowerCase(), encryptionKey, authorize);
+        const result = await previewPlanChange(db, merchant, id, plan.toLowerCase(), encryptionKey, authorizeGranted);
         if (result.error === 'missing') throw new ApiError(404, 'Not found');
         if (result.error === 'state') throw new ApiError(409, 'Subscription is not eligible for a prorated plan change');
         return send(res, 200, result.item);
@@ -1056,7 +1057,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       const key = req.headers['idempotency-key'];
       if (typeof key !== 'string' || !/^[\w.:-]{1,128}$/.test(key)) throw new ApiError(400, 'Valid Idempotency-Key required');
       if (typeof token !== 'string' || !/^\d{13,15}\.\d{13}\.[\w-]{43}$/.test(token)) throw new ApiError(400, 'Invalid plan change preview');
-      const result = await applyPlanChange(db, merchant, id, plan.toLowerCase(), token, key, actor, baseUrl, encryptionKey, authorize);
+      const result = await applyPlanChange(db, merchant, id, plan.toLowerCase(), token, key, actor, baseUrl, encryptionKey, authorizeGranted);
       if (result.error === 'missing') throw new ApiError(404, 'Not found');
       if (result.error === 'conflict') throw new ApiError(409, 'Idempotency key already used with another request');
       if (result.error === 'state') throw new ApiError(409, 'Subscription is not eligible for a prorated plan change');
@@ -1078,9 +1079,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         if (typeof quantity !== 'number' || !Number.isInteger(quantity) || quantity < 1 || quantity > 100_000_000) {
           throw new ApiError(400, 'Invalid usage quantity');
         }
-        const result = await recordUsage(db, merchant, id, key, quantity, actor, async (client) => {
-          if (auth) await requireIntegrationWriter(client, merchant, auth.user_id);
-        });
+        const result = await recordUsage(db, merchant, id, key, quantity, actor, authorizeGranted);
         if (result.error === 'missing') throw new ApiError(404, 'Not found');
         if (result.error === 'conflict') throw new ApiError(409, 'Idempotency key already used with another request');
         if (result.error === 'fixed') throw new ApiError(409, 'Subscription does not use metered billing');
@@ -1090,7 +1089,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       }
     }
     if (collection === 'subscriptions' && id && rest.length === 1 && rest[0] === 'cancel' && method === 'POST') {
-      const subscription = await scheduleCancellation(db, merchant, id);
+      const subscription = await scheduleCancellation(db, merchant, id, undefined, authorizeGranted);
       if (!subscription) throw new ApiError(404, 'Not found');
       return send(res, 200, subscription);
     }
@@ -1184,9 +1183,12 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         if (typeof amount !== 'number' || !Number.isInteger(amount) || amount < 1 || amount > 100_000_000) throw new ApiError(400, 'Invalid amount_cents');
         if (interval !== 'month' && interval !== 'year') throw new ApiError(400, 'Invalid interval');
         if (typeof days !== 'number' || !Number.isInteger(days) || days < 0 || days > 365) throw new ApiError(400, 'Invalid trial_days');
-        const { rows: [plan] } = await db.query(`
+        const { rows: [plan] } = await transaction(db, async (client) => {
+          await authorizeGranted(client);
+          return client.query(`
           INSERT INTO plans (id, merchant_id, name, amount_cents, interval, trial_days, billing_mode) VALUES ($1, $2, $3, $4, $5, $6, $7)
           RETURNING ${planFields}`, [randomUUID(), merchant, name, amount, interval, days, billing]);
+        });
         return send(res, 201, plan);
       }
       if (method === 'POST' && !id && collection === 'subscriptions') {
@@ -1198,17 +1200,32 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         const code = suppliedCode == null ? null : string(suppliedCode, 'coupon_code', 40).toUpperCase();
         if (code !== null && !couponCode.test(code)) throw new ApiError(400, 'Invalid coupon_code');
         if (credit !== undefined && typeof credit !== 'boolean') throw new ApiError(400, 'Invalid apply_credit');
-        const { subscription, couponUnavailable } = await createSubscription(db, merchant, plan, customer, code, credit);
+        const { subscription, couponUnavailable } = await createSubscription(db, merchant, plan, customer, code, credit, authorizeGranted);
         if (couponUnavailable) throw new ApiError(409, 'Coupon unavailable', 'coupon_unavailable');
         if (!subscription) throw new ApiError(404, 'Plan or customer not found');
         return send(res, 201, subscription);
       }
     }
+    if (auth && collection === 'custom-roles') {
+      if (auth.role !== 'owner') throw new ApiError(403, 'Owner role required');
+      if (method === 'GET' && !id) return send(res, 200, await customRoles(db, merchant));
+      if ((method === 'POST' && !id) || (method === 'PUT' && id)) {
+        const input = await json(req, ['name', 'permissions']);
+        const name = string(string(input.name, 'name', 80).trim(), 'name', 80);
+        if (!validTeamGrants(input.permissions)) throw new ApiError(400, 'Invalid team permissions');
+        const result = await saveCustomRole(db, merchant, actor, name, input.permissions, id);
+        if (result.error === 'forbidden') throw new ApiError(403, 'Owner role required');
+        if (result.error === 'duplicate') throw new ApiError(409, 'Team role name already exists');
+        if (result.error === 'missing') throw new ApiError(404, 'Not found');
+        return send(res, id ? 200 : 201, result.item);
+      }
+    }
     if (auth && (collection === 'members' || collection === 'invites')) {
       if (auth.role !== 'owner') throw new ApiError(403, 'Owner role required');
       if (collection === 'members' && !id && method === 'GET') {
-        const { rows } = await db.query(`SELECT u.id, u.email, m.role FROM merchant_members m
-          JOIN users u ON u.id = m.user_id WHERE m.merchant_id = $1 ORDER BY u.email`, [merchant]);
+        const { rows } = await db.query(`SELECT u.id, u.email, m.role, m.custom_role_id, r.name AS custom_role_name FROM merchant_members m
+          JOIN users u ON u.id = m.user_id LEFT JOIN custom_team_roles r ON r.merchant_id = m.merchant_id AND r.id = m.custom_role_id
+          WHERE m.merchant_id = $1 ORDER BY u.email`, [merchant]);
         return send(res, 200, rows);
       }
       if (collection === 'invites' && !id && method === 'POST') {
@@ -1222,9 +1239,15 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         return send(res, 201, invite);
       }
       if (collection === 'members' && id && (method === 'PATCH' || method === 'DELETE')) {
-        const result = await changeMember(db, merchant, actor, id, method === 'PATCH' ? role((await json(req, ['role'])).role) : null);
+        const input = method === 'PATCH' ? await json(req, ['role', 'custom_role_id']) : null;
+        const next = input ? role(input.role) : null;
+        const custom = input?.custom_role_id ?? null;
+        if (custom !== null && (next !== 'viewer' || typeof custom !== 'string' || !uuid.test(custom))) {
+          throw new ApiError(400, 'Invalid custom role assignment');
+        }
+        const result = await changeMember(db, merchant, actor, id, next, custom);
         if (result === 'last-owner') throw new ApiError(409, 'Keep at least one owner');
-        if (result === 'missing') throw new ApiError(404, 'Not found');
+        if (result === 'missing' || result === 'missing-role') throw new ApiError(404, 'Not found');
         if (result === 'forbidden') throw new ApiError(403, 'Owner role required');
         return send(res, 204, null);
       }
@@ -1248,8 +1271,11 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         const input = await json(req, ['name', 'email', 'document']);
         const name = string(string(input.name, 'name', 120).trim(), 'name', 120);
         const document = input.document == null ? null : string(string(input.document, 'document', 40).trim(), 'document', 40);
-        const { rows } = await db.query(`INSERT INTO customers (id, merchant_id, name, email, document)
-          VALUES ($1, $2, $3, $4, $5) RETURNING ${fields}`, [randomUUID(), merchant, name, email(input.email), document]);
+        const { rows } = await transaction(db, async (client) => {
+          await authorizeGranted(client);
+          return client.query(`INSERT INTO customers (id, merchant_id, name, email, document)
+            VALUES ($1, $2, $3, $4, $5) RETURNING ${fields}`, [randomUUID(), merchant, name, email(input.email), document]);
+        });
         return send(res, 201, rows[0]);
       }
       if (method === 'GET' && !id) {

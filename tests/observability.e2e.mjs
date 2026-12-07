@@ -33,6 +33,12 @@ test('dashboard shows team changes and API key usage counts', async ({ page }) =
   await page.getByLabel('Password', { exact: true }).fill('sandbox-password-123');
   await page.getByRole('button', { name: 'Create account', exact: true }).click();
   await page.getByRole('button', { name: 'Team', exact: true }).click();
+  await page.getByRole('button', { name: 'New custom role' }).click();
+  const roleDialog = page.getByRole('dialog');
+  await roleDialog.getByLabel('Name').fill('Catalog operator');
+  await roleDialog.getByRole('checkbox', { name: 'Manage catalog products and prices' }).check();
+  await roleDialog.getByRole('button', { name: 'Save role' }).click();
+  await expect(page.getByText('Catalog operator', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: '+ Invite member' }).click();
   const dialog = page.getByRole('dialog');
   await dialog.getByLabel('Email', { exact: true }).fill(`invite-${randomUUID()}@example.test`);

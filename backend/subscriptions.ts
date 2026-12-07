@@ -18,8 +18,10 @@ type Subscription = {
 export const subscriptionFields = 'id, plan_id, customer_id, status, cancel_at_period_end, next_bill_at, created_at, current_charge_id, coupon_code, dunning_at, apply_credit';
 export const planFields = 'id, name, amount_cents, interval, trial_days, billing_mode, created_at';
 
-export async function createSubscription(db: Pool, merchant: string, plan: string, customer: string, code: string | null, applyCredit = false) {
+export async function createSubscription(db: Pool, merchant: string, plan: string, customer: string, code: string | null, applyCredit = false,
+  authorize?: (client: PoolClient) => Promise<void>) {
   return transaction(db, async (client) => {
+    await authorize?.(client);
     if (!(await client.query(`SELECT 1 FROM plans p JOIN customers c ON c.merchant_id = p.merchant_id
       WHERE p.merchant_id = $1 AND p.id = $2 AND c.id = $3`, [merchant, plan, customer])).rowCount) return { subscription: undefined };
     const coupon = code && (await client.query<{ kind: string; value: number; periods: number | null }>(`
@@ -43,8 +45,12 @@ export async function createSubscription(db: Pool, merchant: string, plan: strin
   });
 }
 
-export async function scheduleCancellation(db: Pool, merchant: string, id: string, customer?: string) {
-  return transaction(db, (client) => scheduleCancellationInTransaction(client, merchant, id, customer));
+export async function scheduleCancellation(db: Pool, merchant: string, id: string, customer?: string,
+  authorize?: (client: PoolClient) => Promise<void>) {
+  return transaction(db, async (client) => {
+    await authorize?.(client);
+    return scheduleCancellationInTransaction(client, merchant, id, customer);
+  });
 }
 
 export async function scheduleCancellationInTransaction(client: PoolClient, merchant: string, id: string, customer?: string) {

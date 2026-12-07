@@ -33,6 +33,7 @@ export interface Schemas {
   PlanChangePreview: { source_plan_id: string; target_plan_id: string; period_start: string; period_end: string; effective_at: string; adjustment_cents: number; preview_token: string };
   PlanChange: { id: string; source_plan_id: string; target_plan_id: string; period_start: string; period_end: string; effective_at: string; adjustment_cents: number; charge_id: string | null; credit_note_id: string | null };
   SandboxClock: { frozen_at: string | null; billing_at: string };
+  CustomTeamRole: { id: string; name: string; permissions: Array<"customers:create" | "catalog:edit" | "plans:create" | "subscriptions:manage"> };
   Error: { error: string; code?: string };
   PortalLink: { id: string; url: string; expires_at: string };
   ReportSettings: { cadence: "weekly" | "monthly" | null; next_at: string | null };

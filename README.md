@@ -173,6 +173,20 @@ no momento da rotação; não é possível iniciar outra durante a sobreposiçã
 
 ### Atividade da equipe e uso de chaves
 
+Em **Equipe**, o proprietário pode criar e editar **Funções personalizadas**
+e atribuí-las a membros que já aceitaram um convite. Uma função adiciona
+permissões ao papel de visualizador, não substitui as regras de proprietário
+e administrador. As opções são cadastro de clientes, gerenciamento de
+produtos e preços (não de links), criação de planos, ou gerenciamento de
+assinaturas. Chaves, reembolsos, saques e configurações não são delegados.
+Alterar a função afeta todos os membros que a usam; escolha **Visualizador**
+para remover as permissões adicionais de um membro. As alterações são auditadas.
+
+As rotas de gestão `/dashboard/v1/custom-roles` e
+`PATCH /dashboard/v1/members/{id}` requerem sessão de proprietário; não
+aceitam chaves de API. O OpenAPI documenta as operações e o SDK inclui
+o tipo `Schemas['CustomTeamRole']`.
+
 Proprietários e administradores podem consultar convites, mudanças de função
 e remoções na aba **Atividade da equipe**. A lista usa o histórico de auditoria
 sem expor endereços IP. Na aba **Chaves de API**, cada chave tem um gráfico

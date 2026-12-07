@@ -1,5 +1,6 @@
 import type { ApiScope } from './auth.ts';
 import { catalogCurrencies } from './catalog.ts';
+import { teamGrants } from './custom-team-roles.ts';
 import { cardFixtures } from './saved-cards.ts';
 import { eventTypePattern } from './webhooks.ts';
 
@@ -7,6 +8,7 @@ const amount = { type: 'integer', minimum: 1, maximum: 100_000_000 };
 const id = { type: 'string', format: 'uuid' };
 const text = { type: 'string' };
 const timestamp = { type: 'string', format: 'date-time' };
+const customRolePermissions = { type: 'array', items: { enum: teamGrants }, minItems: 1, maxItems: teamGrants.length, uniqueItems: true };
 const eventTypes = { type: 'array', maxItems: 50, uniqueItems: true, items: { ...text, maxLength: 80, pattern: eventTypePattern } };
 const shape = (properties: object, required: string[] = []) => ({ type: 'object', properties, required, additionalProperties: false });
 const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
@@ -135,6 +137,7 @@ const schemas = {
     effective_at: timestamp, adjustment_cents: { type: 'integer' }, charge_id: nullable(id), credit_note_id: nullable(id) },
   ['id', 'source_plan_id', 'target_plan_id', 'period_start', 'period_end', 'effective_at', 'adjustment_cents', 'charge_id', 'credit_note_id']),
   SandboxClock: shape({ frozen_at: nullable(timestamp), billing_at: timestamp }, ['frozen_at', 'billing_at']),
+  CustomTeamRole: shape({ id, name: text, permissions: customRolePermissions }, ['id', 'name', 'permissions']),
   Error: shape({ error: text, code: text }, ['error']),
   PortalLink: shape({ id, url: { ...text, format: 'uri' }, expires_at: timestamp }, ['id', 'url', 'expires_at']),
   ReportSettings: shape({ cadence: nullable({ enum: ['weekly', 'monthly'] }), next_at: nullable(timestamp) }, ['cadence', 'next_at']),
@@ -308,6 +311,18 @@ export function openApi() {
   });
   const customerId = { name: 'id', in: 'path', required: true, schema: id };
   const merchantId = { name: 'X-Merchant-Id', in: 'header', required: true, schema: id };
+  const roleInput = shape({ name: { ...text, maxLength: 80 }, permissions: customRolePermissions }, ['name', 'permissions']);
+  paths['/dashboard/v1/custom-roles'] = {
+    get: dashboardOperation('Listar funções personalizadas (proprietário)', 200, { type: 'array', items: ref('CustomTeamRole') }),
+    post: dashboardOperation('Criar função personalizada (proprietário)', 201, ref('CustomTeamRole'), [merchantId], roleInput),
+  };
+  paths['/dashboard/v1/custom-roles/{id}'] = {
+    put: dashboardOperation('Editar função personalizada (proprietário)', 200, ref('CustomTeamRole'), [customerId, merchantId], roleInput),
+  };
+  paths['/dashboard/v1/members/{id}'] = {
+    patch: dashboardOperation('Alterar função de membro (proprietário)', 204, null, [customerId, merchantId],
+      shape({ role: { enum: ['owner', 'admin', 'viewer'] }, custom_role_id: nullable(id) }, ['role'])),
+  };
   paths['/dashboard/v1/webhook-endpoints/{id}/filters'] = {
     put: dashboardOperation('Configurar tipos de evento do endpoint', 200, ref('WebhookEndpoint'), [customerId, merchantId],
       shape({ event_types: eventTypes }, ['event_types'])),

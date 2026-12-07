@@ -935,4 +935,17 @@ export const migrations = [
     SELECT COALESCE((SELECT frozen_at FROM sandbox_test_clocks WHERE merchant_id = merchant), transaction_timestamp());
   $clock$;
   ` },
+  { version: 1036, sql: `
+  CREATE TABLE custom_team_roles (
+    merchant_id uuid NOT NULL REFERENCES merchants ON DELETE CASCADE,
+    id uuid NOT NULL, name text NOT NULL,
+    permissions text[] NOT NULL CHECK (cardinality(permissions) > 0
+      AND permissions <@ ARRAY['customers:create','catalog:edit','plans:create','subscriptions:manage']::text[]),
+    PRIMARY KEY (merchant_id, id)
+  );
+  CREATE UNIQUE INDEX custom_team_role_name ON custom_team_roles (merchant_id, lower(name));
+  ALTER TABLE merchant_members ADD COLUMN custom_role_id uuid,
+    ADD CHECK (custom_role_id IS NULL OR role = 'viewer'),
+    ADD FOREIGN KEY (merchant_id, custom_role_id) REFERENCES custom_team_roles (merchant_id, id);
+  ` },
 ];

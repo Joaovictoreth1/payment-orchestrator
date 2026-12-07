@@ -24,7 +24,7 @@ function useCreate(onCreate, resource, fields) {
   };
 }
 
-export function Catalog({ data, busy, canWrite, onCreate, onArchive }) {
+export function Catalog({ data, busy, canWrite, canEditCatalog, onCreate, onArchive }) {
   const productById = new Map(data.products.map((product) => [product.id, product]));
   const active = data.products.filter((product) => !product.archived_at);
   const checkoutPrices = data.prices.filter((price) =>
@@ -64,14 +64,14 @@ export function Catalog({ data, busy, canWrite, onCreate, onArchive }) {
     {data.truncated && <p className="info">{message('Only the most recent catalog items are shown.')}</p>}
     <section className="panel stack">
       <h2>{message('Products')}</h2>
-      {canWrite && <form className="stack" onSubmit={submitProduct}>
+      {canEditCatalog && <form className="stack" onSubmit={submitProduct}>
         <label>{message('Name')}<input name="name" required maxLength={120} /></label>
         <label>{message('Description (optional)')}<textarea name="description" maxLength={1000} /></label>
         <button className="primary" disabled={busy}>{message('Add product')}</button>
       </form>}
       {data.products.length ? <ul>{data.products.map((product) => <li key={product.id}>
         <strong>{product.name}</strong>{product.description && <p>{product.description}</p>}
-        {product.archived_at ? <p>{message('Archived')}</p> : canWrite && (
+        {product.archived_at ? <p>{message('Archived')}</p> : canEditCatalog && (
           <button type="button" className="secondary" disabled={busy}
             onClick={() => onArchive('catalog-products', product.id)}>{message('Archive product')}</button>
         )}
@@ -151,7 +151,7 @@ export function Catalog({ data, busy, canWrite, onCreate, onArchive }) {
     </section>
     <section className="panel stack">
       <h2>{message('Prices')}</h2>
-      {canWrite && active.length > 0 && <form className="stack" onSubmit={submitPrice}>
+      {canEditCatalog && active.length > 0 && <form className="stack" onSubmit={submitPrice}>
         <label>{message('Product')}<select name="product_id" required>{active.map((product) => (
           <option key={product.id} value={product.id}>{product.name}</option>
         ))}</select></label>
@@ -165,7 +165,7 @@ export function Catalog({ data, busy, canWrite, onCreate, onArchive }) {
         return <li key={price.id}>
           <strong>{money(price.amount_cents, price.currency)}</strong>{' · ' + (product?.name ?? price.product_id)}
           {price.tax_rate && <p>{price.tax_rate.mode === 'inclusive' ? message('Tax included') : message('Tax added')} · {price.tax_rate.basis_points / 100}%</p>}
-          {price.archived_at ? <p>{message('Archived')}</p> : product?.archived_at ? <p>{message('Archived with product')}</p> : canWrite && (
+          {price.archived_at ? <p>{message('Archived')}</p> : product?.archived_at ? <p>{message('Archived with product')}</p> : canEditCatalog && (
             <button type="button" className="secondary" disabled={busy}
               onClick={() => onArchive('catalog-prices', price.id)}>{message('Archive price')}</button>
           )}

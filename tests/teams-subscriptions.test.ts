@@ -49,6 +49,7 @@ test('the served OpenAPI 3.1 document covers every registered public method and 
       'GET /dashboard/v1/csv-exports',
       'GET /dashboard/v1/csv-exports/{id}',
       'GET /dashboard/v1/csv-schedules',
+      'GET /dashboard/v1/custom-roles',
       'GET /dashboard/v1/customers/{id}/portal',
       'GET /dashboard/v1/notification-preferences',
       'GET /dashboard/v1/notifications',
@@ -56,10 +57,13 @@ test('the served OpenAPI 3.1 document covers every registered public method and 
       'GET /dashboard/v1/search',
       'GET /dashboard/v1/settlement-settings',
       'GET /dashboard/v1/team-activity',
+      'PATCH /dashboard/v1/members/{id}',
       'POST /dashboard/v1/csv-schedules',
+      'POST /dashboard/v1/custom-roles',
       'POST /dashboard/v1/customers/{id}/portal',
       'POST /dashboard/v1/invoices/{id}/hosted',
       'POST /dashboard/v1/webhook-endpoints/{id}/rotate-secret',
+      'PUT /dashboard/v1/custom-roles/{id}',
       'PUT /dashboard/v1/notification-preferences',
       'PUT /dashboard/v1/notifications/{id}/read',
       'PUT /dashboard/v1/report-settings',
@@ -190,6 +194,39 @@ test('teams enforce roles, one-use invites, tenant switching and append-only aud
     }
     assert.equal((await req('audit-log', { cookie: guest })).status, 403);
     assert.equal((await req('members', { cookie: guest })).status, 403);
+    await t.test('custom roles delegate only selected capabilities in one merchant', async () => {
+      const roleInput = { name: 'Customer support', permissions: ['customers:create', 'catalog:edit'] };
+      assert.equal((await req('custom-roles', { cookie: guest, data: roleInput })).status, 403);
+      assert.equal((await req('custom-roles', { cookie: guest })).status, 403);
+      const local = await item('custom-roles', a.cookie, roleInput);
+      const foreign = randomUUID();
+      await db.query('INSERT INTO custom_team_roles (merchant_id, id, name, permissions) VALUES ($1,$2,$3,$4)',
+        [b.id, foreign, roleInput.name, ['plans:create']]);
+      const update = (custom_role_id?: string, role = 'viewer') => req(`members/${b.id}`, {
+        method: 'PATCH', cookie: a.cookie, data: { role, custom_role_id },
+      });
+      assert.equal((await update(foreign)).status, 404);
+      assert.equal((await update(local.id, 'admin')).status, 400);
+      assert.equal((await update(local.id)).status, 204);
+      const self = await (await req('me', { cookie: guest })).json();
+      assert.equal(self.custom_role_id, local.id);
+      assert.deepEqual(self.permissions, roleInput.permissions);
+      const newCustomer = () => req('customers', { cookie: guest, data: { name: 'New customer', email: `${randomUUID()}@example.test` } });
+      const catalog = () => req('catalog-products', { cookie: guest, idempotency: randomUUID(), data: { name: 'Managed product' } });
+      assert.equal((await newCustomer()).status, 201);
+      assert.equal((await catalog()).status, 201);
+      assert.equal((await req('plans', { cookie: guest, data: { name: 'Blocked' } })).status, 403);
+      assert.equal((await req('customers/' + randomUUID() + '/portal', { cookie: guest, method: 'POST' })).status, 403);
+      assert.equal((await req('charges', { cookie: guest, data: {} })).status, 403);
+      assert.equal((await req(`custom-roles/${local.id}`, { cookie: a.cookie, method: 'PUT',
+        data: { ...roleInput, permissions: ['plans:create'] } })).status, 200);
+      assert.equal((await newCustomer()).status, 403);
+      assert.equal((await catalog()).status, 403);
+      assert.equal((await req('plans', { cookie: guest, data: { name: 'Delegated', amount_cents: 100, interval: 'month' } })).status, 201);
+      assert.equal((await update()).status, 204);
+      const history = await db.query(`SELECT action FROM audit_log WHERE merchant_id = $1 AND target_id = $2 ORDER BY id`, [a.id, local.id]);
+      assert.deepEqual(history.rows.map((row) => row.action), ['team.role_created', 'team.role_updated']);
+    });
     assert.equal((await req('switch-merchant', { cookie: guest, data: { merchant_id: randomUUID() } })).status, 404);
     assert.equal((await req('switch-merchant', { cookie: guest, data: { merchant_id: b.id } })).status, 204);
     assert.equal((await (await req('me', { cookie: guest })).json()).role, 'owner');
