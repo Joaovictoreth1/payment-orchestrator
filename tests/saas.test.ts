@@ -12,6 +12,7 @@ import { invoiceLink, hostedInvoicePath, queueOverdueInvoice } from '../backend/
 import { MercadoPago, sandbox } from '../backend/providers.ts';
 import { reconcileRefundOne } from '../backend/refunds.ts';
 import { createSaasServer } from '../backend/saas.ts';
+import { billSubscriptionOne } from '../backend/subscriptions.ts';
 import { deliverOne, signDelivery } from '../backend/webhooks.ts';
 
 test('an unavailable database fails readiness but not liveness', async (t) => {
@@ -664,6 +665,50 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
       assert.match(invoiced.invoice_number, /^\d+$/);
       const notes = await (await request('/api/v1/credit-notes', { key: aKey.key })).json();
       assert.equal(notes.items[0].remaining_cents, 0);
+    });
+    await t.test('customer credits reserve against standalone charges and subscription periods', async (context) => {
+      const creditServer = await launch();
+      context.after(creditServer.close);
+      const merchantKey = (await makeKey(a.cookie)).key;
+      const creditRequest = (path: string, options: Parameters<typeof request>[1] = {}) => request(path, options, creditServer.base);
+      const issue = await creditRequest('/api/v1/credit-notes', { key: merchantKey, idempotency: randomUUID(),
+        body: { customer_id: customer.id, amount_cents: 650, description: 'Shared customer credit' } });
+      assert.equal(issue.status, 201);
+      const note = await issue.json();
+      const remaining = async () => (await db.query('SELECT remaining_cents FROM credit_notes WHERE id = $1', [note.id])).rows[0].remaining_cents;
+      const creditKey = randomUUID();
+      const create = (key: string, idempotency = creditKey, amount_cents = 1000) => creditRequest('/api/v1/charges', { key, idempotency,
+        body: { amount_cents, method: 'PIX', customer_id: customer.id, apply_credit: true } });
+      assert.equal((await create(bKey.key)).status, 404);
+      assert.equal((await create(readKey.key)).status, 403);
+      const first = await create(merchantKey);
+      assert.equal(first.status, 201);
+      const charge = await first.json();
+      assert.deepEqual([charge.amount_cents, charge.credit_cents, await remaining()], [350, 650, 0]);
+      assert.equal((await create(merchantKey)).status, 200);
+      assert.equal((await create(merchantKey, creditKey, 1001)).status, 409);
+      await getCheckout(charge.checkout_url, 'declined');
+      await getCheckout(charge.checkout_url, 'declined');
+      assert.equal(await remaining(), 650);
+
+      const plan = await (await creditRequest('/api/v1/plans', { key: merchantKey,
+        body: { name: 'Credit plan', amount_cents: 600, interval: 'month' } })).json();
+      const subscribe = (key: string) => creditRequest('/api/v1/subscriptions', { key,
+        body: { plan_id: plan.id, customer_id: customer.id, apply_credit: true } });
+      assert.equal((await subscribe(bKey.key)).status, 404);
+      assert.equal((await subscribe(readKey.key)).status, 403);
+      const created = await subscribe(merchantKey);
+      assert.equal(created.status, 201);
+      const subscription = await created.json();
+      assert.equal(subscription.apply_credit, true);
+      assert.equal(await billSubscriptionOne(db, instance.base, encryptionKey), true);
+      const current = await (await creditRequest(`/api/v1/subscriptions/${subscription.id}`, { key: merchantKey })).json();
+      const paid = await (await creditRequest(`/api/v1/charges/${current.current_charge_id}`, { key: merchantKey })).json();
+      assert.deepEqual([paid.status, paid.amount_cents, paid.credit_cents, await remaining()], ['approved', 0, 600, 50]);
+      const final = await create(merchantKey, randomUUID(), 50);
+      assert.equal(final.status, 201);
+      const covered = await final.json();
+      assert.deepEqual([covered.status, covered.amount_cents, covered.credit_cents, await remaining()], ['approved', 0, 50, 0]);
     });
     await t.test('declining a partially credited quote restores only its reserved credits once', async () => {
       const createBilling = async (resource: string, amount_cents: number) => {

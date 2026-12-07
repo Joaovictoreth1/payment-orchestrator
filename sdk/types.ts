@@ -20,13 +20,13 @@ export interface Schemas {
   Boleto: { due_date: string; expires_at: string; barcode: string; digitable_line: string };
   RevenueDay: { day: string; pix_cents: string; card_cents: string; boleto_cents: string };
   Revenue: { mrr_cents: string; active_subscriptions: number; starting_subscriptions: number; churned_subscriptions: number; churn_rate: number | null; days: Array<Schemas["RevenueDay"]> };
-  Charge: { id: string; amount_cents: number; method: "PIX" | "CARD" | "BOLETO"; provider: "sandbox" | "mercado_pago"; customer_id: string | null; currency: "BRL"; kind: "charge" | "payment_link"; status: "processing" | "pending" | "approved" | "declined" | "unknown" | "partially_refunded" | "refunded" | "requires_review" | "expired"; checkout_url: string | null; refunded_cents: number; created_at: string; updated_at: string; pix_code?: string; boleto?: Schemas["Boleto"] };
+  Charge: { id: string; amount_cents: number; method: "PIX" | "CARD" | "BOLETO"; provider: "sandbox" | "mercado_pago"; customer_id: string | null; currency: "BRL"; kind: "charge" | "payment_link"; status: "processing" | "pending" | "approved" | "declined" | "unknown" | "partially_refunded" | "refunded" | "requires_review" | "expired"; checkout_url: string | null; refunded_cents: number; credit_cents?: number; created_at: string; updated_at: string; pix_code?: string; boleto?: Schemas["Boleto"] };
   Refund: { id: string; charge_id: string; amount_cents: number; currency: "BRL"; status: "approved" | "pending" | "failed"; created_at: string };
   Customer: { id: string; name: string; email: string; document: string | null; created_at: string };
   CustomerDetail: { id: string; name: string; email: string; document: string | null; created_at: string; totals: { count?: number; paid_cents?: string; refunded_cents?: string }; charges: { items: Array<Schemas["Charge"]>; next_offset: number | null } };
   Plan: { id: string; name: string; amount_cents: number; interval: "month" | "year"; trial_days: number; created_at: string };
   Coupon: { id: string; code: string; kind: "percent" | "fixed"; value: number; periods: number | null; max_redemptions: number | null; redeemed: number; expires_at: string | null; archived_at: string | null; created_at: string };
-  Subscription: { id: string; plan_id: string; customer_id: string; current_charge_id: string | null; created_at: string; coupon_code: string | null; dunning_at: string | null; next_bill_at: string | null; status: "active" | "past_due" | "canceled"; cancel_at_period_end: boolean };
+  Subscription: { id: string; plan_id: string; customer_id: string; current_charge_id: string | null; created_at: string; coupon_code: string | null; dunning_at: string | null; apply_credit: boolean; next_bill_at: string | null; status: "active" | "past_due" | "canceled"; cancel_at_period_end: boolean };
   Error: { error: string; code?: string };
   PortalLink: { id: string; url: string; expires_at: string };
   ReportSettings: { cadence: "weekly" | "monthly" | null; next_at: string | null };
@@ -59,7 +59,7 @@ export interface Operations {
   'POST invoices/{id}/hosted': { body: never; result: Schemas["HostedInvoice"] };
   'POST charges/{id}/disputes': { body: never; result: Schemas["Dispute"] };
   'GET charges': { body: never; result: { items: Array<Schemas["Charge"]>; next_offset: number | null } };
-  'POST charges': { body: { amount_cents: number; method: "PIX" | "CARD" | "BOLETO"; provider?: "sandbox" | "mercado_pago" | null; customer_id?: string; boleto_due_days?: number; payer_email?: string; splits?: Array<{ recipient_id: string; kind: "fixed" | "percent"; value: number }> } & (({ provider: "mercado_pago"; method: "PIX" } & { payer_email: string }) | (({ provider?: Exclude<"sandbox" | "mercado_pago" | null, "mercado_pago"> } | { method: Exclude<"PIX" | "CARD" | "BOLETO", "PIX"> }) & { payer_email?: never })); result: Schemas["Charge"] };
+  'POST charges': { body: { amount_cents: number; method: "PIX" | "CARD" | "BOLETO"; provider?: "sandbox" | "mercado_pago" | null; customer_id?: string; boleto_due_days?: number; payer_email?: string; apply_credit?: boolean; splits?: Array<{ recipient_id: string; kind: "fixed" | "percent"; value: number }> } & (({ provider: "mercado_pago"; method: "PIX" } & { payer_email: string }) | (({ provider?: Exclude<"sandbox" | "mercado_pago" | null, "mercado_pago"> } | { method: Exclude<"PIX" | "CARD" | "BOLETO", "PIX"> }) & { payer_email?: never })); result: Schemas["Charge"] };
   'GET charges/{id}': { body: never; result: Schemas["Charge"] };
   'GET payment-links': { body: never; result: { items: Array<Schemas["Charge"]>; next_offset: number | null } };
   'POST payment-links': { body: { amount_cents: number; method: "PIX" | "CARD" | "BOLETO"; provider?: "sandbox" | "mercado_pago" | null; customer_id?: string; boleto_due_days?: number; payer_email?: string } & (({ provider: "mercado_pago"; method: "PIX" } & { payer_email: string }) | (({ provider?: Exclude<"sandbox" | "mercado_pago" | null, "mercado_pago"> } | { method: Exclude<"PIX" | "CARD" | "BOLETO", "PIX"> }) & { payer_email?: never })); result: Schemas["Charge"] };
@@ -72,7 +72,7 @@ export interface Operations {
   'POST plans': { body: { name: string; amount_cents: number; interval: "month" | "year"; trial_days?: number }; result: Schemas["Plan"] };
   'GET plans/{id}': { body: never; result: Schemas["Plan"] };
   'GET subscriptions': { body: never; result: { items: Array<Schemas["Subscription"]>; next_offset: number | null } };
-  'POST subscriptions': { body: { plan_id: string; customer_id: string; coupon_code?: string | null }; result: Schemas["Subscription"] };
+  'POST subscriptions': { body: { plan_id: string; customer_id: string; coupon_code?: string | null; apply_credit?: boolean }; result: Schemas["Subscription"] };
   'GET subscriptions/{id}': { body: never; result: Schemas["Subscription"] };
   'POST subscriptions/{id}/cancel': { body: never; result: Schemas["Subscription"] };
   'GET coupons': { body: never; result: { items: Array<Schemas["Coupon"]>; next_offset: number | null } };

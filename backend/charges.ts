@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { digest } from './auth.ts';
+import { allocateChargeCredits, reserveChargeCredits } from './charge-credits.ts';
 import { recordEvent } from './charge-events.ts';
 import { transaction } from './db.ts';
 import { queueMail } from './email.ts';
@@ -17,18 +18,19 @@ import { queueEvent } from './webhooks.ts';
 export type Charge = Payment & {
   merchant_id: string; kind: 'charge' | 'payment_link'; provider: 'sandbox' | 'mercado_pago';
   status: Status | 'partially_refunded' | 'refunded' | 'requires_review' | 'expired'; checkout_url: string | null; provider_id: string | null;
-  customer_id: string | null; refunded_cents: number;
+  customer_id: string | null; refunded_cents: number; credit_cents: number;
   boleto_expires_at: Date | null;
   created_at: Date; updated_at: Date;
 };
 export type ChargeInput = Pick<Charge, 'kind' | 'provider' | 'method' | 'amount_cents' | 'payer_email'> & {
-  customer_id?: string; splits?: ReturnType<typeof validateSplits>; boleto_due_days?: number;
+  customer_id?: string; splits?: ReturnType<typeof validateSplits>; boleto_due_days?: number; apply_credit?: true;
 };
 export type Providers = { sandbox: Provider; mercado_pago?: Provider };
 
 export function publicCharge(row: Charge) {
   const { id, amount_cents, method, kind, provider, status, checkout_url, created_at, updated_at, customer_id, refunded_cents } = row;
   return { id, amount_cents, currency: 'BRL', method, kind, provider, status, checkout_url, created_at, updated_at, customer_id, refunded_cents,
+    ...(row.credit_cents ? { credit_cents: row.credit_cents } : {}),
     ...(provider === 'sandbox' && method === 'PIX' && status === 'pending' ? { pix_code: pixCode(id, amount_cents) } : {}),
     ...(row.boleto_expires_at ? { boleto: boletoDetails(id, amount_cents, row.boleto_expires_at) } : {}),
   };
@@ -98,17 +100,21 @@ export async function applyResult(db: Pool, charge: Charge, result: ProviderResu
 }
 
 export async function createSandboxBillingCharge(client: PoolClient, baseUrl: string, merchant: string, customer: string | null, amount: number, key: Buffer,
-  method: 'PIX' | 'CARD' = 'PIX', savedCard = false, quote = false) {
+  method: 'PIX' | 'CARD' = 'PIX', savedCard = false, quote = false, applyCredit = false) {
   const id = randomUUID();
   const { rows: [person] } = await client.query<{ email: string }>('SELECT email FROM customers WHERE merchant_id = $1 AND id = $2', [merchant, customer]);
-  const risk = quote && amount === 0 ? undefined :
+  const credits = applyCredit && customer ? await allocateChargeCredits(client, merchant, customer, amount) : null;
+  const due = credits?.due ?? amount;
+  const risk = (quote || applyCredit) && due === 0 ? undefined :
     await evaluateRisk(client, merchant, key, { amount, email: person?.email ?? null, ip: null, customer: customer ?? undefined });
   const status = risk?.decision === 'block' ? 'declined' : risk?.decision === 'review' ? 'requires_review'
-    : amount === 0 || savedCard ? 'approved' : 'pending';
+    : due === 0 || savedCard ? 'approved' : 'pending';
+  const applied = status === 'declined' ? 0 : amount - due;
   const { rows: [charge] } = await client.query<Charge>(`
-    INSERT INTO charges (id, merchant_id, amount_cents, method, provider, kind, status, checkout_url, customer_id)
-    VALUES ($1, $2, $3, $7, 'sandbox', 'charge', $4, $5, $6) RETURNING *`,
-  [id, merchant, amount, status, status === 'pending' ? sandboxCheckoutUrl(baseUrl, id, key) : null, customer, method]);
+    INSERT INTO charges (id, merchant_id, amount_cents, method, provider, kind, status, checkout_url, customer_id, credit_cents)
+    VALUES ($1, $2, $3, $7, 'sandbox', 'charge', $4, $5, $6, $8) RETURNING *`,
+  [id, merchant, amount - applied, status, status === 'pending' ? sandboxCheckoutUrl(baseUrl, id, key) : null, customer, method, applied]);
+  if (applied) await reserveChargeCredits(client, merchant, id, credits!.allocations);
   if (risk) await recordRiskSignals(client, merchant, id, risk);
   await recordEvent(client, merchant, id, 'created');
   await recordBillingResult(client, charge, baseUrl, key, person?.email);
@@ -145,25 +151,30 @@ export async function createCharge(db: Pool, providers: Providers, merchant: str
       'SELECT email FROM customers WHERE merchant_id = $1 AND id = $2', [merchant, input.customer_id])).rows[0];
     if (input.customer_id && !customer) return { customerMissing: true };
     if (!providers[input.provider]) return {};
+    const credits = input.apply_credit ? await allocateChargeCredits(client, merchant, input.customer_id!, input.amount_cents) : null;
     const split = input.splits?.length ? await allocateSplits(client, merchant, input.amount_cents, input.splits) : undefined;
     if (input.splits?.length && !split) return { splitsInvalid: true };
-    const risk = await evaluateRisk(client, merchant, encryptionKey, {
+    const covered = credits?.due === 0;
+    const risk = covered ? undefined : await evaluateRisk(client, merchant, encryptionKey, {
       amount: input.amount_cents, email: input.payer_email ?? (customer ? customer.email : null), ip, customer: input.customer_id,
     });
-    const status = risk.decision === 'block' ? 'declined' : risk.decision === 'review' ? 'requires_review' : 'processing';
+    const status = covered ? 'approved' : risk?.decision === 'block' ? 'declined' : risk?.decision === 'review' ? 'requires_review' : 'processing';
+    const applied = credits && status !== 'declined' ? input.amount_cents - credits.due : 0;
     const { rows } = await client.query<Charge>(`
-      INSERT INTO charges (id, merchant_id, amount_cents, method, provider, kind, status, payer_email, customer_id, split_fee_bps, boleto_expires_at)
+      INSERT INTO charges (id, merchant_id, amount_cents, method, provider, kind, status, payer_email, customer_id, split_fee_bps, boleto_expires_at, credit_cents)
       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
-        CASE WHEN $4 = 'BOLETO' THEN (((clock_timestamp() AT TIME ZONE 'UTC')::date + $11::integer + 1)::timestamp AT TIME ZONE 'UTC') END)
+        CASE WHEN $4 = 'BOLETO' THEN (((clock_timestamp() AT TIME ZONE 'UTC')::date + $11::integer + 1)::timestamp AT TIME ZONE 'UTC') END, $12)
       RETURNING *`,
-    [randomUUID(), merchant, input.amount_cents, input.method, input.provider, input.kind, status, input.payer_email, input.customer_id ?? null,
-      split?.fee ?? null, input.boleto_due_days ?? 3]);
+    [randomUUID(), merchant, input.amount_cents - applied, input.method, input.provider, input.kind, status, input.payer_email, input.customer_id ?? null,
+      split?.fee ?? null, input.boleto_due_days ?? 3, applied]);
     if (split) await saveSplits(client, merchant, rows[0].id, split.allocations);
-    await recordRiskSignals(client, merchant, rows[0].id, risk);
+    if (applied) await reserveChargeCredits(client, merchant, rows[0].id, credits!.allocations);
+    if (risk) await recordRiskSignals(client, merchant, rows[0].id, risk);
     await client.query('INSERT INTO idempotency_keys VALUES ($1, $2, $3, $4)', [merchant, key, hash, rows[0].id]);
     await recordEvent(client, merchant, rows[0].id, 'created');
+    if (covered) await recordBillingResult(client, rows[0], baseUrl, encryptionKey, customer ? customer.email : undefined);
     await queueEvent(client, merchant, 'charge.created', publicCharge(rows[0]));
-    if (risk.decision) await publishRisk(client, rows[0], actor, risk.decision === 'block' ? 'risk_blocked' : 'requires_review');
+    if (risk?.decision) await publishRisk(client, rows[0], actor, risk.decision === 'block' ? 'risk_blocked' : 'requires_review');
     return { charge: rows[0], created: true };
   });
   if (!charge || !created || charge.status !== 'processing') return { charge, created, conflict, customerMissing, splitsInvalid };

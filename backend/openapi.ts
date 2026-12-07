@@ -30,7 +30,10 @@ const payment = {
   }],
 };
 const split = shape({ recipient_id: id, kind: { enum: ['fixed', 'percent'] }, value: amount }, ['recipient_id', 'kind', 'value']);
-const chargeInput = { ...payment, properties: { ...payment.properties, splits: { type: 'array', items: split, maxItems: 20,
+const applyCredit = { type: 'boolean', default: false };
+const chargeInput = { ...payment, properties: { ...payment.properties,
+  apply_credit: { ...applyCredit, description: 'Aplicar crédito do cliente em Pix ou cartão sandbox, sem repasses.' },
+  splits: { type: 'array', items: split, maxItems: 20,
   description: 'Apenas no sandbox: valor fixo em centavos ou percentual em pontos-base do valor líquido.' } } };
 const customer = shape({ name: { type: 'string', maxLength: 120 }, email: { type: 'string', format: 'email' },
   document: nullable({ type: 'string', maxLength: 40 }) }, ['name', 'email']);
@@ -95,7 +98,7 @@ const schemas = {
   Charge: shape({ id, ...paymentFields, amount_cents: { ...amount, minimum: 0 }, customer_id: nullable(id), currency: { const: 'BRL' },
     kind: { enum: ['charge', 'payment_link'] }, status: { enum: statuses },
     checkout_url: { ...nullable(text), description: 'Omitido como null para chaves com escopos sem charges:write.' },
-    refunded_cents: { type: 'integer' }, created_at: timestamp, updated_at: timestamp, pix_code: text, boleto: ref('Boleto') },
+    refunded_cents: { type: 'integer' }, credit_cents: taxCents, created_at: timestamp, updated_at: timestamp, pix_code: text, boleto: ref('Boleto') },
   ['id', 'amount_cents', 'method', 'provider', 'customer_id', 'currency', 'kind', 'status', 'checkout_url', 'refunded_cents', 'created_at', 'updated_at']),
   Refund: shape({ id, charge_id: id, amount_cents: amount, currency: { const: 'BRL' },
     status: { enum: ['approved', 'pending', 'failed'] }, created_at: timestamp }),
@@ -107,7 +110,7 @@ const schemas = {
     max_redemptions: nullable({ type: 'integer' }), redeemed: { type: 'integer' }, expires_at: nullable(timestamp),
     archived_at: nullable(timestamp), created_at: timestamp }),
   Subscription: shape({ id, plan_id: id, customer_id: id, current_charge_id: nullable(id), created_at: timestamp,
-    coupon_code: nullable(text), dunning_at: nullable(timestamp),
+    coupon_code: nullable(text), dunning_at: nullable(timestamp), apply_credit: applyCredit,
     next_bill_at: nullable(timestamp), status: { enum: ['active', 'past_due', 'canceled'] }, cancel_at_period_end: { type: 'boolean' } }),
   Error: shape({ error: text, code: text }, ['error']),
   PortalLink: shape({ id, url: { ...text, format: 'uri' }, expires_at: timestamp }, ['id', 'url', 'expires_at']),
@@ -188,7 +191,8 @@ export const publicRoutes: Route[] = [
   { method: 'POST', resource: 'plans', summary: 'Criar plano', input: plan, output: ref('Plan'), codes: [201] },
   { method: 'GET', resource: 'subscriptions', summary: 'Listar assinaturas', output: paged(ref('Subscription')), paging: true },
   { method: 'GET', resource: 'subscriptions/{id}', summary: 'Consultar assinatura', output: ref('Subscription') },
-  { method: 'POST', resource: 'subscriptions', summary: 'Criar assinatura', input: shape({ plan_id: id, customer_id: id, coupon_code: nullable(text) }, ['plan_id', 'customer_id']),
+  { method: 'POST', resource: 'subscriptions', summary: 'Criar assinatura',
+    input: shape({ plan_id: id, customer_id: id, coupon_code: nullable(text), apply_credit: applyCredit }, ['plan_id', 'customer_id']),
     output: ref('Subscription'), codes: [201] },
   { method: 'POST', resource: 'subscriptions/{id}/cancel', summary: 'Cancelar ao fim do período', output: ref('Subscription') },
   { method: 'GET', resource: 'coupons', summary: 'Listar cupons ativos', output: paged(ref('Coupon')), paging: true },

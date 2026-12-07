@@ -84,7 +84,7 @@ export function Payments({ data, screen, open, copy, onCreate, filters, index, o
   </section>;
 }
 
-export function PaymentForm({ onSubmit, disabled, customers = [], recipients = [] }) {
+export function PaymentForm({ onSubmit, disabled, customers = [], recipients = [], allowCredit }) {
   const [method, setMethod] = useState('PIX');
   const [provider, setProvider] = useState('sandbox');
   const [amount, setAmount] = useState('');
@@ -96,6 +96,7 @@ export function PaymentForm({ onSubmit, disabled, customers = [], recipients = [
   const [dueDays, setDueDays] = useState('3');
   const { cents, errors } = validatePayment(amount, method, provider, payerEmail);
   const shown = attempted ? errors : {};
+  const canApplyCredit = allowCredit && customer && provider === 'sandbox' && method !== 'BOLETO' && !splitRecipients.length;
   function submit(event) {
     event.preventDefault();
     setAttempted(true);
@@ -109,6 +110,7 @@ export function PaymentForm({ onSubmit, disabled, customers = [], recipients = [
     if (invalid) return;
     onSubmit({ amount_cents: cents, method, provider,
       ...(customer ? { customer_id: customer } : {}),
+      ...(canApplyCredit && form.has('apply_credit') ? { apply_credit: true } : {}),
       ...(method === 'BOLETO' ? { boleto_due_days: Number(dueDays) } : {}),
       ...(splits.length ? { splits } : {}),
       ...(method === 'PIX' && provider === 'mercado_pago' ? { payer_email: payerEmail.trim() } : {}) });
@@ -128,6 +130,7 @@ export function PaymentForm({ onSubmit, disabled, customers = [], recipients = [
     {customers.length > 0 && <label>{message('Customer (optional)')}<select value={customer} onChange={(event) => setCustomer(event.target.value)}>
       <option value="">{message('No customer')}</option>{customers.map((row) => <option key={row.id} value={row.id}>{row.name} · {row.email}</option>)}
     </select></label>}
+    {canApplyCredit && <label><input name="apply_credit" type="checkbox" />{message('Apply available customer credit')}</label>}
     {method === 'PIX' && provider === 'mercado_pago' && <label>{message('Payer test email')}<input name="payer_email" type="email" maxLength={254}
       value={payerEmail} onChange={(event) => setPayerEmail(event.target.value)} required {...fieldErrorProps('payer_email', shown)} />
       {createElement(FieldError, { name: 'payer_email', message: shown.payer_email })}</label>}
@@ -177,6 +180,8 @@ export function PaymentDetails({ row, copy, onRefund, onDispute, onReview, onHos
       <div><dt>{message('Provider')}</dt><dd>{row.provider}</dd></div>
       <div><dt>{message('Idempotency key')}</dt><dd><code>{row.idempotency_key ?? message('Unavailable')}</code></dd></div>
       {row.customer_id && <div><dt>{message('Customer')}</dt><dd><code>{row.customer_id}</code></dd></div>}
+      {row.credit_cents > 0 && <div><dt>{['declined', 'expired'].includes(row.status) ? message('Credit restored') : message('Applied credit')}</dt>
+        <dd>{currency(row.credit_cents)}</dd></div>}
       {row.refunded_cents > 0 && <div><dt>{message('Total refunded')}</dt><dd>{currency(row.refunded_cents)}</dd></div>}
       {row.pending_refund_cents > 0 && <div><dt>{message('Pending refund')}</dt><dd>{currency(row.pending_refund_cents)}</dd></div>}
       {row.boleto && <div><dt>{message('Boleto due date (UTC)')}</dt><dd>{row.boleto.due_date}</dd></div>}

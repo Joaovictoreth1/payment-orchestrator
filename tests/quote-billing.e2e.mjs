@@ -28,4 +28,18 @@ test('dashboard applies a customer credit to a sandbox quote', async ({ page }) 
   await expect(page.getByText(/Applied credit: R\$12\.00/)).toBeVisible();
   await expect(page.getByText(/Remaining credit: R\$0\.00/)).toBeVisible();
   await expect(page.getByText(/Invoice number: \d+/)).toBeVisible();
+
+  const credit = page.locator('form').filter({ has: page.getByRole('button', { name: 'Issue credit note' }) });
+  await credit.getByLabel('Description').fill('Standalone credit');
+  await credit.getByLabel('Amount in BRL cents').fill('200');
+  await credit.getByRole('button').click();
+  await expect(page.getByText('Standalone credit', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Payments', exact: true }).click();
+  await page.getByRole('button', { name: '+ New payment', exact: true }).click();
+  await dialog.getByLabel('Amount in Brazilian reais').fill('10,00');
+  await dialog.getByRole('combobox', { name: 'Customer (optional)' }).selectOption({ label: `Quote customer · ${email}` });
+  await dialog.getByRole('checkbox', { name: 'Apply available customer credit' }).check();
+  await dialog.getByRole('button', { name: 'Create in sandbox' }).click();
+  await expect(dialog.getByText('Applied credit', { exact: true })).toBeVisible();
+  await expect(dialog).toContainText('R$8.00');
 });

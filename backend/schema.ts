@@ -785,4 +785,36 @@ export const migrations = [
   CREATE TRIGGER balance_entry_settlement BEFORE INSERT ON balance_entries
     FOR EACH ROW EXECUTE FUNCTION set_balance_entry_settlement();
   ` },
+  { version: 1030, sql: `
+  ALTER TABLE charges ADD COLUMN credit_cents integer NOT NULL DEFAULT 0 CHECK (credit_cents >= 0);
+  ALTER TABLE subscriptions ADD COLUMN apply_credit boolean NOT NULL DEFAULT false;
+  CREATE TABLE charge_credit_applications (
+    merchant_id uuid NOT NULL, charge_id uuid NOT NULL, credit_note_id uuid NOT NULL,
+    amount_cents integer NOT NULL CHECK (amount_cents > 0), released_at timestamptz,
+    PRIMARY KEY (merchant_id, charge_id, credit_note_id),
+    FOREIGN KEY (merchant_id, charge_id) REFERENCES charges (merchant_id, id),
+    FOREIGN KEY (merchant_id, credit_note_id) REFERENCES credit_notes (merchant_id, id)
+  );
+  CREATE FUNCTION restore_charge_credits() RETURNS trigger LANGUAGE plpgsql AS $credits$
+  DECLARE note record;
+  BEGIN
+    FOR note IN
+      SELECT a.credit_note_id, a.amount_cents
+      FROM charge_credit_applications a JOIN credit_notes n
+        ON n.merchant_id = a.merchant_id AND n.id = a.credit_note_id
+      WHERE a.merchant_id = NEW.merchant_id AND a.charge_id = NEW.id AND a.released_at IS NULL
+      ORDER BY n.created_at, n.id FOR UPDATE OF n
+    LOOP
+      UPDATE credit_notes SET remaining_cents = remaining_cents + note.amount_cents
+        WHERE merchant_id = NEW.merchant_id AND id = note.credit_note_id;
+      UPDATE charge_credit_applications SET released_at = clock_timestamp()
+        WHERE merchant_id = NEW.merchant_id AND charge_id = NEW.id AND credit_note_id = note.credit_note_id;
+    END LOOP;
+    RETURN NEW;
+  END;
+  $credits$;
+  CREATE TRIGGER restore_charge_credits AFTER UPDATE OF status ON charges FOR EACH ROW
+    WHEN (NEW.status IN ('declined', 'expired') AND OLD.status IS DISTINCT FROM NEW.status AND NEW.credit_cents > 0)
+    EXECUTE FUNCTION restore_charge_credits();
+  ` },
 ];

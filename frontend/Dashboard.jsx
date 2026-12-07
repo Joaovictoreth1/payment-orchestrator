@@ -506,7 +506,8 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
       }))}
     {activeModal && createElement(Dialog, { title: activeModal.title, drawer: ['detail', 'payment', 'payload'].includes(activeModal.kind), onClose: closeModal, busy },
       error && <p role="alert" className="notice error">{error}</p>,
-      activeModal.kind === 'payment' && createElement(PaymentForm, { disabled: busy, onSubmit: submitPayment, customers: data?.customers, recipients: data?.recipients }),
+      activeModal.kind === 'payment' && createElement(PaymentForm, { disabled: busy, onSubmit: submitPayment, customers: data?.customers, recipients: data?.recipients,
+        allowCredit: activeModal.resource === 'charges' }),
       activeModal.kind === 'key-usage' && canWrite && <ApiKeyUsage key={modal.row.id} id={modal.row.id} />,
       activeModal.kind === 'detail' && (selectedDetail?.row ? (screen === 'customers'
         ? createElement(CustomerDetails, { key: selected, row: selectedDetail.row, copy, busy,

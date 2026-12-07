@@ -1025,13 +1025,15 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         return send(res, 201, plan);
       }
       if (method === 'POST' && !id && collection === 'subscriptions') {
-        const { plan_id: plan, customer_id: customer, coupon_code: suppliedCode } = await json(req, ['plan_id', 'customer_id', 'coupon_code']);
+        const { plan_id: plan, customer_id: customer, coupon_code: suppliedCode, apply_credit: credit } = await json(req,
+          ['plan_id', 'customer_id', 'coupon_code', 'apply_credit']);
         if (typeof plan !== 'string' || typeof customer !== 'string' || !uuid.test(plan) || !uuid.test(customer)) {
           throw new ApiError(400, 'Invalid plan_id or customer_id');
         }
         const code = suppliedCode == null ? null : string(suppliedCode, 'coupon_code', 40).toUpperCase();
         if (code !== null && !couponCode.test(code)) throw new ApiError(400, 'Invalid coupon_code');
-        const { subscription, couponUnavailable } = await createSubscription(db, merchant, plan, customer, code);
+        if (credit !== undefined && typeof credit !== 'boolean') throw new ApiError(400, 'Invalid apply_credit');
+        const { subscription, couponUnavailable } = await createSubscription(db, merchant, plan, customer, code, credit);
         if (couponUnavailable) throw new ApiError(409, 'Coupon unavailable', 'coupon_unavailable');
         if (!subscription) throw new ApiError(404, 'Plan or customer not found');
         return send(res, 201, subscription);
@@ -1137,7 +1139,8 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       if (method === 'POST' && !id) {
         const key = req.headers['idempotency-key'];
         if (typeof key !== 'string' || !/^[\w.:-]{1,128}$/.test(key)) throw new ApiError(400, 'Valid Idempotency-Key required');
-        const input = await json(req, ['amount_cents', 'method', 'provider', 'payer_email', 'customer_id', 'splits', 'boleto_due_days']);
+        const input = await json(req, ['amount_cents', 'method', 'provider', 'payer_email', 'customer_id', 'splits', 'boleto_due_days',
+          ...(kind === 'charge' ? ['apply_credit'] : [])]);
         const amount = input.amount_cents;
         const paymentMethod = input.method;
         const provider = input.provider ?? 'sandbox';
@@ -1154,9 +1157,15 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         if (customer !== undefined && !uuid.test(customer)) throw new ApiError(400, 'Invalid customer_id');
         const splits = input.splits === undefined ? undefined : validateSplits(input.splits);
         if (input.splits !== undefined && (!splits || kind !== 'charge' || provider !== 'sandbox')) throw new ApiError(400, 'Invalid splits');
+        const credit = input.apply_credit;
+        if ((credit !== undefined && typeof credit !== 'boolean') || (credit === true
+          && (!customer || provider !== 'sandbox' || paymentMethod === 'BOLETO' || splits?.length))) {
+          throw new ApiError(400, 'Invalid apply_credit');
+        }
         const { charge, created, conflict, customerMissing, splitsInvalid } = await createCharge(db, providers, merchant, key, {
           kind, amount_cents: amount, method: paymentMethod, provider, payer_email: payer,
           customer_id: customer, splits: splits?.length ? splits : undefined, boleto_due_days: dueDays,
+          ...(credit === true ? { apply_credit: true } : {}),
         }, encryptionKey, baseUrl, actor, ip ?? null);
         if (conflict) throw new ApiError(409, 'Idempotency key already used with another request');
         if (customerMissing) throw new ApiError(404, 'Customer not found');

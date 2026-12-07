@@ -12,12 +12,12 @@ import { queueEvent } from './webhooks.ts';
 type Subscription = {
   id: string; plan_id: string; customer_id: string; status: 'active' | 'past_due' | 'canceled';
   cancel_at_period_end: boolean; next_bill_at: Date | null; created_at: Date; current_charge_id: string | null;
-  coupon_code: string | null; dunning_at: Date | null;
+  coupon_code: string | null; dunning_at: Date | null; apply_credit: boolean;
 };
-export const subscriptionFields = 'id, plan_id, customer_id, status, cancel_at_period_end, next_bill_at, created_at, current_charge_id, coupon_code, dunning_at';
+export const subscriptionFields = 'id, plan_id, customer_id, status, cancel_at_period_end, next_bill_at, created_at, current_charge_id, coupon_code, dunning_at, apply_credit';
 export const planFields = 'id, name, amount_cents, interval, trial_days, created_at';
 
-export async function createSubscription(db: Pool, merchant: string, plan: string, customer: string, code: string | null) {
+export async function createSubscription(db: Pool, merchant: string, plan: string, customer: string, code: string | null, applyCredit = false) {
   return transaction(db, async (client) => {
     if (!(await client.query(`SELECT 1 FROM plans p JOIN customers c ON c.merchant_id = p.merchant_id
       WHERE p.merchant_id = $1 AND p.id = $2 AND c.id = $3`, [merchant, plan, customer])).rowCount) return { subscription: undefined };
@@ -28,12 +28,12 @@ export async function createSubscription(db: Pool, merchant: string, plan: strin
     if (code && !coupon) return { couponUnavailable: true };
     const { rows: [subscription] } = await client.query<Subscription>(`
       INSERT INTO subscriptions (id, merchant_id, plan_id, customer_id, status, billing_anchor, next_bill_at,
-        coupon_code, discount_kind, discount_value, discount_periods)
-      SELECT $1, p.merchant_id, p.id, c.id, 'active', due.at, due.at, $5, $6, $7, $8
+        coupon_code, discount_kind, discount_value, discount_periods, apply_credit)
+      SELECT $1, p.merchant_id, p.id, c.id, 'active', due.at, due.at, $5, $6, $7, $8, $9
       FROM plans p JOIN customers c ON c.merchant_id = p.merchant_id
       CROSS JOIN LATERAL (SELECT now() + make_interval(days => p.trial_days) AS at) due
       WHERE p.merchant_id = $2 AND p.id = $3 AND c.id = $4 RETURNING ${subscriptionFields}`,
-    [randomUUID(), merchant, plan, customer, code, coupon ? coupon.kind : null, coupon ? coupon.value : null, coupon ? coupon.periods : null]);
+    [randomUUID(), merchant, plan, customer, code, coupon ? coupon.kind : null, coupon ? coupon.value : null, coupon ? coupon.periods : null, applyCredit]);
     if (subscription) await queueEvent(client, merchant, 'subscription.created', subscription, null);
     return { subscription };
   });
@@ -97,7 +97,7 @@ export async function billSubscriptionOne(db: Pool, baseUrl: string, key: Buffer
       return true;
     }
     const amount = discountedAmount(job.amount_cents, job.period_number, job.discount_kind, job.discount_value, job.discount_periods);
-    const charge = await createSandboxBillingCharge(client, baseUrl, job.merchant_id, job.customer_id, amount, key);
+    const charge = await createSandboxBillingCharge(client, baseUrl, job.merchant_id, job.customer_id, amount, key, 'PIX', false, false, job.apply_credit);
     await client.query(`INSERT INTO subscription_periods (merchant_id, subscription_id, period_number, period_start, charge_id)
       VALUES ($1, $2, $3, $4, $5)`, [job.merchant_id, job.id, job.period_number, job.next_bill_at, charge.id]);
     const missed = job.current_charge_id && !['approved', 'partially_refunded', 'refunded'].includes(job.charge_status ?? '');
@@ -120,10 +120,10 @@ export async function retrySubscriptionOne(db: Pool, baseUrl: string, key: Buffe
   return transaction(db, async (client) => {
     const { rows: [job] } = await client.query<{
       id: string; merchant_id: string; customer_id: string; current_charge_id: string; dunning_attempt: number;
-      charge_status: string; amount_cents: number; email: string;
+      charge_status: string; amount_cents: number; email: string; apply_credit: boolean;
     }>(`
       SELECT s.id, s.merchant_id, s.customer_id, s.current_charge_id, s.dunning_attempt, c.status AS charge_status,
-        c.amount_cents, COALESCE(c.payer_email, customer.email) AS email
+        c.amount_cents + c.credit_cents AS amount_cents, s.apply_credit, COALESCE(c.payer_email, customer.email) AS email
       FROM subscriptions s JOIN charges c ON c.merchant_id = s.merchant_id AND c.id = s.current_charge_id
       JOIN customers customer ON customer.merchant_id = s.merchant_id AND customer.id = s.customer_id
       WHERE s.status = 'past_due' AND s.dunning_at <= now() AND c.status <> 'requires_review'
@@ -141,7 +141,7 @@ export async function retrySubscriptionOne(db: Pool, baseUrl: string, key: Buffe
       await queueEvent(client, job.merchant_id, 'subscription.canceled', canceled, null);
     } else {
       const replacement = job.charge_status === 'declined'
-        ? await createSandboxBillingCharge(client, baseUrl, job.merchant_id, job.customer_id, job.amount_cents, key) : null;
+        ? await createSandboxBillingCharge(client, baseUrl, job.merchant_id, job.customer_id, job.amount_cents, key, 'PIX', false, false, job.apply_credit) : null;
       const current = replacement?.id ?? job.current_charge_id;
       await client.query(`
         UPDATE subscriptions SET dunning_attempt = $3, current_charge_id = $4,

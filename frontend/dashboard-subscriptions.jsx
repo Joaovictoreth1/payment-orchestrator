@@ -21,6 +21,7 @@ export function Billing({ screen, data, onCreate, onCancel, onCharge, busy }) {
           : `${customers.get(row.customer_id) ?? row.customer_id} · ${row.next_bill_at ? dateTime(row.next_bill_at) : message('No next payment')}`}</small>
         {!plans && row.cancel_at_period_end && row.status !== 'canceled' && <small>{message('Cancellation scheduled')}</small>}
         {!plans && row.coupon_code && <small>{message('Coupon:')} {row.coupon_code}</small>}
+        {!plans && row.apply_credit && <small>{message('Applies available customer credit')}</small>}
         {!plans && row.dunning_at && <small>{message('Next attempt:') + " "}{dateTime(row.dunning_at)}</small>}</div>
       {!plans && <><span className="pill">{status[row.status]}</span><div className="actions">
         {row.current_charge_id && <button className="secondary" onClick={() => onCharge(row.current_charge_id)}>{message('View payment')}</button>}
@@ -37,7 +38,12 @@ export function BillingForm({ plans, data, onSubmit, busy }) {
   return <form className="stack" onSubmit={(event) => {
     event.preventDefault(); setError('');
     const form = Object.fromEntries(new FormData(event.currentTarget));
-    if (!plans) { if (!form.coupon_code) delete form.coupon_code; onSubmit(form); return; }
+    if (!plans) {
+      if (!form.coupon_code) delete form.coupon_code;
+      if (form.apply_credit) form.apply_credit = true;
+      onSubmit(form);
+      return;
+    }
     const amount = parseBrl(form.amount);
     if (!amount || amount > 100_000_000) { setError(message('Enter a positive amount up to BRL 1,000,000.00.')); return; }
     onSubmit({ name: form.name, amount_cents: amount, interval: form.interval, trial_days: Number(form.trial_days) });
@@ -51,6 +57,7 @@ export function BillingForm({ plans, data, onSubmit, busy }) {
       <label>{message('Plan')}<select name="plan_id" required>{data.plans.map((row) => <option value={row.id} key={row.id}>{row.name}</option>)}</select></label>
       <label>{message('Customer')}<select name="customer_id" required>{data.customers.map((row) => <option value={row.id} key={row.id}>{row.name} · {row.email}</option>)}</select></label>
       <label>{message('Coupon code (optional)')}<input name="coupon_code" maxLength={40} pattern="[A-Za-z0-9_\-]+" /></label>
+      <label><input name="apply_credit" type="checkbox" />{message('Apply available customer credit')}</label>
     </>}
     {error && <p className="notice error" role="alert">{error}</p>}
     <button className="primary" disabled={busy}>{plans ? message('Create plan') : message('Create subscription')}</button>

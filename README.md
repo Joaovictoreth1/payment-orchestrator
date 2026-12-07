@@ -100,6 +100,17 @@ Se o pagamento restante for recusado, inclusive após análise de risco, o
 crédito volta ao saldo do cliente; a cobrança recusada permanece no histórico.
 Créditos não se aplicam a cobranças avulsas nem assinaturas.
 
+### Crédito em cobranças e assinaturas
+
+Envie `apply_credit: true` na criação de uma cobrança Pix ou cartão sandbox
+com `customer_id` e sem repasses, ou na criação de uma assinatura sandbox.
+A opção também está nos formulários do painel. As notas de crédito mais antigas
+do cliente são aplicadas primeiro, após o desconto de cupom na assinatura.
+`amount_cents` na resposta da cobrança é o restante a pagar;
+`credit_cents` informa quanto foi aplicado. Crédito suficiente quita a fatura
+sem débito. Uma recusa libera o crédito reservado, e uma nova tentativa de
+assinatura recalcula o crédito disponível sobre o valor original do período.
+
 ### Moeda de liquidação sandbox
 
 O proprietário pode escolher BRL, USD ou EUR em **Saldo e extrato**, antes
