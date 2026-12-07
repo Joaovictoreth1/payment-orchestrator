@@ -12,10 +12,14 @@ const amount = { type: 'integer', minimum: 1, maximum: 100_000_000 };
 const id = { type: 'string', format: 'uuid' };
 const text = { type: 'string' };
 const timestamp = { type: 'string', format: 'date-time' };
+const utcDay = { ...text, format: 'date' };
 const keyNetworkList = { type: 'array', maxItems: 20, items: { ...text, maxLength: 49, description: 'Rede IPv4 ou IPv6 em CIDR; máscara /0 não permitida.' } };
 const customRolePermissions = { type: 'array', items: { enum: teamGrants }, minItems: 1, maxItems: teamGrants.length, uniqueItems: true };
 const completedSteps = { type: 'array', items: { enum: onboardingSteps }, uniqueItems: true };
 const shape = (properties: object, required: string[] = []) => ({ type: 'object', properties, required, additionalProperties: false });
+const overviewFields = { from: utcDay, to: utcDay, approved: { type: 'integer' }, declined: { type: 'integer' },
+  open: { type: 'integer' }, expired: { type: 'integer' }, volume_cents: { ...text, pattern: '^[0-9]+$' } };
+const overviewPeriod = shape(overviewFields, Object.keys(overviewFields));
 const savedViewFields = {
   screen: { enum: savedViewScreens }, name: { ...text, minLength: 1, maxLength: 64 },
   filters: { anyOf: [
@@ -146,6 +150,7 @@ const schemas = {
     status: { enum: ['approved', 'pending', 'failed', 'awaiting_approval', 'rejected'] }, created_at: timestamp,
     reason: { enum: refundReasons } }),
   RefundSettings: shape({ threshold_cents: nullable(amount) }, ['threshold_cents']),
+  OverviewKpis: shape({ current: overviewPeriod, previous: overviewPeriod }, ['current', 'previous']),
   Customer: shape({ id, ...customer.properties, created_at: timestamp, anonymized_at: nullable(timestamp) }),
   CustomerAnonymization: shape({ id, anonymized_at: timestamp }),
   CustomerDataExport: shape({
@@ -352,6 +357,10 @@ export function openApi() {
   });
   const customerId = { name: 'id', in: 'path', required: true, schema: id };
   const merchantId = { name: 'X-Merchant-Id', in: 'header', required: true, schema: id };
+  paths['/dashboard/v1/overview-kpis'] = {
+    get: dashboardOperation('Comparar indicadores de dois períodos consecutivos de igual duração em UTC', 200, ref('OverviewKpis'),
+      ['from', 'to'].map((name) => ({ name, in: 'query', schema: utcDay }))),
+  };
   paths['/dashboard/v1/refund-settings'] = {
     get: dashboardOperation('Consultar limite de aprovação de reembolso', 200, ref('RefundSettings')),
     put: dashboardOperation('Configurar segunda aprovação (proprietário)', 200, ref('RefundSettings'), [merchantId],

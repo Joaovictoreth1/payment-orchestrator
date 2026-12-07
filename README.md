@@ -224,6 +224,17 @@ exigem proprietário e são auditadas. O SDK permite saques manuais com
 
 Em **Saldo e extrato → Relatórios por e-mail**, proprietários e administradores podem habilitar um resumo semanal (segunda-feira) ou mensal, à meia-noite UTC. O e-mail contém totais do extrato por tipo e receita líquida de reembolsos por método do período calendário encerrado, sem dados de pagadores. O destinatário é o e-mail do cadastro do lojista. O outbox recebe no máximo um relatório por lojista, frequência e período; após indisponibilidade o worker retoma períodos atrasados. É desativado por padrão e depende da configuração SMTP para entrega.
 
+### Comparação de indicadores na visão geral
+
+Por padrão, a visão geral compara os últimos 30 dias com os 30 dias
+imediatamente anteriores. Selecione datas inicial e final em UTC para
+comparar períodos consecutivos do mesmo tamanho (até 366 dias). Os dois
+limites são inclusivos e o agrupamento usa a data de criação das cobranças
+e dos links, com seus estados atuais. O volume é bruto em BRL e pagamentos
+reembolsados ainda contam como aprovados; os gráficos de sete dias não
+mudam com o filtro. A rota de painel `GET /dashboard/v1/overview-kpis`
+aceita `from` e `to` juntos e o SDK exporta `Schemas['OverviewKpis']`.
+
 ### Reembolsos parciais com segunda aprovação
 
 Informe um motivo opcional (`duplicate`, `requested_by_customer`,

@@ -89,6 +89,14 @@ test('dashboard correlates authenticated API requests and resends a webhook from
   await page.getByLabel('Password', { exact: true }).fill('sandbox-password-123');
   await page.getByRole('button', { name: 'Create account', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible();
+  await page.getByLabel('KPI start date').fill('2024-04-01');
+  await page.getByLabel('KPI end date').fill('2024-04-07');
+  await page.getByRole('button', { name: 'Compare periods' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Current period:' })).toHaveText(
+    'Current period: 2024-04-01 – 2024-04-07 · Previous period: 2024-03-25 – 2024-03-31');
+  await expect(page.getByRole('heading', { name: 'Approved volume' }).locator('..')).toContainText('Previous: BRL 0.00');
+  await page.getByRole('button', { name: 'Reset to last 30 days' }).click();
+  await expect(page.getByLabel('KPI start date')).not.toHaveValue('2024-04-01');
   const merchant = await (await page.request.get('/dashboard/v1/me')).json();
   const headers = { 'X-Merchant-Id': merchant.id };
   const keyResponse = await page.request.post('/dashboard/v1/api-keys', { headers, data: { name: 'Logs test' } });

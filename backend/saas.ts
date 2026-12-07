@@ -28,6 +28,7 @@ import { authorizedMetric, createMetrics } from './metrics.ts';
 import { listNotifications, markNotificationRead, parseNotificationPreferences, preferences, savePreferences } from './notifications.ts';
 import { matchPublicRoute, openApi, scopeFor } from './openapi.ts';
 import { changeOnboarding, onboardingSteps, readOnboarding } from './onboarding.ts';
+import { comparisonRange, overviewKpis } from './overview-kpis.ts';
 import { applyPlanChange, previewPlanChange } from './plan-changes.ts';
 import { activePortalLink, createPortalLink, portalLink, portalPage, savePortalBilling, verifyPortal } from './portal.ts';
 import { sandboxCheckoutUrl, validMercadoSignature, validSandboxCheckout, type MercadoPago } from './providers.ts';
@@ -628,6 +629,11 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     const authorizeGranted = async (client: PoolClient) => {
       if (auth && !await canManage(client, merchant, auth.user_id, grant)) throw new ApiError(403, 'Insufficient team permissions');
     };
+    if (dashboard && resource === 'overview-kpis' && method === 'GET') {
+      const range = comparisonRange(searchParams);
+      if (!range) throw new ApiError(400, 'Invalid overview date range');
+      return send(res, 200, await overviewKpis(db, merchant, range));
+    }
     if (dashboard && resource === 'metrics' && method === 'GET') {
       const { rows } = await db.query(`
         SELECT status, count(*)::int AS count, sum(amount_cents)::text AS amount_cents

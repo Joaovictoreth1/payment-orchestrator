@@ -170,6 +170,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
     && (!['team-activity', 'audit-log', 'risk-rules', 'api-request-logs', 'csv-exports'].includes(entry) || canWrite);
   const [mobile, setMobile] = useState(false);
   const [revision, setRevision] = useState(0);
+  const [overviewRange, setOverviewRange] = useState('');
   const [result, setResult] = useState(null);
   const [modal, setModal] = useState(null);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -204,13 +205,13 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
     if ((['members', 'branding'].includes(screen) && merchant.role !== 'owner')
       || (['team-activity', 'audit-log', 'risk-rules', 'api-request-logs', 'csv-exports'].includes(screen) && merchant.role === 'viewer')) return;
     const controller = new AbortController();
-    loadScreen(screen, controller.signal).then((data) => {
+    loadScreen(screen, controller.signal, overviewRange).then((data) => {
       if (!controller.signal.aborted) setResult({ screen, data });
     }).catch((failure) => {
       if (!controller.signal.aborted) setResult({ screen, error: failure.message });
     });
     return () => controller.abort();
-  }, [screen, revision, merchant.role]);
+  }, [screen, revision, merchant.role, overviewRange]);
   useEffect(() => {
     if (!selected) return;
     const controller = new AbortController();
@@ -409,7 +410,9 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
         {!accessible(screen) && <p className="notice error" role="alert">{message('You do not have access to this section.')}</p>}
         {!current && accessible(screen) && createElement(Skeleton, { overview: screen === 'overview' })}
         {current?.error && <p className="notice error" role="alert">{message('Could not load this section.') + " "}{current.error}{" " + message('Try refreshing.')}</p>}
-        {data && screen === 'overview' && createElement(Overview, { data, language, onCharges: () => go('charges'), onCreate: canWrite ? () => createPayment('charges') : null })}
+        {data && screen === 'overview' && createElement(Overview, { data, language, onCharges: () => go('charges'),
+          onRange: (range) => setOverviewRange(range ? '?' + new URLSearchParams(range) : ''),
+          onCreate: canWrite ? () => createPayment('charges') : null })}
         {data && screen === 'revenue' && createElement(Revenue, { data, language })}
         {data && ['charges', 'payment-links'].includes(screen) && createElement(Payments, { key: screen, data, screen, copy, open: openRecord, onCreate: canWrite ? () => createPayment(screen) : null,
           filters: view.filters, index: view.page,

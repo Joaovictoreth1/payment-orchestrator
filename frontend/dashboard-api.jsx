@@ -19,7 +19,7 @@ async function collect(path, signal) {
   return collectPages((offset) => api(`${path}?limit=${collectionPageSize}&offset=${offset}`, { signal }));
 }
 
-export async function loadScreen(screen, signal) {
+export async function loadScreen(screen, signal, overviewRange = '') {
   if (screen === 'revenue') {
     const [analytics, recognition] = await Promise.all([api('revenue', { signal }), api('revenue-recognition', { signal })]);
     return { ...analytics, recognition };
@@ -57,8 +57,9 @@ export async function loadScreen(screen, signal) {
   }
   if (['branding', 'risk-rules', 'revenue'].includes(screen)) return api(screen, { signal });
   if (screen === 'overview') {
-    const [metrics, charges, links, customers] = await Promise.all([api('metrics', { signal }), collect('charges', signal), collect('payment-links', signal), collect('customers', signal)]);
-    return { metrics, items: [...charges.items, ...links.items], truncated: charges.truncated || links.truncated, customers: customers.items };
+    const [comparison, charges, links] = await Promise.all([api('overview-kpis' + overviewRange, { signal }),
+      collect('charges', signal), collect('payment-links', signal)]);
+    return { comparison, items: [...charges.items, ...links.items], truncated: charges.truncated || links.truncated };
   }
   if (screen === 'members') {
     const [items, customRoles] = await Promise.all([api(screen, { signal }), api('custom-roles', { signal })]);

@@ -56,6 +56,7 @@ test('the served OpenAPI 3.1 document covers every registered public method and 
       'GET /dashboard/v1/customers/{id}/portal',
       'GET /dashboard/v1/notification-preferences',
       'GET /dashboard/v1/notifications',
+      'GET /dashboard/v1/overview-kpis',
       'GET /dashboard/v1/refund-settings',
       'GET /dashboard/v1/report-settings',
       'GET /dashboard/v1/revenue-recognition',
@@ -331,6 +332,37 @@ test('teams enforce roles, one-use invites, tenant switching and append-only aud
 
     const customer = await item('customers', admin, { name: 'Ana', email: 'ana@example.com' });
     const foreignCustomer = await item('customers', b.cookie, { name: 'Bia', email: 'bia@example.com' });
+    await t.test('overview compares complete UTC ranges and scopes totals to the active merchant', async () => {
+      const sample = async (cookie: string, date: string, amount_cents: number, outcome: string) => {
+        const response = await req('charges', { cookie, idempotency: randomUUID(), data: { amount_cents, method: 'CARD' } });
+        assert.equal(response.status, 201);
+        const payment = await response.json();
+        assert.equal((await fetch(app.url + new URL(payment.checkout_url).pathname, {
+          method: 'POST', body: new URLSearchParams({ outcome }),
+        })).status, 200);
+        await db.query('UPDATE charges SET created_at = $2 WHERE id = $1', [payment.id, date]);
+      };
+      await sample(a.cookie, '2024-02-29T00:00:00Z', 321, 'approved');
+      await sample(a.cookie, '2024-03-01T23:59:59.999Z', 111, 'declined');
+      await sample(a.cookie, '2024-02-28T23:59:59.999Z', 200, 'approved');
+      await sample(a.cookie, '2024-03-02T00:00:00Z', 500, 'approved');
+      await sample(b.cookie, '2024-03-01T12:00:00Z', 900, 'approved');
+      const results = 'overview-kpis?from=2024-02-29&to=2024-03-01';
+      assert.equal((await req(results, {})).status, 401);
+      assert.equal((await req(results, { key: key.key })).status, 404);
+      const mine = await (await req(results, { cookie: currentViewer })).json();
+      assert.deepEqual(mine, {
+        current: { from: '2024-02-29', to: '2024-03-01', approved: 1, declined: 1, open: 0, expired: 0, volume_cents: '321' },
+        previous: { from: '2024-02-27', to: '2024-02-28', approved: 1, declined: 0, open: 0, expired: 0, volume_cents: '200' },
+      });
+      const theirs = await (await req(results, { cookie: b.cookie })).json();
+      assert.equal(theirs.current.volume_cents, '900');
+      assert.equal(theirs.previous.volume_cents, '0');
+      for (const query of ['from=2024-02-29', 'from=2023-02-29&to=2023-03-01', 'from=2024-03-01&to=2024-02-29',
+        'from=2024-02-29&to=2025-03-02', 'from=2024-02-29&from=2024-02-29&to=2024-03-01']) {
+        assert.equal((await req('overview-kpis?' + query, { cookie: a.cookie })).status, 400);
+      }
+    });
     await t.test('partial refunds reserve balance until a distinct operator decides', async () => {
       const configure = (cookie: string, threshold_cents: number | null) => req('refund-settings', {
         method: 'PUT', cookie, data: { threshold_cents },

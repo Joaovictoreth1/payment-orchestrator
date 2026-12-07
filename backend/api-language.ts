@@ -3,6 +3,7 @@ import type { Language } from './language.ts';
 export const apiPortuguese: Readonly<Record<string, string>> = {
   'Invalid API key network allowlist': 'Lista de redes permitidas da chave de API inválida.',
   'Invalid portal form': 'Formulário do portal inválido.',
+  'Invalid overview date range': 'Intervalo de datas da visão geral inválido.',
   'Invalid refund approval threshold': 'Limite de aprovação de reembolso inválido.',
   'Invalid refund decision': 'Decisão de reembolso inválida.',
   'Invalid refund reason': 'Motivo de reembolso inválido.',
