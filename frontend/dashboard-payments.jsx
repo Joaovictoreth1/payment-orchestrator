@@ -167,8 +167,10 @@ const eventLabels = {
   risk_blocked: message('Blocked by risk rule'), review_approved: message('Review approved'), review_declined: message('Review declined'),
 };
 
-const refundReasonLabels = { duplicate: 'Duplicate payment', requested_by_customer: 'Requested by customer',
-  service_issue: 'Service issue', other: 'Other reason' };
+const refundReasonLabels = { duplicate: message('Duplicate payment'), requested_by_customer: message('Requested by customer'),
+  service_issue: message('Service issue'), other: message('Other reason') };
+const refundEventLabels = { 'refund.awaiting_approval': message('Refund awaiting approval'),
+  'refund.approval_granted': message('Second approval recorded'), 'refund.rejected': message('Refund rejected.') };
 
 export function PaymentDetails({ row, copy, onRefund, onDispute, onReview, onHostInvoice, onRefundDecision, currentUser, busy }) {
   const [hosted, setHosted] = useState(null);
@@ -195,7 +197,7 @@ export function PaymentDetails({ row, copy, onRefund, onDispute, onReview, onHos
     </dl>
     {row.refund_approvals?.length > 0 && <section><h3>{message('Refunds awaiting approval')}</h3>
       <ul className="integration-list">{row.refund_approvals.map((refund) => <li key={refund.id}>
-        <span>{currency(refund.amount_cents)}{refund.reason && ` · ${message(refundReasonLabels[refund.reason])}`}</span>
+        <span>{currency(refund.amount_cents)}{refund.reason && ` · ${refundReasonLabels[refund.reason]}`}</span>
         {onRefundDecision && refund.requested_by !== currentUser && <div className="actions">
           <button disabled={busy} onClick={() => onRefundDecision(row, refund, 'approve')}>{message('Approve refund')}</button>
           <button disabled={busy} onClick={() => onRefundDecision(row, refund, 'reject')}>{message('Reject refund')}</button>
@@ -204,7 +206,7 @@ export function PaymentDetails({ row, copy, onRefund, onDispute, onReview, onHos
     </section>}
     <h3>{message('Timeline')}</h3>
     <ol className="timeline">{(row.events ?? [{ id: 'created', type: 'created', created_at: row.created_at }]).map((event) => <li key={event.id}>
-      {eventLabels[event.type] ?? statuses[event.type] ?? message(event.type)}
+      {eventLabels[event.type] ?? statuses[event.type] ?? refundEventLabels[event.type] ?? event.type}
       {event.type === 'refunded' && event.data?.amount_cents != null && ` · ${currency(event.data.amount_cents)}`}
       {event.data?.attempt != null && ` ${message('· Attempt')} ${event.data.attempt}${event.data.http_status ? ` (HTTP ${event.data.http_status})` : ''}`}
       <time dateTime={event.created_at}>{dateTime(event.created_at)}</time></li>)}</ol>
@@ -241,7 +243,7 @@ export function RefundForm({ row, onSubmit, disabled }) {
       {invalid ? message('Enter a positive amount up to the remaining refundable balance.') : message('Leave blank to refund the full available balance.')}</p>
     <label>{message('Refund reason (optional)')}<select name="reason">
       <option value="">{message('No reason')}</option>
-      {Object.entries(refundReasonLabels).map(([value, label]) => <option key={value} value={value}>{message(label)}</option>)}
+      {Object.entries(refundReasonLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
     </select></label>
     <button className="primary" disabled={disabled}>{disabled ? message('Submitting…') : message('Confirm refund')}</button>
   </form>;
