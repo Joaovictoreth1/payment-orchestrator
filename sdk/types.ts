@@ -12,7 +12,7 @@ export interface Schemas {
   Balance: { available_cents: string; pending_cents: string; currency: "BRL" | "USD" | "EUR" };
   SettlementSettings: { currency: "BRL" | "USD" | "EUR"; locked: boolean };
   HostedInvoice: { charge_id: string; due_at: string; reminder_queued_at: string | null; url: string };
-  WebhookEndpoint: { id: string; url: string; created_at: string; disabled_at: string | null; event_types: Array<string>; previous_secret_until: string | null };
+  WebhookEndpoint: { id: string; url: string; created_at: string; disabled_at: string | null; event_types: Array<string>; previous_secret_until: string | null; failure_limit: number; consecutive_failures: number; auto_disabled: boolean };
   WebhookTestResult: { id: string; status: number | null; body: string; truncated: boolean };
   ApiKeyUsageDay: { day: string; requests: number; errors: number };
   ApiKeyIpAllowlist: { id: string; ip_allowlist: Array<string> };

@@ -58,7 +58,8 @@ import { acceptInvite, audit, changeMember, createInvite, type Actor } from './t
 import { advanceClock, readClock } from './test-clock.ts';
 import { confirmTotp, startTotp, verifyTotp } from './totp.ts';
 import { clientIp, type parseTrustProxy } from './trusted-proxy.ts';
-import { endpointUrl, registerEndpoint, resendDelivery, rotateEndpointSecret, testEndpoint, updateEndpointFilters, validEventTypes } from './webhooks.ts';
+import { configureFailureLimit, enableEndpoint, endpointUrl, registerEndpoint, resendDelivery, rotateEndpointSecret, testEndpoint,
+  updateEndpointFilters, validEventTypes, webhookEndpointFields, webhookFailureLimit } from './webhooks.ts';
 
 type Options = {
   db: Pool; providers: Providers; baseUrl: string; encryptionKey: Buffer;
@@ -1468,8 +1469,8 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     }
     const integrationAction = dashboard && id && rest.length === 1 && (
       (collection === 'api-keys' && method === 'PUT' && rest[0] === 'ip-allowlist')
-      || (collection === 'webhook-endpoints' && ((method === 'PUT' && rest[0] === 'filters')
-        || (method === 'POST' && (rest[0] === 'rotate-secret' || rest[0] === 'test')))));
+      || (collection === 'webhook-endpoints' && ((method === 'PUT' && ['filters', 'failure-limit'].includes(rest[0]))
+        || (method === 'POST' && ['rotate-secret', 'test', 're-enable'].includes(rest[0])))));
     if (rest.length && !integrationAction) {
       throw new ApiError(404, 'Not found');
     }
@@ -1756,7 +1757,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         return send(res, 200, result.item);
       }
       if (method === 'GET' && !id) {
-        const { rows } = await db.query(`SELECT id, url, created_at, disabled_at, event_types, previous_secret_until
+        const { rows } = await db.query(`SELECT ${webhookEndpointFields}
           FROM webhook_endpoints WHERE merchant_id = $1 ORDER BY created_at DESC`, [merchant]);
         return send(res, 200, rows);
       }
@@ -1787,6 +1788,20 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         if (!endpoint) throw new ApiError(404, 'Not found');
         return send(res, 200, endpoint);
       }
+      if (dashboard && id && uuid.test(id) && ((method === 'PUT' && rest[0] === 'failure-limit') ||
+        (method === 'POST' && rest[0] === 're-enable'))) {
+        const limit = method === 'PUT' ? (await json(req, ['failure_limit'])).failure_limit : null;
+        if (method === 'PUT' && (typeof limit !== 'number' || !Number.isInteger(limit) ||
+          limit < webhookFailureLimit.minimum || limit > webhookFailureLimit.maximum))
+          throw new ApiError(400, 'Invalid webhook failure limit');
+        const endpoint = await transaction(db, async (client) => {
+          await requireIntegrationWriter(client, merchant, actor.id);
+          return typeof limit === 'number' ? configureFailureLimit(client, merchant, id, limit, actor)
+            : enableEndpoint(client, merchant, id, actor);
+        });
+        if (!endpoint) throw new ApiError(404, 'Not found');
+        return send(res, 200, endpoint);
+      }
       if (dashboard && id && uuid.test(id) && method === 'POST' && rest.join('/') === 'rotate-secret') {
         const { overlap_seconds: seconds } = await json(req, ['overlap_seconds']);
         if (typeof seconds !== 'number' || !Number.isInteger(seconds) || seconds < 60 || seconds > 86400) {
@@ -1802,7 +1817,9 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       }
       if (dashboard && method === 'DELETE' && id) {
         const found = await transaction(db, async (client) => {
-          const { rowCount } = await client.query('UPDATE webhook_endpoints SET disabled_at = now() WHERE merchant_id = $1 AND id = $2 AND disabled_at IS NULL', [merchant, id]);
+          await requireIntegrationWriter(client, merchant, actor.id);
+          const { rowCount } = await client.query(`UPDATE webhook_endpoints SET disabled_at = COALESCE(disabled_at, now()), auto_disabled = false
+            WHERE merchant_id = $1 AND id = $2 AND (disabled_at IS NULL OR auto_disabled)`, [merchant, id]);
           if (rowCount) await audit(client, merchant, actor, 'webhook.disabled', id);
           return rowCount || (await client.query('SELECT 1 FROM webhook_endpoints WHERE merchant_id = $1 AND id = $2', [merchant, id])).rowCount;
         });

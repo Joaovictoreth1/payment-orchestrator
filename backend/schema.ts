@@ -1122,4 +1122,10 @@ export const migrations = [
     PRIMARY KEY (merchant_id, kind)
   );
   ` },
+  { version: 1055, sql: `
+  ALTER TABLE webhook_endpoints
+    ADD COLUMN failure_limit integer NOT NULL DEFAULT 10 CHECK (failure_limit BETWEEN 1 AND 100),
+    ADD COLUMN consecutive_failures integer NOT NULL DEFAULT 0 CHECK (consecutive_failures >= 0),
+    ADD COLUMN auto_disabled boolean NOT NULL DEFAULT false CHECK (NOT auto_disabled OR disabled_at IS NOT NULL);
+  ` },
 ];

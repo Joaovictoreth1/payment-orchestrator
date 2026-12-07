@@ -83,7 +83,7 @@ export function ApiKeyUsage({ id }) {
   </div>;
 }
 
-export function Integrations({ screen, data, onCreate, onRemove, onDeliveries, onUsage, onWebhookSettings, onNetworks, onWebhookTest }) {
+export function Integrations({ screen, data, onCreate, onRemove, onDeliveries, onUsage, onWebhookSettings, onNetworks, onWebhookTest, onReEnable, busy }) {
   const keys = screen === 'api-keys';
   return <section className="panel records">
     <div className="section-header"><div><h2>{keys ? message('Test keys') : message('Registered destinations')}</h2>
@@ -98,15 +98,19 @@ export function Integrations({ screen, data, onCreate, onRemove, onDeliveries, o
         {keys && <small>{row.scopes?.join(', ') ?? message('Full access')} · {row.expires_at ? `${message('Expires:')} ${dateTime(row.expires_at)}` : message('No expiration')}</small>}
         {keys && <small>{message('IP allowlist (CIDR)')}: {row.ip_allowlist.join(', ') || message('All networks')}</small>}
         {!keys && <small>{row.event_types.join(', ') || message('All event types')}</small>}
+        {!keys && <small>{message('Consecutive failures:')} {row.consecutive_failures} / {row.failure_limit}</small>}
         {!keys && row.previous_secret_until && Date.parse(row.previous_secret_until) > Date.now()
           && <small>{message('Previous secret valid until:')} {dateTime(row.previous_secret_until)}</small>}</div>
-        <span className="pill">{expired && !row.revoked_at ? message('Expired key') : inactive ? message('Inactive') : message('Active key')}</span>
+        <span className="pill">{row.auto_disabled ? message('Automatically disabled') :
+          expired && !row.revoked_at ? message('Expired key') : inactive ? message('Inactive') : message('Active key')}</span>
         <div className="actions">
           {keys && onUsage && <button className="secondary" onClick={() => onUsage(row)}>{message('View key usage')}</button>}
           {keys && onNetworks && !inactive && <button className="secondary" onClick={() => onNetworks(row)}>{message('Edit IP allowlist')}</button>}
-          {!keys && onWebhookSettings && !inactive && <button className="secondary" onClick={() => onWebhookSettings(row)}>{message('Webhook settings')}</button>}
+          {!keys && onWebhookSettings && (!inactive || row.auto_disabled) && <button className="secondary" onClick={() => onWebhookSettings(row)}>{message('Webhook settings')}</button>}
           {!keys && onWebhookTest && !inactive && <button className="secondary" onClick={() => onWebhookTest(row)}>{message('Test webhook')}</button>}
-          {onRemove && !inactive && <button className="secondary" onClick={() => onRemove(row)}>{keys ? message('Revoke') : message('Disable')}</button>}
+          {!keys && row.auto_disabled && onReEnable && <button className="secondary" disabled={busy}
+            onClick={() => onReEnable(row)}>{message('Re-enable endpoint')}</button>}
+          {onRemove && (!inactive || row.auto_disabled) && <button className="secondary" onClick={() => onRemove(row)}>{keys ? message('Revoke') : message('Disable')}</button>}
         </div></li>;
     })}</ul> : <p className="empty">{keys ? message('No keys yet.') : message('No endpoints yet.')}</p>}
   </section>;

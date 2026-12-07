@@ -20,6 +20,11 @@ test('dashboard filters webhook events and rotates the signing secret', async ({
   await dialog.getByRole('button', { name: 'Save event filters' }).click();
   await expect(page.getByText('charge.created', { exact: true })).toBeVisible();
   await settings.click();
+  await expect(dialog.getByLabel('Consecutive failure limit')).toHaveValue('10');
+  await dialog.getByLabel('Consecutive failure limit').fill('3');
+  await dialog.getByRole('button', { name: 'Save failure limit' }).click();
+  await expect(page.getByText('Consecutive failures: 0 / 3')).toBeVisible();
+  await settings.click();
   await dialog.getByRole('button', { name: 'Rotate signing secret' }).click();
   await expect(dialog.locator('code.secret')).toHaveText(/^whsec_/);
   expect(await dialog.locator('code.secret').textContent()).not.toBe(original);
@@ -36,6 +41,31 @@ test('dashboard filters webhook events and rotates the signing secret', async ({
   await expect(dialog.getByText('HTTP 418')).toBeVisible();
   await expect(dialog.locator('pre')).toHaveText('<b>sample preview</b>');
   await expect(dialog.getByText('Response preview truncated.')).toBeVisible();
+  await page.keyboard.press('Escape');
+  let autoDisabled = true;
+  await page.route('**/dashboard/v1/webhook-endpoints', async (route) => {
+    const response = await route.fetch();
+    const [endpoint] = await response.json();
+    await route.fulfill({ response, json: autoDisabled
+      ? [{ ...endpoint, auto_disabled: true, disabled_at: new Date().toISOString(), consecutive_failures: 3 }]
+      : [endpoint] });
+  });
+  await page.route('**/dashboard/v1/webhook-endpoints/*/re-enable', async (route) => {
+    expect(route.request().method()).toBe('POST');
+    autoDisabled = false;
+    await route.fulfill({ json: {} });
+  });
+  await page.route('**/dashboard/v1/notifications?*', async (route) => {
+    await route.fulfill({ json: { items: [{ id: randomUUID(), event_type: 'webhook.auto_disabled', target_id: randomUUID(),
+      created_at: new Date().toISOString(), read_at: null }], next_offset: null } });
+  });
+  await page.getByRole('button', { name: 'Notifications', exact: true }).click();
+  await expect(page.getByText('Webhook endpoint automatically disabled')).toBeVisible();
+  await page.getByRole('button', { name: 'View webhook endpoints' }).click();
+  await expect(page.getByText('Automatically disabled', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Re-enable endpoint' }).click();
+  await expect(page.getByText('Webhook endpoint re-enabled.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Re-enable endpoint' })).toHaveCount(0);
 });
 
 test('dashboard shows team changes and API key usage counts', async ({ page }) => {

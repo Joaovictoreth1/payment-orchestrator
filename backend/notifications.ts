@@ -40,6 +40,12 @@ export async function markNotificationRead(db: Pool, merchant: string, user: str
 }
 
 export async function notifyMembers(client: PoolClient, merchant: string, id: string, type: string, target: string) {
+  if (type === 'webhook.auto_disabled') {
+    await client.query(`INSERT INTO notifications (merchant_id, user_id, id, event_type, target_id)
+      SELECT merchant_id, user_id, $2, $3, $4 FROM merchant_members
+      WHERE merchant_id = $1 AND role IN ('owner', 'admin')`, [merchant, id, type, target]);
+    return;
+  }
   const category = type.startsWith('charge.') || type.startsWith('dispute.') || type.startsWith('payout.') ? 'payments'
     : type.startsWith('subscription.') || type.startsWith('quote.') || type.startsWith('credit_note.') ? 'billing'
     : type.startsWith('catalog.') || type.startsWith('checkout.') ? 'catalog' : null;

@@ -6,7 +6,7 @@ import pg from 'pg';
 import { digest } from '../backend/auth.ts';
 import { expireCatalogCheckoutOne, reconcileOne } from '../backend/charges.ts';
 import { runCsvExport } from '../backend/csv-exports.ts';
-import { migrate, openDatabase } from '../backend/db.ts';
+import { migrate, openDatabase, transaction } from '../backend/db.ts';
 import { sendMailOne, type MailSender } from '../backend/email.ts';
 import { invoiceLink, hostedInvoicePath, queueOverdueInvoice } from '../backend/invoices.ts';
 import { MercadoPago, sandbox } from '../backend/providers.ts';
@@ -14,7 +14,7 @@ import { reconcileRefundOne } from '../backend/refunds.ts';
 import { createSaasServer } from '../backend/saas.ts';
 import { billSubscriptionOne } from '../backend/subscriptions.ts';
 import { parseTrustProxy } from '../backend/trusted-proxy.ts';
-import { deliverOne, signDelivery } from '../backend/webhooks.ts';
+import { deliverOne, queueEvent, signDelivery } from '../backend/webhooks.ts';
 
 test('an unavailable database fails readiness but not liveness', async (t) => {
   const db = openDatabase('postgresql://localhost/unused');
@@ -947,7 +947,7 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
       assert.equal(await runCsvExport(db), false);
     });
     assert.equal((await request(`/dashboard/v1/webhook-endpoints/${endpoint.id}`, { cookie: a.cookie, method: 'DELETE' })).status, 204);
-    await t.test('webhook filters and rotation preserve merchant boundaries and overlapping signatures', async () => {
+    await t.test('webhook filters and rotation preserve merchant boundaries and overlapping signatures', async (webhooks) => {
       const created = await request('/dashboard/v1/webhook-endpoints', {
         cookie: a.cookie, body: { url: 'https://example.com/filtered', event_types: ['charge.created'] },
       });
@@ -1033,6 +1033,90 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
       const item = listed.find(({ id }: { id: string }) => id === filtered.id);
       assert.deepEqual(item.event_types, ['charge.updated']);
       assert.ok(!('secret' in item) && !('previous_secret_ciphertext' in item));
+
+      await webhooks.test('consecutive webhook failures pause only that endpoint and alert its operators', async () => {
+        assert.equal(item.failure_limit, 10);
+        assert.equal(item.consecutive_failures, 0);
+        const limit = (cookie: string, failure_limit: number) =>
+          request(root + '/failure-limit', { cookie, method: 'PUT', body: { failure_limit } });
+        const enable = (cookie: string) => request(root + '/re-enable', { cookie, method: 'POST' });
+        assert.equal((await limit(b.cookie, 2)).status, 404);
+        assert.equal((await limit(viewer.cookie, 2)).status, 403);
+        for (const invalid of [0, 1.5, 101]) assert.equal((await limit(a.cookie, invalid)).status, 400);
+        assert.equal((await enable(a.cookie)).status, 404);
+        assert.equal((await limit(a.cookie, 2)).status, 200);
+        const eventType = 'integration.health';
+        assert.equal((await filters(a.cookie, [eventType])).status, 200);
+        const enqueue = () => transaction(db, (client) => queueEvent(client, a.id, eventType, { id: randomUUID() }, null));
+        const read = async () => (await (await request('/dashboard/v1/webhook-endpoints', { cookie: a.cookie })).json())
+          .find((row: { id: string }) => row.id === filtered.id);
+        const drainOne = (status: number) => deliverOne(db, encryptionKey, async () => status);
+        const retryNow = () => db.query(`UPDATE webhook_deliveries SET next_attempt_at = now()
+          WHERE endpoint_id = $1 AND delivered_at IS NULL`, [filtered.id]);
+
+        await enqueue();
+        assert.equal(await drainOne(503), true);
+        assert.equal((await read()).consecutive_failures, 1);
+        await retryNow();
+        assert.equal(await drainOne(204), true);
+        assert.equal((await read()).consecutive_failures, 0);
+
+        await enqueue();
+        await enqueue();
+        assert.equal(await drainOne(503), true);
+        await enqueue();
+        const entered = Promise.withResolvers<void>();
+        const finish = Promise.withResolvers<number>();
+        const inFlight = deliverOne(db, encryptionKey, async () => {
+          entered.resolve();
+          return finish.promise;
+        });
+        try {
+          await Promise.race([entered.promise, inFlight.then(() => assert.fail('Expected a pending delivery'))]);
+          assert.equal(await deliverOne(replicaDb, encryptionKey, async () => {
+            assert.fail('Another replica sent to the same endpoint concurrently');
+          }), false);
+        } finally {
+          finish.resolve(429);
+          assert.equal(await inFlight, true);
+        }
+        const blocked = await read();
+        assert.equal(blocked.consecutive_failures, 2);
+        assert.equal(blocked.auto_disabled, true);
+        assert.ok(blocked.disabled_at);
+        await retryNow();
+        assert.equal(await drainOne(204), false);
+        const pending = () => db.query('SELECT 1 FROM webhook_deliveries WHERE endpoint_id = $1 AND delivered_at IS NULL', [filtered.id]);
+        const pendingBefore = (await pending()).rowCount;
+        await enqueue();
+        assert.equal((await pending()).rowCount, pendingBefore);
+
+        const alerts = async (cookie: string) => (await (await request('/dashboard/v1/notifications?limit=100', { cookie })).json())
+          .items.filter((row: { event_type: string }) => row.event_type === 'webhook.auto_disabled');
+        assert.equal((await alerts(a.cookie)).length, 1);
+        assert.equal((await alerts(a.cookie))[0].target_id, filtered.id);
+        assert.deepEqual(await alerts(b.cookie), []);
+        assert.deepEqual(await alerts(viewer.cookie), []);
+        assert.equal((await enable(b.cookie)).status, 404);
+        assert.equal((await enable(viewer.cookie)).status, 403);
+        const enabled = await enable(a.cookie);
+        assert.equal(enabled.status, 200);
+        const restored = await enabled.json();
+        assert.equal(restored.consecutive_failures, 0);
+        assert.equal(restored.disabled_at, null);
+        assert.equal(restored.auto_disabled, false);
+        assert.equal(await drainOne(204), true);
+        assert.equal((await pending()).rowCount, pendingBefore! - 1);
+        const history = await db.query(`SELECT action, actor_kind FROM audit_log WHERE target_id = $1
+          AND action IN ('webhook.failure_limit_updated','webhook.auto_disabled','webhook.re_enabled') ORDER BY id`, [filtered.id]);
+        assert.deepEqual(history.rows, [
+          { action: 'webhook.failure_limit_updated', actor_kind: 'user' },
+          { action: 'webhook.auto_disabled', actor_kind: 'system' },
+          { action: 'webhook.re_enabled', actor_kind: 'user' },
+        ]);
+        assert.equal((await request(root, { cookie: a.cookie, method: 'DELETE' })).status, 204);
+        assert.equal((await enable(a.cookie)).status, 404);
+      });
     });
     await t.test('request logs use route templates and are isolated by merchant', async () => {
       const response = await request(`/api/v1/customers/${customer.id}?secret=not-logged`, { key: aKey.key });

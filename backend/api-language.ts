@@ -121,6 +121,7 @@ export const apiPortuguese: Readonly<Record<string, string>> = {
   'Promotion code unavailable': 'Código promocional indisponível.',
   'Settlement currency is locked': 'A moeda de liquidação não pode mais ser alterada.',
   'Invalid webhook event types': 'Tipos de evento de webhook inválidos.',
+  'Invalid webhook failure limit': 'Limite de falhas consecutivas de webhook inválido.',
   'Invalid webhook secret overlap': 'Período de sobreposição de segredos inválido.',
   'Webhook secret overlap is still active': 'O período de sobreposição de segredos ainda está ativo.',
   'Invalid review outcome': 'Resultado da análise inválido.',

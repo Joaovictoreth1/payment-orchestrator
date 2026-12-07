@@ -21,6 +21,8 @@ export function endpointUrl(value: string) {
 }
 
 export const eventTypePattern = '^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$';
+export const webhookFailureLimit = { minimum: 1, maximum: 100, default: 10 };
+export const webhookEndpointFields = 'id, url, created_at, disabled_at, event_types, previous_secret_until, failure_limit, consecutive_failures, auto_disabled';
 const eventType = new RegExp(eventTypePattern);
 
 export function validEventTypes(value: unknown): value is string[] {
@@ -32,7 +34,7 @@ export async function registerEndpoint(db: PoolClient, merchant: string, url: UR
   const secret = token('whsec_');
   const { rows } = await db.query(
     `INSERT INTO webhook_endpoints (id, merchant_id, url, secret_ciphertext, event_types)
-      VALUES ($1, $2, $3, $4, $5) RETURNING id, url, created_at, event_types`,
+      VALUES ($1, $2, $3, $4, $5) RETURNING ${webhookEndpointFields}`,
     [randomUUID(), merchant, url.href, encrypt(secret, key), types],
   );
   return { ...rows[0], secret };
@@ -41,8 +43,24 @@ export async function registerEndpoint(db: PoolClient, merchant: string, url: UR
 export async function updateEndpointFilters(client: PoolClient, merchant: string, id: string, types: string[], actor: Actor) {
   const { rows: [endpoint] } = await client.query(`UPDATE webhook_endpoints SET event_types = $3
     WHERE merchant_id = $1 AND id = $2 AND disabled_at IS NULL
-    RETURNING id, url, created_at, disabled_at, event_types, previous_secret_until`, [merchant, id, types]);
+    RETURNING ${webhookEndpointFields}`, [merchant, id, types]);
   if (endpoint) await audit(client, merchant, actor, 'webhook.filters_updated', id);
+  return endpoint;
+}
+
+export async function configureFailureLimit(client: PoolClient, merchant: string, id: string, limit: number, actor: Actor) {
+  const { rows: [endpoint] } = await client.query(`UPDATE webhook_endpoints SET failure_limit = $3
+    WHERE merchant_id = $1 AND id = $2 AND (disabled_at IS NULL OR auto_disabled)
+    RETURNING ${webhookEndpointFields}`, [merchant, id, limit]);
+  if (endpoint) await audit(client, merchant, actor, 'webhook.failure_limit_updated', id);
+  return endpoint;
+}
+
+export async function enableEndpoint(client: PoolClient, merchant: string, id: string, actor: Actor) {
+  const { rows: [endpoint] } = await client.query(`UPDATE webhook_endpoints
+    SET disabled_at = NULL, auto_disabled = false, consecutive_failures = 0
+    WHERE merchant_id = $1 AND id = $2 AND auto_disabled RETURNING ${webhookEndpointFields}`, [merchant, id]);
+  if (endpoint) await audit(client, merchant, actor, 'webhook.re_enabled', id);
   return endpoint;
 }
 
@@ -209,13 +227,13 @@ export async function deliverOne(db: Pool, key: Buffer, send = sendDelivery) {
   return await transaction(db, async (client) => {
     const { rows } = await client.query<{
       id: string; url: string; secret_ciphertext: string; payload: string; attempts: number; charge_id: string | null; merchant_id: string;
-      previous_secret_ciphertext: string | null;
+      endpoint_id: string; previous_secret_ciphertext: string | null;
     }>(`
-      SELECT d.id, e.url, e.secret_ciphertext, d.payload, d.attempts, d.charge_id, e.merchant_id,
+      SELECT d.id, e.id AS endpoint_id, e.url, e.secret_ciphertext, d.payload, d.attempts, d.charge_id, e.merchant_id,
         CASE WHEN e.previous_secret_until > clock_timestamp() THEN e.previous_secret_ciphertext END AS previous_secret_ciphertext
       FROM webhook_deliveries d JOIN webhook_endpoints e ON e.id = d.endpoint_id
       WHERE e.disabled_at IS NULL AND d.delivered_at IS NULL AND d.attempts < 6 AND d.next_attempt_at <= now()
-      ORDER BY d.next_attempt_at, d.id LIMIT 1 FOR UPDATE OF d SKIP LOCKED`);
+      ORDER BY d.next_attempt_at, d.id LIMIT 1 FOR NO KEY UPDATE OF e SKIP LOCKED FOR UPDATE OF d SKIP LOCKED`);
     const job = rows[0];
     if (!job) return false;
     let status: number | null = null;
@@ -235,6 +253,17 @@ export async function deliverOne(db: Pool, key: Buffer, send = sendDelivery) {
       delivered_at = CASE WHEN $2::text IS NULL THEN now() END,
       next_attempt_at = now() + $4 * interval '1 second' WHERE id = $1`,
     [job.id, error, status, 2 ** job.attempts * 15]);
+    const { rows: [endpoint] } = await client.query<{ auto_disabled: boolean }>(`
+      UPDATE webhook_endpoints SET
+        consecutive_failures = CASE WHEN $3 THEN consecutive_failures + 1 ELSE 0 END,
+        auto_disabled = $3 AND consecutive_failures + 1 >= failure_limit,
+        disabled_at = CASE WHEN $3 AND consecutive_failures + 1 >= failure_limit THEN clock_timestamp() END
+      WHERE merchant_id = $1 AND id = $2 AND ($3 OR consecutive_failures > 0) RETURNING auto_disabled`,
+    [job.merchant_id, job.endpoint_id, error !== null]);
+    if (endpoint?.auto_disabled) {
+      await audit(client, job.merchant_id, { kind: 'system', id: job.merchant_id, ip: null }, 'webhook.auto_disabled', job.endpoint_id);
+      await notifyMembers(client, job.merchant_id, randomUUID(), 'webhook.auto_disabled', job.endpoint_id);
+    }
     if (job.charge_id) await recordEvent(client, job.merchant_id, job.charge_id, error ? 'webhook_failed' : 'webhook_delivered',
       { delivery_id: job.id, attempt: job.attempts + 1, http_status: status });
     return true;

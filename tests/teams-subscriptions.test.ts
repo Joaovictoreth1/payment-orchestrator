@@ -79,6 +79,7 @@ test('the served OpenAPI 3.1 document covers every registered public method and 
       'POST /dashboard/v1/sandbox-bank-accounts',
       'POST /dashboard/v1/sandbox-onboarding',
       'POST /dashboard/v1/saved-views',
+      'POST /dashboard/v1/webhook-endpoints/{id}/re-enable',
       'POST /dashboard/v1/webhook-endpoints/{id}/rotate-secret',
       'POST /dashboard/v1/webhook-endpoints/{id}/test',
       'PUT /dashboard/v1/api-keys/{id}/ip-allowlist',
@@ -92,6 +93,7 @@ test('the served OpenAPI 3.1 document covers every registered public method and 
       'PUT /dashboard/v1/sandbox-onboarding',
       'PUT /dashboard/v1/sandbox-payout-schedule',
       'PUT /dashboard/v1/settlement-settings',
+      'PUT /dashboard/v1/webhook-endpoints/{id}/failure-limit',
       'PUT /dashboard/v1/webhook-endpoints/{id}/filters',
     ]);
     for (const [path, operations] of Object.entries(spec.paths)) {

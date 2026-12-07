@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { message } from './dashboard-language.ts';
 import { dateTime, Pager } from './dashboard-payments.jsx';
 
-export function Notifications({ data, busy, onSave, onRead }) {
+export function Notifications({ data, busy, onSave, onRead, onWebhooks }) {
   const [unread, setUnread] = useState(false);
   const [index, setIndex] = useState(0);
   const rows = unread ? data.items.filter((row) => !row.read_at) : data.items;
@@ -28,7 +28,9 @@ export function Notifications({ data, busy, onSave, onRead }) {
         {message('Unread only')}</label></div>
       {data.truncated && <p>{message('Showing the 1,000 most recent notifications.')}</p>}
       {rows.length ? <ul className="integration-list">{rows.slice(page * 10, page * 10 + 10).map((row) => <li key={row.id}>
-        <div><strong>{row.event_type}</strong><small>{dateTime(row.created_at)}</small><small><code>{row.target_id}</code></small></div>
+        <div><strong>{row.event_type === 'webhook.auto_disabled' ? message('Webhook endpoint automatically disabled') : row.event_type}</strong>
+          <small>{dateTime(row.created_at)}</small><small><code>{row.target_id}</code></small></div>
+        {row.event_type === 'webhook.auto_disabled' && <button className="secondary" onClick={onWebhooks}>{message('View webhook endpoints')}</button>}
         {row.read_at ? <span className="pill">{message('Already read')}</span> : (
           <button className="secondary" disabled={busy} onClick={() => onRead(row.id)}>{message('Mark as read')}</button>
         )}

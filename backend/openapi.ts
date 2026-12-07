@@ -10,10 +10,11 @@ import { batchChargeLimit } from './charge-batches.ts';
 import { metadataValueLimit, tagLimit, tagPattern } from './record-metadata.ts';
 import { cardFixtures } from './saved-cards.ts';
 import { savedChargeMethods, savedChargeSorts, savedChargeStatuses, savedCustomerSorts, savedCustomerStatuses, savedViewScreens } from './saved-views.ts';
-import { eventTypePattern } from './webhooks.ts';
+import { eventTypePattern, webhookFailureLimit } from './webhooks.ts';
 
 const amount = { type: 'integer', minimum: 1, maximum: 100_000_000 };
 const dunningHours = { type: 'integer', minimum: 1, maximum: maxDunningHours };
+const failureLimit = { type: 'integer', ...webhookFailureLimit };
 const emailTemplateFields = {
   subject: { type: 'string', minLength: 1, maxLength: billingEmailLimits.subject },
   intro: { type: 'string', maxLength: billingEmailLimits.intro },
@@ -129,7 +130,9 @@ const schemas = {
   SettlementSettings: shape({ currency: { enum: catalogCurrencies }, locked: { type: 'boolean' } }),
   HostedInvoice: shape({ charge_id: id, due_at: timestamp, reminder_queued_at: nullable(timestamp), url: text }),
   WebhookEndpoint: shape({ id, url: { ...text, format: 'uri' }, created_at: timestamp, disabled_at: nullable(timestamp),
-    event_types: eventTypes, previous_secret_until: nullable(timestamp) }),
+    event_types: eventTypes, previous_secret_until: nullable(timestamp), failure_limit: failureLimit,
+    consecutive_failures: { type: 'integer', minimum: 0 }, auto_disabled: { type: 'boolean' },
+  }, ['id', 'url', 'created_at', 'disabled_at', 'event_types', 'previous_secret_until', 'failure_limit', 'consecutive_failures', 'auto_disabled']),
   WebhookTestResult: shape({ id, status: nullable({ type: 'integer' }), body: { ...text, maxLength: 2048 },
     truncated: { type: 'boolean' } }, ['id', 'status', 'body', 'truncated']),
   ApiKeyUsageDay: shape({ day: { ...text, format: 'date' }, requests: { type: 'integer' }, errors: { type: 'integer' } },
@@ -487,6 +490,13 @@ export function openApi() {
   paths['/dashboard/v1/webhook-endpoints/{id}/filters'] = {
     put: dashboardOperation('Configurar tipos de evento do endpoint', 200, ref('WebhookEndpoint'), [customerId, merchantId],
       shape({ event_types: eventTypes }, ['event_types'])),
+  };
+  paths['/dashboard/v1/webhook-endpoints/{id}/failure-limit'] = {
+    put: dashboardOperation('Configurar limite de falhas consecutivas', 200, ref('WebhookEndpoint'), [customerId, merchantId],
+      shape({ failure_limit: failureLimit }, ['failure_limit'])),
+  };
+  paths['/dashboard/v1/webhook-endpoints/{id}/re-enable'] = {
+    post: dashboardOperation('Reativar um endpoint desativado automaticamente', 200, ref('WebhookEndpoint'), [customerId, merchantId]),
   };
   paths['/dashboard/v1/webhook-endpoints/{id}/rotate-secret'] = {
     post: dashboardOperation('Rotacionar segredo de assinatura', 200, shape({ id, secret: text, previous_secret_until: timestamp }),

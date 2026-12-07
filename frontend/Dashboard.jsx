@@ -432,11 +432,15 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
             navigate((current) => ({ ...current, filters: { ...emptyFilters, ...saved }, page: 0 }), true);
           }) : null,
         })}
-        {data && ['api-keys', 'webhook-endpoints'].includes(screen) && createElement(Integrations, { data, screen,
+        {data && ['api-keys', 'webhook-endpoints'].includes(screen) && createElement(Integrations, { data, screen, busy,
           onUsage: canWrite ? (row) => show({ kind: 'key-usage', title: message('API key usage'), row }) : null,
           onNetworks: canWrite ? (row) => show({ kind: 'key-networks', title: message('API key IP allowlist'), row }) : null,
           onWebhookTest: canWrite ? (row) => show({ kind: 'webhook-test', title: message('Webhook test console'), row }) : null,
           onWebhookSettings: canWrite ? (row) => show({ kind: 'webhook-settings', title: message('Webhook settings'), row }) : null,
+          onReEnable: canWrite ? (row) => run(async () => {
+            await write(`webhook-endpoints/${row.id}/re-enable`, { method: 'POST' });
+            reload(); notify(message('Webhook endpoint re-enabled.'));
+          }) : null,
           onCreate: canWrite ? () => show({ kind: 'integration', title: keys ? message('New API key') : message('New endpoint') }) : null,
           onRemove: canWrite ? (row) => show({ kind: 'confirm', title: keys ? message('Revoke key?') : message('Disable endpoint?'), row }) : null, onDeliveries: () => go('webhook-deliveries') })}
         {data && screen === 'webhook-deliveries' && createElement(Deliveries, { data, busy, open: (row) => show({ kind: 'payload', title: message('Delivery payload'), row }),
@@ -571,7 +575,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
             notify(message('Sandbox clock advanced.'));
           }) : null} />
         </>}
-        {data && screen === 'notifications' && createElement(Notifications, { data, busy,
+        {data && screen === 'notifications' && createElement(Notifications, { data, busy, onWebhooks: () => go('webhook-endpoints'),
           onSave: (settings) => run(async () => {
             await write('notification-preferences', { method: 'PUT', data: settings });
             reload();
@@ -744,6 +748,19 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
       activeModal.kind === 'webhook-settings' && <>
         <form className="stack" onSubmit={(event) => {
           event.preventDefault();
+          const failure_limit = Number(new FormData(event.currentTarget).get('failure_limit'));
+          void run(async () => {
+            await write(`webhook-endpoints/${modal.row.id}/failure-limit`, { method: 'PUT', data: { failure_limit } });
+            show(null); reload(); notify(message('Webhook failure limit saved.'));
+          });
+        }}>
+          <label>{message('Consecutive failure limit')}<input name="failure_limit" type="number" min="1" max="100"
+            defaultValue={modal.row.failure_limit} required /></label>
+          <small>{message('A successful delivery resets the count. Test samples do not count.')}</small>
+          <button className="secondary" disabled={busy}>{message('Save failure limit')}</button>
+        </form>
+        {!modal.row.disabled_at && <><form className="stack" onSubmit={(event) => {
+          event.preventDefault();
           const types = new FormData(event.currentTarget).get('types').trim().split(/\s+/).filter(Boolean);
           void run(async () => {
             await write(`webhook-endpoints/${modal.row.id}/filters`, { method: 'PUT', data: { event_types: types } });
@@ -766,7 +783,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
         }}>
           <label>{message('Secret overlap (seconds)')}<input name="overlap" type="number" min="60" max="86400" defaultValue="3600" required /></label>
           <button className="secondary" disabled={busy}>{message('Rotate signing secret')}</button>
-        </form>
+        </form></>}
       </>,
       activeModal.kind === 'integration' && <form className="stack" onSubmit={submitIntegration}>
         {keys ? <><label>{message('Key name')}<input name="name" required maxLength={80} /></label>

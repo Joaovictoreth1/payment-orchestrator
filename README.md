@@ -496,6 +496,24 @@ linhas. Desativar o agendamento preserva os arquivos já gerados.
 
 Na tela **Entregas**, **Reenviar** agenda uma nova entrega para um endpoint ativo, sem alterar a original. O evento mantém o ID e o corpo e recebe uma nova assinatura no envio. A rota `POST /dashboard/v1/webhook-deliveries/:id/resend` exige sessão do painel (não aceita chave de API) e permite até 10 novos reenvios por minuto por lojista. Se já houver um reenvio pendente para o mesmo evento e endpoint, a rota retorna esse reenvio com `200` em vez de criar outro com `201`.
 
+Em **Webhooks → Configurações do webhook**, administradores e proprietários
+podem ajustar o limite por endpoint (1–100; padrão: 10). Cada tentativa de
+entrega sem resposta 2xx conta como falha, incluindo novas tentativas do
+mesmo evento. Uma resposta 2xx zera a contagem; amostras do console não
+contam. Ao atingir o limite, o endpoint para de receber eventos e
+tentativas. O painel registra `webhook.auto_disabled` na auditoria e
+exibe um alerta no Centro de notificações para administradores e
+proprietários.
+
+Após corrigir o destino, use **Reativar endpoint** para zerar a contagem
+e retomar as entregas pendentes ainda elegíveis. Eventos gerados enquanto
+o endpoint estava desativado não são enfileirados para ele. Endpoints
+desativados manualmente não podem ser reativados por esse controle.
+O SDK expõe o limite, a contagem e o indicador de desativação automática
+em `webhookEndpoints.list()`. As alterações são exclusivas da sessão do
+painel: `PUT /dashboard/v1/webhook-endpoints/:id/failure-limit` e
+`POST /dashboard/v1/webhook-endpoints/:id/re-enable`.
+
 Em **Comece aqui**, copie exemplos de criação de cobrança com curl, Node.js e Python e de verificação de HMAC sobre o corpo bruto. Os exemplos usam `sk_test_...`, nunca uma chave real.
 
 ### Ações em lote na lista de cobranças
