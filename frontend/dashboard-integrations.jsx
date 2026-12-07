@@ -83,7 +83,7 @@ export function ApiKeyUsage({ id }) {
   </div>;
 }
 
-export function Integrations({ screen, data, onCreate, onRemove, onDeliveries, onUsage, onWebhookSettings, onNetworks }) {
+export function Integrations({ screen, data, onCreate, onRemove, onDeliveries, onUsage, onWebhookSettings, onNetworks, onWebhookTest }) {
   const keys = screen === 'api-keys';
   return <section className="panel records">
     <div className="section-header"><div><h2>{keys ? message('Test keys') : message('Registered destinations')}</h2>
@@ -105,6 +105,7 @@ export function Integrations({ screen, data, onCreate, onRemove, onDeliveries, o
           {keys && onUsage && <button className="secondary" onClick={() => onUsage(row)}>{message('View key usage')}</button>}
           {keys && onNetworks && !inactive && <button className="secondary" onClick={() => onNetworks(row)}>{message('Edit IP allowlist')}</button>}
           {!keys && onWebhookSettings && !inactive && <button className="secondary" onClick={() => onWebhookSettings(row)}>{message('Webhook settings')}</button>}
+          {!keys && onWebhookTest && !inactive && <button className="secondary" onClick={() => onWebhookTest(row)}>{message('Test webhook')}</button>}
           {onRemove && !inactive && <button className="secondary" onClick={() => onRemove(row)}>{keys ? message('Revoke') : message('Disable')}</button>}
         </div></li>;
     })}</ul> : <p className="empty">{keys ? message('No keys yet.') : message('No endpoints yet.')}</p>}

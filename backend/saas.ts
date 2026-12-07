@@ -51,7 +51,7 @@ import { acceptInvite, audit, changeMember, createInvite, type Actor } from './t
 import { advanceClock, readClock } from './test-clock.ts';
 import { confirmTotp, startTotp, verifyTotp } from './totp.ts';
 import { clientIp, type parseTrustProxy } from './trusted-proxy.ts';
-import { endpointUrl, registerEndpoint, resendDelivery, rotateEndpointSecret, updateEndpointFilters, validEventTypes } from './webhooks.ts';
+import { endpointUrl, registerEndpoint, resendDelivery, rotateEndpointSecret, testEndpoint, updateEndpointFilters, validEventTypes } from './webhooks.ts';
 
 type Options = {
   db: Pool; providers: Providers; baseUrl: string; encryptionKey: Buffer;
@@ -60,6 +60,7 @@ type Options = {
   metrics?: ReturnType<typeof createMetrics>; metricsToken?: string;
   trustProxy?: ReturnType<typeof parseTrustProxy>;
   rateLimitStore?: 'memory' | 'postgres';
+  sendWebhookSample?: Parameters<typeof testEndpoint>[8];
 };
 
 class ApiError extends Error {
@@ -230,7 +231,7 @@ function checkout(res: ServerResponse, charge: Charge, brand: Awaited<ReturnType
 }
 
 export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashboardDir, mercado, mercadoSecret, log,
-  metrics = createMetrics(), metricsToken, trustProxy, rateLimitStore = 'memory' }: Options) {
+  metrics = createMetrics(), metricsToken, trustProxy, rateLimitStore = 'memory', sendWebhookSample }: Options) {
   const secure = new URL(baseUrl).protocol === 'https:' ? '; Secure' : '';
   const cookie = (value: string, maxAge: number) => `payment_session=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure}`;
   const limit = (scope: string, quota: number) => rateLimitStore === 'postgres' ? databaseLimiter(db, scope, quota) : limiter(quota);
@@ -1290,7 +1291,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     const integrationAction = dashboard && id && rest.length === 1 && (
       (collection === 'api-keys' && method === 'PUT' && rest[0] === 'ip-allowlist')
       || (collection === 'webhook-endpoints' && ((method === 'PUT' && rest[0] === 'filters')
-        || (method === 'POST' && rest[0] === 'rotate-secret'))));
+        || (method === 'POST' && (rest[0] === 'rotate-secret' || rest[0] === 'test')))));
     if (rest.length && !integrationAction) {
       throw new ApiError(404, 'Not found');
     }
@@ -1547,6 +1548,19 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     }
 
     if (collection === 'webhook-endpoints') {
+      if (dashboard && id && method === 'POST' && rest[0] === 'test') {
+        const key = req.headers['idempotency-key'];
+        if (typeof key !== 'string' || !/^[\w.:-]{1,128}$/.test(key)) throw new ApiError(400, 'Valid Idempotency-Key required');
+        const { event_type: event } = await json(req, ['event_type']);
+        const types = [event];
+        if (!validEventTypes(types)) throw new ApiError(400, 'Invalid webhook event types');
+        const result = await testEndpoint(db, merchant, id, types[0], key, actor, encryptionKey,
+          (client) => requireIntegrationWriter(client, merchant, actor.id), sendWebhookSample);
+        if (result.error === 'missing') throw new ApiError(404, 'Not found');
+        if (result.error === 'conflict') throw new ApiError(409, 'Idempotency key already used with another request');
+        if (result.error === 'rate') throw limited();
+        return send(res, 200, result.item);
+      }
       if (method === 'GET' && !id) {
         const { rows } = await db.query(`SELECT id, url, created_at, disabled_at, event_types, previous_secret_until
           FROM webhook_endpoints WHERE merchant_id = $1 ORDER BY created_at DESC`, [merchant]);

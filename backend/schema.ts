@@ -1025,4 +1025,13 @@ export const migrations = [
   ALTER TABLE api_keys ADD COLUMN ip_allowlist cidr[] NOT NULL DEFAULT '{}',
     ADD CHECK (cardinality(ip_allowlist) <= 20 AND array_position(ip_allowlist, NULL) IS NULL);
   ` },
+  { version: 1045, sql: `
+  CREATE TABLE webhook_test_requests (
+    merchant_id uuid NOT NULL REFERENCES merchants ON DELETE CASCADE,
+    request_key text NOT NULL, endpoint_id uuid NOT NULL REFERENCES webhook_endpoints ON DELETE CASCADE,
+    event_type text NOT NULL, result jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (merchant_id, request_key)
+  );
+  CREATE INDEX webhook_test_requests_recent ON webhook_test_requests (merchant_id, created_at DESC);
+  ` },
 ];

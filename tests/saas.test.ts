@@ -104,9 +104,10 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
     reconcileRefund: adapter.reconcileRefund.bind(adapter),
   };
   const origin = 'http://127.0.0.1';
-  const launch = async (pool = db, trustProxy?: ReturnType<typeof parseTrustProxy>) => {
+  const launch = async (pool = db, trustProxy?: ReturnType<typeof parseTrustProxy>,
+    sendWebhookSample?: Parameters<typeof createSaasServer>[0]['sendWebhookSample']) => {
     const server = createSaasServer({
-      db: pool, encryptionKey, providers: { sandbox: sandbox(origin, encryptionKey), mercado_pago: remote }, baseUrl: origin, trustProxy,
+      db: pool, encryptionKey, providers: { sandbox: sandbox(origin, encryptionKey), mercado_pago: remote }, baseUrl: origin, trustProxy, sendWebhookSample,
     });
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
@@ -968,6 +969,41 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
       const updates = await Promise.all([rotate(a.cookie), rotate(a.cookie)]);
       assert.deepEqual(updates.map((response) => response.status).sort(), [200, 409]);
       const rotation = await updates.find((response) => response.ok)!.json();
+      let outgoing = 0;
+      const sampleServer = await launch(db, undefined, async (url, payload, signature, previous) => {
+        outgoing++;
+        assert.equal(url, 'https://example.com/filtered');
+        const sample = JSON.parse(payload);
+        assert.equal(sample.type, 'custom.sandbox_sample');
+        assert.equal(sample.test, true);
+        assert.deepEqual(Object.keys(sample.data).sort(), ['id', 'sandbox']);
+        const timestamp = Number(signature.split(',')[0].slice(2));
+        assert.equal(signDelivery(rotation.secret, timestamp, payload), signature);
+        assert.equal(signDelivery(filtered.secret, timestamp, payload), previous);
+        return { status: 418, body: '<test>', truncated: true };
+      });
+      try {
+        const testKey = randomUUID();
+        const sample = (cookie: string, idempotency = testKey, event_type = 'custom.sandbox_sample') =>
+          request(root + '/test', { cookie, body: { event_type }, idempotency }, sampleServer.base);
+        assert.equal((await sample(b.cookie)).status, 404);
+        assert.equal((await sample(viewer.cookie)).status, 403);
+        assert.equal((await sample(a.cookie, testKey, 'charge.*')).status, 400);
+        const first = await sample(a.cookie);
+        assert.equal(first.status, 200);
+        const result = await first.json();
+        assert.deepEqual(result, { id: result.id, status: 418, body: '<test>', truncated: true });
+        assert.deepEqual(await (await sample(a.cookie)).json(), result);
+        assert.equal((await sample(a.cookie, testKey, 'charge.created')).status, 409);
+        for (let i = 0; i < 4; i++) assert.equal((await sample(a.cookie, randomUUID())).status, 200);
+        assert.equal((await sample(a.cookie, randomUUID())).status, 429);
+        assert.equal(outgoing, 5);
+        assert.equal((await db.query("SELECT 1 FROM audit_log WHERE action = 'webhook.test_sent' AND target_id = $1",
+          [filtered.id])).rowCount, 5);
+        assert.equal((await db.query('SELECT 1 FROM webhook_deliveries WHERE endpoint_id = $1', [filtered.id])).rowCount, 0);
+      } finally {
+        await sampleServer.close();
+      }
       assert.notEqual(rotation.secret, filtered.secret);
       const first = await (await create(aKey.key, randomUUID())).json();
       await getCheckout(first.checkout_url, 'approved');

@@ -224,6 +224,23 @@ exigem proprietário e são auditadas. O SDK permite saques manuais com
 
 Em **Saldo e extrato → Relatórios por e-mail**, proprietários e administradores podem habilitar um resumo semanal (segunda-feira) ou mensal, à meia-noite UTC. O e-mail contém totais do extrato por tipo e receita líquida de reembolsos por método do período calendário encerrado, sem dados de pagadores. O destinatário é o e-mail do cadastro do lojista. O outbox recebe no máximo um relatório por lojista, frequência e período; após indisponibilidade o worker retoma períodos atrasados. É desativado por padrão e depende da configuração SMTP para entrega.
 
+### Console de testes de webhook
+
+Proprietários e administradores podem enviar um evento de exemplo assinado
+para um endpoint ativo em **Webhooks → Testar webhook**. Informe qualquer tipo
+de evento com segmentos separados por pontos, como `charge.approved`.
+O teste ignora o filtro de eventos, leva `X-Payment-Test: true`, usa apenas
+IDs fictícios e não cria cobranças, notificações ou entregas reais.
+
+O console mostra o status HTTP e até 2 KiB do corpo como texto, ou uma indicação
+de falha de conexão. O transporte usa as mesmas restrições de HTTPS público e
+não segue redirecionamentos. Há até cinco envios por minuto por loja. A rota
+de painel `POST /dashboard/v1/webhook-endpoints/{id}/test` exige
+`Idempotency-Key`; repetir a chave e o mesmo pedido retorna o resultado
+registrado sem reenviar. O resultado (incluindo a prévia) fica armazenado
+para essa repetição. A auditoria registra `webhook.test_sent`, e o SDK
+expõe o tipo `Schemas['WebhookTestResult']`.
+
 ### Redes permitidas para chaves de API
 
 Em **Chaves de API**, configure ou edite até 20 redes IPv4 ou IPv6 no formato

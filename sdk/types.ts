@@ -13,6 +13,7 @@ export interface Schemas {
   SettlementSettings: { currency: "BRL" | "USD" | "EUR"; locked: boolean };
   HostedInvoice: { charge_id: string; due_at: string; reminder_queued_at: string | null; url: string };
   WebhookEndpoint: { id: string; url: string; created_at: string; disabled_at: string | null; event_types: Array<string>; previous_secret_until: string | null };
+  WebhookTestResult: { id: string; status: number | null; body: string; truncated: boolean };
   ApiKeyUsageDay: { day: string; requests: number; errors: number };
   ApiKeyIpAllowlist: { id: string; ip_allowlist: Array<string> };
   TeamActivity: { id: string; action: string; actor_id: string; actor_email: string | null; target_id: string; created_at: string };

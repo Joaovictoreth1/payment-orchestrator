@@ -424,6 +424,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
         {data && ['api-keys', 'webhook-endpoints'].includes(screen) && createElement(Integrations, { data, screen,
           onUsage: canWrite ? (row) => show({ kind: 'key-usage', title: message('API key usage'), row }) : null,
           onNetworks: canWrite ? (row) => show({ kind: 'key-networks', title: message('API key IP allowlist'), row }) : null,
+          onWebhookTest: canWrite ? (row) => show({ kind: 'webhook-test', title: message('Webhook test console'), row }) : null,
           onWebhookSettings: canWrite ? (row) => show({ kind: 'webhook-settings', title: message('Webhook settings'), row }) : null,
           onCreate: canWrite ? () => show({ kind: 'integration', title: keys ? message('New API key') : message('New endpoint') }) : null,
           onRemove: canWrite ? (row) => show({ kind: 'confirm', title: keys ? message('Revoke key?') : message('Disable endpoint?'), row }) : null, onDeliveries: () => go('webhook-deliveries') })}
@@ -648,6 +649,25 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
         <label>{message('Document (optional)')}<input name="document" maxLength={40} /></label>
         <button className="primary" disabled={busy}>{message('Add customer')}</button></form>,
       activeModal.kind === 'payload' && createElement(Payload, { row: modal.row, copy }),
+      activeModal.kind === 'webhook-test' && <form className="stack" onSubmit={(event) => {
+        event.preventDefault();
+        const event_type = new FormData(event.currentTarget).get('event_type').trim();
+        void run(async () => {
+          const result = await write(`webhook-endpoints/${modal.row.id}/test`, {
+            method: 'POST', key: crypto.randomUUID(), data: { event_type },
+          });
+          setModal((current) => current === modal ? { ...current, result } : current);
+        });
+      }}>
+        <p>{message('Send a signed sample without using real payment data or changing the endpoint filters.')}</p>
+        <label>{message('Sample event type')}<input name="event_type" defaultValue="charge.created" maxLength={80} required /></label>
+        <button className="primary" disabled={busy}>{message('Send sample event')}</button>
+        {modal.result && <div role="status">
+          <p>{modal.result.status === null ? message('Connection, DNS, or TLS failure') : `HTTP ${modal.result.status}`}</p>
+          {modal.result.body && <pre className="secret">{modal.result.body}</pre>}
+          {modal.result.truncated && <p>{message('Response preview truncated.')}</p>}
+        </div>}
+      </form>,
       activeModal.kind === 'webhook-settings' && <>
         <form className="stack" onSubmit={(event) => {
           event.preventDefault();

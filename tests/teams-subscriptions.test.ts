@@ -76,6 +76,7 @@ test('the served OpenAPI 3.1 document covers every registered public method and 
       'POST /dashboard/v1/sandbox-onboarding',
       'POST /dashboard/v1/saved-views',
       'POST /dashboard/v1/webhook-endpoints/{id}/rotate-secret',
+      'POST /dashboard/v1/webhook-endpoints/{id}/test',
       'PUT /dashboard/v1/api-keys/{id}/ip-allowlist',
       'PUT /dashboard/v1/custom-roles/{id}',
       'PUT /dashboard/v1/customers/{id}/anonymize',

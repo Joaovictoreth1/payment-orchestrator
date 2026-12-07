@@ -105,6 +105,15 @@ export function signDelivery(secret: string, timestamp: number, payload: string)
 }
 
 export async function sendDelivery(target: string, body: string, signature: string, previousSignature?: string): Promise<number> {
+  return (await postDelivery(target, body, signature, previousSignature, false)).status;
+}
+
+function postSample(target: string, body: string, signature: string, previousSignature?: string) {
+  return postDelivery(target, body, signature, previousSignature, true);
+}
+
+async function postDelivery(target: string, body: string, signature: string, previousSignature: string | undefined,
+  sample: boolean): Promise<{ status: number; body: string; truncated: boolean }> {
   const url = endpointUrl(target);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const addresses = await Promise.race([
@@ -127,14 +136,72 @@ export async function sendDelivery(target: string, body: string, signature: stri
       headers: {
         Host: url.hostname, 'Content-Type': 'application/json',
         'Content-Length': Buffer.byteLength(body), 'X-Payment-Signature': signature,
+        ...(sample ? { 'X-Payment-Test': 'true' } : {}),
         ...(previousSignature ? { 'X-Payment-Previous-Signature': previousSignature } : {}),
       },
     }, (res) => {
-      resolve(res.statusCode ?? 0);
-      res.destroy();
+      const status = res.statusCode ?? 0;
+      if (!sample) {
+        resolve({ status, body: '', truncated: false });
+        res.destroy();
+        return;
+      }
+      const chunks: Buffer[] = [];
+      let length = 0;
+      res.on('data', (chunk: Buffer) => {
+        const remaining = 2048 - length;
+        chunks.push(chunk.subarray(0, remaining));
+        length += Math.min(remaining, chunk.length);
+        if (chunk.length > remaining) {
+          resolve({ status, body: Buffer.concat(chunks).toString('utf8').replaceAll('\0', '\uFFFD'), truncated: true });
+          res.destroy();
+        }
+      });
+      res.on('end', () => resolve({ status, body: Buffer.concat(chunks).toString('utf8').replaceAll('\0', '\uFFFD'), truncated: false }));
+      res.on('error', reject);
     });
     req.on('error', reject);
     req.end(body);
+  });
+}
+
+type SampleResult = { id: string; status: number | null; body: string; truncated: boolean };
+
+export async function testEndpoint(db: Pool, merchant: string, endpoint: string, event: string, requestKey: string,
+  actor: Actor, key: Buffer, authorize: (client: PoolClient) => Promise<void>, send = postSample) {
+  return transaction(db, async (client) => {
+    await authorize(client);
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', ['webhook-test:' + merchant]);
+    const { rows: [target] } = await client.query<{
+      url: string; secret_ciphertext: string; previous_secret_ciphertext: string | null;
+    }>(`SELECT url, secret_ciphertext,
+      CASE WHEN previous_secret_until > clock_timestamp() THEN previous_secret_ciphertext END AS previous_secret_ciphertext
+      FROM webhook_endpoints WHERE merchant_id = $1 AND id = $2 AND disabled_at IS NULL FOR SHARE`, [merchant, endpoint]);
+    if (!target) return { error: 'missing' as const };
+    const { rows: [prior] } = await client.query<{ endpoint_id: string; event_type: string; result: SampleResult }>(`
+      SELECT endpoint_id, event_type, result FROM webhook_test_requests
+      WHERE merchant_id = $1 AND request_key = $2`, [merchant, requestKey]);
+    if (prior) return prior.endpoint_id === endpoint && prior.event_type === event
+      ? { item: prior.result } : { error: 'conflict' as const };
+    const { rows: [recent] } = await client.query(`SELECT count(*)::int AS count FROM webhook_test_requests
+      WHERE merchant_id = $1 AND created_at > clock_timestamp() - interval '1 minute'`, [merchant]);
+    if (recent.count >= 5) return { error: 'rate' as const };
+    const stamp = Date.now();
+    const timestamp = Math.floor(stamp / 1000);
+    const id = randomUUID();
+    const payload = JSON.stringify({ id, type: event, created_at: new Date(stamp).toISOString(), test: true,
+      data: { id: randomUUID(), sandbox: true } });
+    const signature = signDelivery(decrypt(target.secret_ciphertext, key), timestamp, payload);
+    const previous = target.previous_secret_ciphertext
+      ? signDelivery(decrypt(target.previous_secret_ciphertext, key), timestamp, payload) : undefined;
+    const result = await send(target.url, payload, signature, previous).then(
+      ({ status, body, truncated }) => ({ id, status, body, truncated }),
+      () => ({ id, status: null, body: '', truncated: false }),
+    );
+    await client.query(`INSERT INTO webhook_test_requests (merchant_id, request_key, endpoint_id, event_type, result)
+      VALUES ($1, $2, $3, $4, $5)`, [merchant, requestKey, endpoint, event, result]);
+    await audit(client, merchant, actor, 'webhook.test_sent', endpoint);
+    return { item: result };
   });
 }
 

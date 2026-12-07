@@ -106,6 +106,8 @@ const schemas = {
   HostedInvoice: shape({ charge_id: id, due_at: timestamp, reminder_queued_at: nullable(timestamp), url: text }),
   WebhookEndpoint: shape({ id, url: { ...text, format: 'uri' }, created_at: timestamp, disabled_at: nullable(timestamp),
     event_types: eventTypes, previous_secret_until: nullable(timestamp) }),
+  WebhookTestResult: shape({ id, status: nullable({ type: 'integer' }), body: { ...text, maxLength: 2048 },
+    truncated: { type: 'boolean' } }, ['id', 'status', 'body', 'truncated']),
   ApiKeyUsageDay: shape({ day: { ...text, format: 'date' }, requests: { type: 'integer' }, errors: { type: 'integer' } },
     ['day', 'requests', 'errors']),
   ApiKeyIpAllowlist: shape({ id, ip_allowlist: keyNetworkList }, ['id', 'ip_allowlist']),
@@ -408,6 +410,11 @@ export function openApi() {
   paths['/dashboard/v1/webhook-endpoints/{id}/rotate-secret'] = {
     post: dashboardOperation('Rotacionar segredo de assinatura', 200, shape({ id, secret: text, previous_secret_until: timestamp }),
       [customerId, merchantId], shape({ overlap_seconds: { type: 'integer', minimum: 60, maximum: 86400 } }, ['overlap_seconds'])),
+  };
+  paths['/dashboard/v1/webhook-endpoints/{id}/test'] = {
+    post: dashboardOperation('Enviar uma amostra assinada ao endpoint e consultar a resposta', 200, ref('WebhookTestResult'),
+      [customerId, merchantId, { name: 'Idempotency-Key', in: 'header', required: true, schema: { ...text, maxLength: 128 } }],
+      shape({ event_type: { ...text, maxLength: 80, pattern: eventTypePattern } }, ['event_type'])),
   };
   const hostedInvoice = dashboardOperation('Gerar link assinado para fatura sandbox', 201, ref('HostedInvoice'), [customerId, merchantId]);
   paths['/dashboard/v1/invoices/{id}/hosted'] = {

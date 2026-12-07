@@ -25,6 +25,17 @@ test('dashboard filters webhook events and rotates the signing secret', async ({
   expect(await dialog.locator('code.secret').textContent()).not.toBe(original);
   await page.keyboard.press('Escape');
   await expect(page.getByText(/Previous secret valid until:/)).toBeVisible();
+  await page.getByRole('button', { name: 'Test webhook' }).click();
+  await dialog.getByLabel('Sample event type').fill('custom.sandbox_sample');
+  await page.route('**/webhook-endpoints/*/test', async (route) => {
+    expect(route.request().postDataJSON()).toEqual({ event_type: 'custom.sandbox_sample' });
+    expect(route.request().headers()['idempotency-key']).toBeTruthy();
+    await route.fulfill({ json: { id: randomUUID(), status: 418, body: '<b>sample preview</b>', truncated: true } });
+  });
+  await dialog.getByRole('button', { name: 'Send sample event' }).click();
+  await expect(dialog.getByText('HTTP 418')).toBeVisible();
+  await expect(dialog.locator('pre')).toHaveText('<b>sample preview</b>');
+  await expect(dialog.getByText('Response preview truncated.')).toBeVisible();
 });
 
 test('dashboard shows team changes and API key usage counts', async ({ page }) => {
