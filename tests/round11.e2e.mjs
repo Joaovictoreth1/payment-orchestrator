@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
 
@@ -52,6 +53,21 @@ test('English dashboard submits a charge after formatting the amount on blur', a
   await expect(page.getByText('Billing paused', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Resume billing' }).click();
   await expect(page.getByText('Billing resumed.', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Payments', exact: true }).click();
+  await page.getByRole('checkbox', { name: 'Select charges on this page' }).check();
+  await expect(page.getByText('1 selected (maximum 20)')).toBeVisible();
+  const exported = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Export selected' }).click();
+  expect(await readFile(await (await exported).path(), 'utf-8')).toContain('2590');
+  await page.getByRole('button', { name: 'Tag selected' }).click();
+  await dialog.getByLabel('Tag', { exact: true }).fill('follow-up');
+  await dialog.getByRole('button', { name: 'Apply tag' }).click();
+  await expect(page.getByText('follow-up', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Refund selected' }).click();
+  await dialog.getByLabel('I confirm these refund requests').check();
+  await dialog.getByRole('button', { name: 'Confirm selected refunds' }).click();
+  await expect(dialog.getByRole('heading', { name: 'Bulk refund results' })).toBeVisible();
+  await expect(dialog.getByText(/Refund awaiting approval/)).toBeVisible();
 });
 
 test('English dashboard search, customer portal revocation and report schedule', async ({ page, request }) => {

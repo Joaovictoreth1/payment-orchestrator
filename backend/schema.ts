@@ -1072,4 +1072,13 @@ export const migrations = [
   ALTER TABLE customers ADD COLUMN tax_id text CHECK (tax_id ~ '^([0-9]{11}|[0-9A-Z]{12}[0-9]{2})$'),
     ADD CHECK (anonymized_at IS NULL OR tax_id IS NULL);
   ` },
+  { version: 1050, sql: `
+  ALTER TABLE charges ADD COLUMN tags text[] NOT NULL DEFAULT '{}',
+    ADD CHECK (cardinality(tags) <= 20 AND array_position(tags, NULL) IS NULL);
+  CREATE TABLE charge_refund_batches (
+    merchant_id uuid NOT NULL REFERENCES merchants ON DELETE CASCADE, id uuid NOT NULL,
+    request_key text NOT NULL, fingerprint text NOT NULL, result jsonb,
+    PRIMARY KEY (merchant_id, id), UNIQUE (merchant_id, request_key)
+  );
+  ` },
 ];

@@ -4,12 +4,16 @@ import { challengeStates } from './checkout-challenge.ts';
 import { teamGrants } from './custom-team-roles.ts';
 import { onboardingSteps } from './onboarding.ts';
 import { refundReasons } from './refunds.ts';
+import { batchChargeLimit, tagLimit, tagPattern } from './charge-batches.ts';
 import { cardFixtures } from './saved-cards.ts';
 import { savedChargeMethods, savedChargeSorts, savedChargeStatuses, savedCustomerSorts, savedCustomerStatuses, savedViewScreens } from './saved-views.ts';
 import { eventTypePattern } from './webhooks.ts';
 
 const amount = { type: 'integer', minimum: 1, maximum: 100_000_000 };
 const id = { type: 'string', format: 'uuid' };
+const chargeIds = { type: 'array', items: id, minItems: 1, maxItems: batchChargeLimit, uniqueItems: true };
+const tag = { type: 'string', pattern: tagPattern };
+const tags = { type: 'array', items: tag, maxItems: tagLimit, uniqueItems: true };
 const text = { type: 'string' };
 const timestamp = { type: 'string', format: 'date-time' };
 const utcDay = { ...text, format: 'date' };
@@ -141,7 +145,7 @@ const schemas = {
     churned_subscriptions: { type: 'integer' }, churn_rate: nullable({ type: 'number', minimum: 0, maximum: 1 }),
     days: { type: 'array', items: ref('RevenueDay') } },
   ['mrr_cents', 'active_subscriptions', 'starting_subscriptions', 'churned_subscriptions', 'churn_rate', 'days']),
-  Charge: shape({ id, ...paymentFields, amount_cents: { ...amount, minimum: 0 }, customer_id: nullable(id), currency: { const: 'BRL' },
+  Charge: shape({ id, ...paymentFields, amount_cents: { ...amount, minimum: 0 }, customer_id: nullable(id), currency: { const: 'BRL' }, tags,
     kind: { enum: ['charge', 'payment_link'] }, status: { enum: statuses },
     checkout_challenge: { enum: challengeStates, description: 'Estado do desafio simulado, quando escolhido no checkout de cartão sandbox.' },
     checkout_url: { ...nullable(text), description: 'Omitido como null para chaves com escopos sem charges:write.' },
@@ -258,6 +262,15 @@ export const publicRoutes: Route[] = [
   { method: 'POST', resource: 'invoices/{id}/hosted', summary: 'Gerar link assinado para fatura sandbox',
     output: ref('HostedInvoice'), codes: [200, 201] },
   { method: 'POST', resource: 'charges/{id}/disputes', summary: 'Simular uma contestação', output: ref('Dispute'), codes: [200, 201] },
+  { method: 'POST', resource: 'charge-batch-tags', summary: 'Adicionar tag às cobranças selecionadas',
+    input: shape({ charge_ids: chargeIds, tag }, ['charge_ids', 'tag']),
+    output: shape({ items: { type: 'array', items: shape({ id, tags }, ['id', 'tags']) } }, ['items']) },
+  { method: 'POST', resource: 'charge-batch-refunds', summary: 'Reembolsar o saldo restante das cobranças selecionadas',
+    input: shape({ charge_ids: chargeIds, confirm: { const: true }, reason: { enum: refundReasons } }, ['charge_ids', 'confirm']),
+    output: shape({ items: { type: 'array', items: { oneOf: [
+      shape({ charge_id: id, refund: ref('Refund') }, ['charge_id', 'refund']),
+      shape({ charge_id: id, error: { enum: ['missing', 'conflict', 'balance', 'unavailable'] } }, ['charge_id', 'error']),
+    ] } } }, ['items']), idempotency: true },
   { method: 'POST', resource: 'disputes/{id}/evidence', summary: 'Enviar evidência textual',
     input: shape({ evidence: { ...text, minLength: 1, maxLength: 2000 } }, ['evidence']), output: ref('Dispute') },
   { method: 'POST', resource: 'disputes/{id}/resolve', summary: 'Simular resolução',
@@ -316,13 +329,13 @@ export function matchPublicRoute(method: string | undefined, resource: string) {
 export function scopeFor(route: Route): ApiScope {
   if (route.resource === 'webhook-endpoints') return 'webhooks:read';
   if (route.method === 'GET') return 'read';
-  if (route.resource.endsWith('/refunds')) return 'refunds:write';
+  if (route.resource.endsWith('/refunds') || route.resource === 'charge-batch-refunds') return 'refunds:write';
   if (route.resource === 'payouts') return 'payouts:write';
   if (route.resource === 'recipients') return 'recipients:write';
   const resource = route.resource.split('/')[0];
   if (resource === 'catalog-products' || resource === 'catalog-prices') return 'catalog:write';
   if (resource === 'disputes' || route.resource.endsWith('/disputes')) return 'disputes:write';
-  if (resource === 'charges' || resource === 'payment-links' || resource === 'checkout-sessions' || resource === 'catalog-payment-links'
+  if (resource === 'charges' || resource === 'charge-batch-tags' || resource === 'payment-links' || resource === 'checkout-sessions' || resource === 'catalog-payment-links'
     || route.resource === 'saved-cards/{id}/charges') return 'charges:write';
   if (resource === 'saved-cards') return 'customers:write';
   if (resource === 'customers') return 'customers:write';

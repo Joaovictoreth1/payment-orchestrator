@@ -498,6 +498,22 @@ Na tela **Entregas**, **Reenviar** agenda uma nova entrega para um endpoint ativ
 
 Em **Comece aqui**, copie exemplos de criação de cobrança com curl, Node.js e Python e de verificação de HMAC sobre o corpo bruto. Os exemplos usam `sk_test_...`, nunca uma chave real.
 
+### Ações em lote na lista de cobranças
+
+Selecione até 20 cobranças, inclusive em páginas diferentes. Use **Exportar
+selecionadas** para baixar somente os registros marcados. Administradores e
+proprietários também podem adicionar uma etiqueta ou confirmar o reembolso
+do saldo restante de cada cobrança. Aprovação por segundo operador, disputas
+e saldos reservados seguem as mesmas regras dos reembolsos individuais.
+
+Os endpoints `POST /api/v1/charge-batch-tags` e
+`POST /api/v1/charge-batch-refunds` recebem `charge_ids` sem duplicatas.
+Etiquetas usam até 32 caracteres ASCII (letras, números, `_` e `-`).
+Reembolsos requerem `confirm: true` e `Idempotency-Key`; a resposta mostra
+um resultado por ID. Consulte o detalhe de cada cobrança para acompanhar
+aprovações e processamento. Chaves precisam de `charges:write` para etiquetas
+ou `refunds:write` para reembolsos.
+
 ### CPF/CNPJ nas faturas
 
 No cadastro, use `tax_id` para CPF ou CNPJ (inclusive CNPJ alfanumérico).

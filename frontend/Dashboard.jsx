@@ -15,7 +15,7 @@ import { Branding, Disputes, Ledger, Recipients } from './dashboard-ledger.jsx';
 import { Notifications } from './dashboard-notifications.jsx';
 import { Overview } from './dashboard-overview.jsx';
 import { Revenue } from './dashboard-revenue.jsx';
-import { PaymentDetails, PaymentForm, Payments, RefundForm } from './dashboard-payments.jsx';
+import { BulkCharges, PaymentDetails, PaymentForm, Payments, RefundForm } from './dashboard-payments.jsx';
 import { Quickstart } from './dashboard-quickstart.jsx';
 import { QuoteBilling } from './dashboard-quote-billing.jsx';
 import { RiskRules } from './dashboard-risk.jsx';
@@ -416,6 +416,8 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
           onCreate: canWrite ? () => createPayment('charges') : null })}
         {data && screen === 'revenue' && createElement(Revenue, { data, language })}
         {data && ['charges', 'payment-links'].includes(screen) && createElement(Payments, { key: screen, data, screen, copy, open: openRecord, onCreate: canWrite ? () => createPayment(screen) : null,
+          onBulk: canWrite && screen === 'charges' ? (action, ids) => show({ kind: 'bulk-charges', action, ids,
+            title: action === 'refunds' ? message('Refund selected') : message('Tag selected') }) : null,
           filters: view.filters, index: view.page,
           onFilter: (key, value) => navigate((current) => current.screen === screen
             ? { ...current, filters: { ...current.filters, [key]: value }, page: 0 } : current),
@@ -588,6 +590,18 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
       error && <p role="alert" className="notice error">{error}</p>,
       activeModal.kind === 'payment' && createElement(PaymentForm, { disabled: busy, onSubmit: submitPayment, customers: data?.customers, recipients: data?.recipients,
         allowCredit: activeModal.resource === 'charges' }),
+      activeModal.kind === 'bulk-charges' && <BulkCharges action={modal.action} ids={modal.ids} busy={busy} result={modal.result}
+        onSubmit={(data) => run(async () => {
+          const fingerprint = JSON.stringify(['bulk', [...modal.ids].sort(), data.reason ?? null]);
+          const key = modal.action === 'refunds' ? retry.current.get(fingerprint) ?? crypto.randomUUID() : undefined;
+          if (key) retry.current.set(fingerprint, key);
+          const result = await write(`charge-batch-${modal.action}`, { method: 'POST', data, key });
+          reload();
+          if (key) {
+            retry.current.delete(fingerprint);
+            setModal({ ...modal, result: result.items });
+          } else { show(null); notify(message('Tag applied.')); }
+        })} />,
       activeModal.kind === 'key-usage' && canWrite && <ApiKeyUsage key={modal.row.id} id={modal.row.id} />,
       activeModal.kind === 'detail' && (selectedDetail?.row ? (screen === 'customers'
         ? createElement(CustomerDetails, { key: selected, row: selectedDetail.row, copy, busy,

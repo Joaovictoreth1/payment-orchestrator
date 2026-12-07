@@ -4,6 +4,7 @@ import { openApi } from '../backend/openapi.ts';
 function type(schema) {
   if (schema.$ref) return `Schemas[${JSON.stringify(schema.$ref.split('/').at(-1))}]`;
   if (schema.anyOf) return schema.anyOf.map(type).join(' | ');
+  if (schema.oneOf) return schema.oneOf.map(type).join(' | ');
   if ('const' in schema) return JSON.stringify(schema.const);
   if (schema.enum) return schema.enum.map((value) => JSON.stringify(value)).join(' | ');
   if (schema.type === 'array') return `Array<${type(schema.items)}>`;
@@ -31,7 +32,7 @@ for (const [name, schema] of Object.entries(spec.components.schemas)) {
 }
 lines.push('}', '', 'export interface Operations {');
 for (const [path, operations] of Object.entries(spec.paths)) {
-  if (!/^\/api\/v1\/(charges|payment-links|refunds|customers|plans|subscriptions|coupons|promotion-codes|catalog-products|catalog-prices|catalog-payment-links|checkout-sessions|saved-cards|quotes|credit-notes)(\/|$)/.test(path)
+  if (!/^\/api\/v1\/(charges|charge-batch-tags|charge-batch-refunds|payment-links|refunds|customers|plans|subscriptions|coupons|promotion-codes|catalog-products|catalog-prices|catalog-payment-links|checkout-sessions|saved-cards|quotes|credit-notes)(\/|$)/.test(path)
     && path !== '/api/v1/invoices/{id}/hosted' && path !== '/api/v1/webhook-endpoints'
     && path !== '/api/v1/sandbox-test-clock' && path !== '/api/v1/sandbox-onboarding' && path !== '/api/v1/payouts'
     && path !== '/api/v1/revenue-recognition' && path !== '/api/v1/revenue-recognition.csv') continue;

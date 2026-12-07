@@ -17,6 +17,7 @@ import { audit, type Actor } from './teams.ts';
 import { queueEvent } from './webhooks.ts';
 
 export type Charge = Payment & {
+  tags: string[];
   merchant_id: string; kind: 'charge' | 'payment_link'; provider: 'sandbox' | 'mercado_pago';
   status: Status | 'partially_refunded' | 'refunded' | 'requires_review' | 'expired'; checkout_url: string | null; provider_id: string | null;
   customer_id: string | null; refunded_cents: number; credit_cents: number;

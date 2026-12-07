@@ -10,6 +10,7 @@ import { archiveCatalog, createPrice, createProduct, isCatalogCurrency, listCata
 import { archiveCatalogLink, catalogLinkResponse, createCatalogLink, listCatalogLinks, publicCatalogLink,
   redeemCatalogLink, validCatalogLink } from './catalog-links.ts';
 import { applyResult, createCharge, publicCharge, reviewCharge, type Charge, type Providers } from './charges.ts';
+import { parseChargeSelection, parseTag, refundChargeBatch, tagChargeBatch } from './charge-batches.ts';
 import { cartTax, checkoutCart, checkoutInput, checkoutResponse, createCheckoutSession, listCheckoutSessions, readCheckoutSession } from './checkout-sessions.ts';
 import { checkoutAction } from './checkout-challenge.ts';
 import { recoveryConsent, scheduleCheckoutRecovery, unsubscribeCheckoutRecovery, validRecoveryUnsubscribe } from './checkout-recovery.ts';
@@ -617,7 +618,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       const charge = publicCharge(row);
       if (viewer || (keyAuth?.scopes && !keyAuth.scopes.includes('charges:write'))) charge.checkout_url = null;
       else if (charge.provider === 'sandbox' && charge.checkout_url) charge.checkout_url = sandboxCheckoutUrl(baseUrl, charge.id, encryptionKey);
-      return charge;
+      return { ...charge, ...(row.kind === 'charge' ? { tags: row.tags } : {}) };
     };
     if (auth && method !== 'GET' && req.headers['x-merchant-id'] !== merchant) {
       throw new ApiError(409, 'Merchant context changed; reload the dashboard', 'merchant_context_changed');
@@ -668,6 +669,30 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       return send(res, 200, await reportSettings(db, merchant));
     }
     if (id !== undefined && !uuid.test(id)) throw new ApiError(404, 'Not found');
+    if (!id && method === 'POST' && (collection === 'charge-batch-refunds' || collection === 'charge-batch-tags')) {
+      const refund = collection === 'charge-batch-refunds';
+      const input = await json(req, refund ? ['charge_ids', 'confirm', 'reason'] : ['charge_ids', 'tag']);
+      const ids = parseChargeSelection(input.charge_ids);
+      if (!ids) throw new ApiError(400, 'Select between 1 and 20 distinct charges');
+      const authorize = async (client: PoolClient) => { if (auth) await requireIntegrationWriter(client, merchant, auth.user_id); };
+      if (!refund) {
+        const tag = parseTag(input.tag);
+        if (!tag) throw new ApiError(400, 'Invalid charge tag');
+        const result = await tagChargeBatch(db, merchant, ids, tag, actor, authorize);
+        if (result.error === 'missing') throw new ApiError(404, 'Not found');
+        if (result.error === 'limit') throw new ApiError(409, 'Selected charge has reached the tag limit');
+        return send(res, 200, result);
+      }
+      if (input.confirm !== true) throw new ApiError(400, 'Confirm the bulk refund');
+      const key = req.headers['idempotency-key'];
+      if (typeof key !== 'string' || !/^[\w.:-]{1,128}$/.test(key)) throw new ApiError(400, 'Valid Idempotency-Key required');
+      const reason = refundReasons.find((value) => value === input.reason);
+      if (!reason && input.reason !== undefined) throw new ApiError(400, 'Invalid refund reason');
+      const result = await refundChargeBatch(db, providers, merchant, ids, reason ?? null, key, actor, authorize);
+      if (result.error === 'missing') throw new ApiError(404, 'Not found');
+      if (result.error === 'conflict') throw new ApiError(409, 'Idempotency key already used with another request');
+      return send(res, 200, result);
+    }
     if (auth && collection === 'saved-views' && !rest.length) {
       if (!id && method === 'GET') return send(res, 200, { items: await listSavedViews(db, merchant, auth.user_id) });
       if (!id && method === 'POST') {

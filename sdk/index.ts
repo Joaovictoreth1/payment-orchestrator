@@ -112,6 +112,8 @@ export function createPaymentClient({ baseUrl, apiKey, fetch: send = globalThis.
       list: (page?: Page) => request('GET charges', { page }),
       get: (id: string) => request('GET charges/{id}', { id }),
       create: (body: Body<'POST charges'>, key: string) => request('POST charges', { body, key }),
+      tagSelected: (body: Body<'POST charge-batch-tags'>) => request('POST charge-batch-tags', { body }),
+      refundSelected: (body: Body<'POST charge-batch-refunds'>, key: string) => request('POST charge-batch-refunds', { body, key }),
     },
     paymentLinks: {
       list: (page?: Page) => request('GET payment-links', { page }),

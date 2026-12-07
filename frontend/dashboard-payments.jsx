@@ -26,8 +26,9 @@ function download(rows, screen) {
   setTimeout(() => { link.remove(); URL.revokeObjectURL(url); }, 1000);
 }
 
-export function Payments({ data, screen, open, copy, onCreate, filters, index, onFilter, onReset, onPage, savedViews }) {
+export function Payments({ data, screen, open, copy, onCreate, filters, index, onFilter, onReset, onPage, savedViews, onBulk }) {
   const [draft, setDraft] = useState(filters.query);
+  const [selection, setSelection] = useState([]);
   const timer = useRef(null);
   useEffect(() => {
     function sync() {
@@ -41,6 +42,12 @@ export function Payments({ data, screen, open, copy, onCreate, filters, index, o
   const links = screen === 'payment-links';
   const rows = useMemo(() => filterPayments(data.items, filters), [data.items, filters]);
   const page = Math.min(index, Math.max(0, Math.ceil(rows.length / 10) - 1));
+  const visible = rows.slice(page * 10, page * 10 + 10);
+  const selected = data.items.filter((row) => selection.includes(row.id));
+  const selectedIds = selected.map(({ id }) => id);
+  function toggle(ids, checked) {
+    setSelection(checked ? [...new Set([...selectedIds, ...ids])].slice(0, 20) : selectedIds.filter((id) => !ids.includes(id)));
+  }
   function change(event) {
     onFilter(event.target.name, event.target.value);
   }
@@ -74,10 +81,25 @@ export function Payments({ data, screen, open, copy, onCreate, filters, index, o
       {(draft || Object.keys(filters).some((key) => filters[key] !== emptyFilters[key])) && <button className="text-button" onClick={() => {
         clearTimeout(timer.current); setDraft(''); onReset();
       }}>{message('Clear filters')}</button>}</div>
+    {!links && selected.length > 0 && <div className="actions" aria-label={message('Selected charge actions')}>
+      <span role="status">{selected.length} {message('selected (maximum 20)')}</span>
+      <button className="secondary" onClick={() => download(selected, screen)}>{message('Export selected')}</button>
+      {onBulk && <><button className="secondary" onClick={() => onBulk('tags', selectedIds)}>{message('Tag selected')}</button>
+        <button className="secondary" onClick={() => onBulk('refunds', selectedIds)}>{message('Refund selected')}</button></>}
+      <button className="text-button" onClick={() => setSelection([])}>{message('Clear selection')}</button>
+    </div>}
     {rows.length ? <div className="table-wrap" tabIndex="0" role="region" aria-label={links ? message('Payment links table') : message('Payments table')}>
-      <table><thead><tr><th scope="col">{message('Operation')}</th><th scope="col">{message('Amount')}</th><th scope="col">{message('Method')}</th><th scope="col">Status</th><th scope="col">{message('Actions')}</th></tr></thead>
-        <tbody>{rows.slice(page * 10, page * 10 + 10).map((row) => <tr key={row.id}>
-          <td><strong title={row.id}>#{row.id.slice(0, 8)}</strong><small>{dateTime(row.created_at)}</small></td>
+      <table><thead><tr>{!links && <th scope="col"><input type="checkbox" aria-label={message('Select charges on this page')}
+        checked={visible.every(({ id }) => selectedIds.includes(id))}
+        disabled={!visible.every(({ id }) => selectedIds.includes(id)) && new Set([...selectedIds, ...visible.map(({ id }) => id)]).size > 20}
+        onChange={(event) => toggle(visible.map(({ id }) => id), event.target.checked)} /></th>}
+        <th scope="col">{message('Operation')}</th><th scope="col">{message('Amount')}</th><th scope="col">{message('Method')}</th><th scope="col">Status</th><th scope="col">{message('Actions')}</th></tr></thead>
+        <tbody>{visible.map((row) => <tr key={row.id}>
+          {!links && <td><input type="checkbox" aria-label={`${message('Select charge')} ${row.id.slice(0, 8)}`}
+            checked={selectedIds.includes(row.id)} disabled={selected.length >= 20 && !selectedIds.includes(row.id)}
+            onChange={(event) => toggle([row.id], event.target.checked)} /></td>}
+          <td><strong title={row.id}>#{row.id.slice(0, 8)}</strong><small>{dateTime(row.created_at)}</small>
+            {row.tags?.length > 0 && <small>{row.tags.join(', ')}</small>}</td>
           <td><strong>{currency(row.amount_cents)}</strong></td><td>{methods[row.method]}</td><td>{createElement(Badge, { status: row.status })}</td>
           <td><div className="actions"><button className="secondary compact" aria-label={`${message('Details for')} ${row.id.slice(0, 8)}`} onClick={() => open(row)}>{message('Details')}</button>
             <button className="text-button compact" onClick={() => copy(links ? row.checkout_url : row.id)} disabled={links && !row.checkout_url}>{links ? message('Copy link') : message('Copy ID')}</button>
@@ -171,6 +193,36 @@ const refundReasonLabels = { duplicate: message('Duplicate payment'), requested_
   service_issue: message('Service issue'), other: message('Other reason') };
 const refundEventLabels = { 'refund.awaiting_approval': message('Refund awaiting approval'),
   'refund.approval_granted': message('Second approval recorded'), 'refund.rejected': message('Refund rejected.') };
+
+export function BulkCharges({ action, ids, busy, result, onSubmit }) {
+  if (result) {
+    const problems = { missing: message('Payment not found'), balance: message('No refundable balance'),
+      unavailable: message('Refund provider unavailable'), conflict: message('Refund request conflict') };
+    const states = { ...statuses, pending: message('Pending with provider'), failed: message('Refund failed'),
+      awaiting_approval: message('Refund awaiting approval'), rejected: message('Refund rejected.') };
+    return <section className="stack"><h3>{message('Bulk refund results')}</h3><ul className="integration-list">
+      {result.map(({ charge_id, refund, error }) => <li key={charge_id}><code>{charge_id}</code>
+        {refund ? <span>{currency(refund.amount_cents)} · {states[refund.status]}</span> : <span>{problems[error]}</span>}</li>)}
+    </ul></section>;
+  }
+  const refund = action === 'refunds';
+  return <form className="stack" onSubmit={(event) => {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    const reason = fields.get('reason');
+    onSubmit(refund ? { charge_ids: ids, confirm: fields.has('confirm'), ...(reason ? { reason } : {}) }
+      : { charge_ids: ids, tag: fields.get('tag') });
+  }}>
+    <p>{ids.length} {message('selected charge(s)')}</p>
+    {refund ? <>
+      <p>{message('This requests the full remaining balance for each selected charge. Approval rules still apply.')}</p>
+      <label>{message('Refund reason (optional)')}<select name="reason"><option value="">{message('No reason')}</option>
+        {Object.entries(refundReasonLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+      <label><input type="checkbox" name="confirm" required />{message('I confirm these refund requests')}</label>
+    </> : <label>{message('Tag')}<input name="tag" required maxLength={32} pattern="[A-Za-z0-9][A-Za-z0-9_\-]{0,31}" /></label>}
+    <button className={refund ? 'danger' : 'primary'} disabled={busy}>{refund ? message('Confirm selected refunds') : message('Apply tag')}</button>
+  </form>;
+}
 
 export function PaymentDetails({ row, copy, onRefund, onDispute, onReview, onHostInvoice, onRefundDecision, currentUser, busy }) {
   const [hosted, setHosted] = useState(null);

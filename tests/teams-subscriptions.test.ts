@@ -417,6 +417,59 @@ test('teams enforce roles, one-use invites, tenant switching and append-only aud
         assert.equal((await configure(a.cookie, null)).status, 200);
       }
     });
+    await t.test('bulk tagging and refunds enforce scope, tenant boundaries and replay safety', async () => {
+      const make = async (cookie: string, approved: boolean) => {
+        const response = await req('charges', { cookie, idempotency: randomUUID(), data: { amount_cents: 700, method: 'PIX' } });
+        assert.equal(response.status, 201);
+        const charge = await response.json();
+        if (approved) assert.equal((await fetch(app.url + new URL(charge.checkout_url).pathname, {
+          method: 'POST', body: new URLSearchParams({ outcome: 'approved' }),
+        })).status, 200);
+        return charge.id;
+      };
+      const one = await make(admin, true);
+      const two = await make(admin, false);
+      const foreign = await make(b.cookie, true);
+      const allowTags = await item('api-keys', admin, { name: 'Tags only', scopes: ['charges:write'] });
+      const allowRefunds = await item('api-keys', admin, { name: 'Refunds only', scopes: ['refunds:write'] });
+      const tagging = (cookie: string, charge_ids: string[], tag = ' Needs-Review ') =>
+        req('charge-batch-tags', { cookie, data: { charge_ids, tag } });
+      const key = randomUUID();
+      const refunding = (charge_ids: string[], confirm = true, idempotency = key) =>
+        req('charge-batch-refunds', { key: allowRefunds.key, idempotency, data: { charge_ids, confirm } });
+      const tagsOf = async (id: string, cookie = admin) => (await (await req(`charges/${id}`, { cookie })).json()).tags;
+      assert.equal((await tagging(currentViewer, [one])).status, 403);
+      assert.equal((await tagging(admin, [one, foreign])).status, 404);
+      assert.equal((await tagging(admin, [one, one])).status, 400);
+      assert.equal((await tagging(admin, [one], '<script>')).status, 400);
+      assert.deepEqual(await tagsOf(one), []);
+      assert.equal((await req('charge-batch-tags', { key: allowRefunds.key, data: { charge_ids: [one], tag: 'other' } })).status, 403);
+      assert.equal((await req('charge-batch-tags', { key: allowTags.key, data: { charge_ids: [one, two], tag: ' Needs-Review ' } })).status, 200);
+      assert.equal((await tagging(admin, [one, two])).status, 200);
+      assert.deepEqual(await tagsOf(one), ['needs-review']);
+      assert.deepEqual(await tagsOf(two), ['needs-review']);
+      assert.deepEqual(await tagsOf(foreign, b.cookie), []);
+      assert.equal((await req('charge-batch-refunds', { key: allowTags.key, idempotency: key, data: { charge_ids: [one], confirm: true } })).status, 403);
+      assert.equal((await req('charge-batch-refunds', { cookie: currentViewer, idempotency: key, data: { charge_ids: [one], confirm: true } })).status, 403);
+      assert.equal((await refunding([one, foreign])).status, 404);
+      assert.equal((await refunding([one, two], false)).status, 400);
+      assert.equal((await req('refund-settings', { cookie: a.cookie, method: 'PUT', data: { threshold_cents: 500 } })).status, 200);
+      try {
+        const response = await refunding([one, two]);
+        assert.equal(response.status, 200);
+        const result = await response.json();
+        const outcome = new Map(result.items.map((entry: { charge_id: string; refund?: { status: string }; error?: string }) =>
+          [entry.charge_id, entry.refund?.status ?? entry.error]));
+        assert.equal(outcome.get(one), 'awaiting_approval');
+        assert.equal(outcome.get(two), 'balance');
+        assert.deepEqual(await (await refunding([two, one])).json(), result);
+        assert.equal((await refunding([one])).status, 409);
+        const requested = await db.query('SELECT id FROM refunds WHERE merchant_id = $1 AND charge_id = $2', [a.id, one]);
+        assert.equal(requested.rowCount, 1);
+      } finally {
+        assert.equal((await req('refund-settings', { cookie: a.cookie, method: 'PUT', data: { threshold_cents: null } })).status, 200);
+      }
+    });
     await t.test('owner exports and anonymizes customer data without erasing financial records', async () => {
       const person = await item('customers', admin, { name: 'Privacy example', email: 'privacy@example.test', document: 'fake-doc',
         tax_id: '529.982.247-25' });
