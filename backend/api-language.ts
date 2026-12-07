@@ -1,6 +1,10 @@
 import type { Language } from './language.ts';
 
 export const apiPortuguese: Readonly<Record<string, string>> = {
+  'Invalid sandbox verification checklist': 'Lista de verificação sandbox inválida.',
+  'Complete the sandbox checklist before verification': 'Conclua a lista sandbox antes da verificação.',
+  'Sandbox verification is complete': 'A verificação sandbox está concluída.',
+  'Sandbox payout limit exceeded': 'Limite de saque sandbox excedido.',
   'Invalid sandbox bank account fixture': 'Modelo de conta bancária sandbox inválido.',
   'Invalid sandbox payout schedule': 'Agendamento de saques sandbox inválido.',
   'Sandbox bank account not found': 'Conta bancária sandbox não encontrada.',

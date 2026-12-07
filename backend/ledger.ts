@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import type { Currency } from './catalog.ts';
 import { transaction } from './db.ts';
+import { payoutLimitRemaining } from './onboarding.ts';
 import { audit, type Actor } from './teams.ts';
 import { queueEvent } from './webhooks.ts';
 
@@ -130,6 +131,7 @@ export async function createPayout(db: Pool, merchant: string, key: string, amou
     const { rows: [existing] } = await client.query<Payout>(`SELECT id, amount_cents, created_at, currency, bank_account_id
       FROM payouts WHERE merchant_id = $1 AND idempotency_key = $2`, [merchant, key]);
     if (existing) return existing.amount_cents === amount ? { payout: existing, created: false } : { error: 'conflict' as const };
+    if (BigInt(amount) > await payoutLimitRemaining(client, merchant)) return { error: 'limit' as const };
     const funds = await balance(client, merchant);
     const schedule = await configuredSchedule(client, merchant);
     if (BigInt(funds.available_cents) - BigInt(schedule?.minimum_balance_cents ?? 0) < BigInt(amount)) return { error: 'balance' as const };
@@ -167,7 +169,9 @@ export function runScheduledPayout(db: Pool, merchant: string) {
       FROM merchants WHERE id = $1`, [merchant]);
     if (!day || (await client.query('SELECT 1 FROM payouts WHERE merchant_id = $1 AND idempotency_key = $2', [merchant, day.key])).rowCount) return;
     const funds = await balance(client, merchant);
-    const available = BigInt(funds.available_cents);
+    const limit = await payoutLimitRemaining(client, merchant);
+    const fundsAvailable = BigInt(funds.available_cents);
+    const available = fundsAvailable < limit ? fundsAvailable : limit;
     if (available <= 0n) return;
     const amount = Number(available > 100_000_000n ? 100_000_000n : available);
     return postPayout(client, merchant, day.key, amount, funds.currency, { kind: 'system', id: merchant, ip: null });
@@ -188,7 +192,9 @@ export function runConfiguredPayout(db: Pool) {
     await client.query(`UPDATE sandbox_payout_schedules SET next_at = ${nextBoundary.replace('$3', '$2')}
       WHERE merchant_id = $1`, [merchant, schedule.cadence]);
     const funds = await balance(client, merchant);
-    const available = BigInt(funds.available_cents) - BigInt(schedule.minimum_balance_cents);
+    const limit = await payoutLimitRemaining(client, merchant);
+    const surplus = BigInt(funds.available_cents) - BigInt(schedule.minimum_balance_cents);
+    const available = surplus < limit ? surplus : limit;
     if (available > 0n) {
       const amount = Number(available > 100_000_000n ? 100_000_000n : available);
       await postPayout(client, merchant, `scheduled-payout/${schedule.slot}`, amount, funds.currency,

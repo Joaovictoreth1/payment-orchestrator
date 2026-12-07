@@ -45,6 +45,9 @@ export function createPaymentClient({ baseUrl, apiKey, fetch: send = globalThis.
     return (response.status === 204 ? undefined : await response.json()) as Result<K>;
   }
   return {
+    sandboxOnboarding: {
+      get: () => request('GET sandbox-onboarding'),
+    },
     payouts: {
       create: (body: Body<'POST payouts'>, key: string) => request('POST payouts', { body, key }),
     },

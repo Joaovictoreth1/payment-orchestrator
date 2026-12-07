@@ -84,4 +84,14 @@ test('dashboard shares an invoice with a PDF and a sandbox payment link', async 
   await page.getByRole('spinbutton', { name: 'Days to advance' }).fill('8');
   await page.getByRole('button', { name: 'Advance sandbox clock' }).click();
   await expect(page.getByText(/Billing time is frozen:/)).toBeVisible();
+  const checklist = page.getByRole('group', { name: 'Verification checklist' });
+  const verify = page.getByRole('button', { name: 'Verify sandbox merchant' });
+  await expect(verify).toBeDisabled();
+  for (const check of await checklist.getByRole('checkbox').all()) await check.check();
+  await page.getByRole('button', { name: 'Save checklist' }).click();
+  await expect(verify).toBeEnabled();
+  await verify.click();
+  await expect(page.getByText(/Sandbox merchant verified:/)).toBeVisible();
+  await page.reload();
+  await expect(page.getByText(/Sandbox merchant verified:/)).toBeVisible();
 });

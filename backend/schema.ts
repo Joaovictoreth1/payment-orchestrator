@@ -973,4 +973,13 @@ export const migrations = [
   ALTER TABLE payouts ADD COLUMN bank_account_id uuid, ADD FOREIGN KEY (merchant_id, bank_account_id)
     REFERENCES sandbox_bank_accounts (merchant_id, id);
   ` },
+  { version: 1039, sql: `
+  CREATE TABLE sandbox_onboarding (
+    merchant_id uuid PRIMARY KEY REFERENCES merchants ON DELETE CASCADE,
+    completed_steps text[] NOT NULL CHECK (completed_steps <@ ARRAY['business_profile', 'test_identity', 'sandbox_terms']::text[]),
+    verified_at timestamptz,
+    CHECK (verified_at IS NULL OR completed_steps @> ARRAY['business_profile', 'test_identity', 'sandbox_terms']::text[])
+  );
+  CREATE INDEX payouts_merchant_created ON payouts (merchant_id, created_at);
+  ` },
 ];

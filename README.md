@@ -224,6 +224,24 @@ exigem proprietário e são auditadas. O SDK permite saques manuais com
 
 Em **Saldo e extrato → Relatórios por e-mail**, proprietários e administradores podem habilitar um resumo semanal (segunda-feira) ou mensal, à meia-noite UTC. O e-mail contém totais do extrato por tipo e receita líquida de reembolsos por método do período calendário encerrado, sem dados de pagadores. O destinatário é o e-mail do cadastro do lojista. O outbox recebe no máximo um relatório por lojista, frequência e período; após indisponibilidade o worker retoma períodos atrasados. É desativado por padrão e depende da configuração SMTP para entrega.
 
+### Verificação de lojista no sandbox
+
+Em **Configurações → Verificação sandbox**, o proprietário pode salvar três
+confirmações sobre perfil, identidade fictícia e termos de teste. Após concluir
+a lista, confirme a verificação. Não são solicitados nem armazenados documentos
+de identidade, números de conta ou dados reais da empresa.
+
+Os limites de saque (na menor unidade da moeda de liquidação) são 100.000 por
+operação e 250.000 por dia UTC antes da verificação, e 100.000.000 por operação
+e 200.000.000 por dia após a verificação. Saques manuais e automáticos compartilham
+os limites; a configuração do saldo mínimo continua valendo. Saques manuais acima
+do limite retornam `409 sandbox_payout_limit`.
+
+`GET /api/v1/sandbox-onboarding` (`read`) e
+`client.sandboxOnboarding.get()` consultam o estado e os limites do lojista.
+As alterações exigem sessão de proprietário e são auditadas. A confirmação
+emite `sandbox.onboarding_verified`. Trata-se de uma simulação, não de KYC real.
+
 ### Contestações, faturas e marca
 
 - Nos detalhes de uma cobrança sandbox aprovada ou parcialmente reembolsada, **Simular contestação** debita o valor ainda não reembolsado. Equivalente na API: `POST /api/v1/charges/{id}/disputes`. Em **Contestações**, envie evidência textual em até sete dias e simule vitória ou perda. A vitória devolve o débito; a perda o mantém. Não é possível reembolsar enquanto a contestação está aberta ou depois de perdê-la. As operações de escrita exigem `disputes:write`; os eventos `dispute.opened`, `dispute.evidence_submitted`, `dispute.won` e `dispute.lost` aparecem na linha do tempo e nos webhooks. Nenhuma contestação é enviada a um provedor.

@@ -264,4 +264,44 @@ test('sandbox balance settles net entries and serializes payouts against availab
     assert.deepEqual(actions.rows.map(({ action }) => action),
       ['bank_account.created', 'payout.schedule_updated', 'payout.schedule_updated', 'payout.schedule_updated']);
   });
+  await t.test('sandbox verification raises payout limits only for the verified merchant', async () => {
+    const path = 'sandbox-onboarding';
+    const steps = ['business_profile', 'test_identity', 'sandbox_terms'];
+    const checklist = (completed_steps: string[]) => fetch(origin + dashboard + path, {
+      method: 'PUT', headers: { ...auth, 'content-type': 'application/json' },
+      body: JSON.stringify({ completed_steps }),
+    });
+    const verify = () => fetch(origin + dashboard + path, { method: 'POST', headers: auth });
+    assert.equal((await verify()).status, 409);
+    assert.equal((await checklist(['test_identity', 'test_identity'])).status, 400);
+    await db.query("UPDATE merchant_members SET role = 'admin' WHERE merchant_id = $1 AND user_id = $1", [merchant]);
+    assert.equal((await checklist(steps)).status, 403);
+    assert.equal((await verify()).status, 403);
+    await db.query("UPDATE merchant_members SET role = 'owner' WHERE merchant_id = $1 AND user_id = $1", [merchant]);
+    assert.equal((await fetch(origin + '/api/v1/' + path, {
+      method: 'POST', headers: { Authorization: 'Bearer ' + readKey.key },
+    })).status, 404);
+    const publicStatus = () => request('/api/v1/' + path, undefined, undefined, { authorization: 'Bearer ' + readKey.key });
+    assert.equal((await (await publicStatus()).json()).limits.payout_cents, 100_000);
+    const charge = await (await request(dashboard + 'charges', { amount_cents: 600_000, method: 'PIX' })).json();
+    assert.equal((await fetch(origin + new URL(charge.checkout_url).pathname, {
+      method: 'POST', body: new URLSearchParams({ outcome: 'approved' }),
+    })).status, 200);
+    const blocked = await payout('too-large-before-verification', 100_001);
+    assert.equal(blocked.status, 409);
+    assert.equal((await blocked.json()).code, 'sandbox_payout_limit');
+    const payouts = await Promise.all(Array.from({ length: 3 }, (_, i) => payout('limit-race-' + i, 100_000)));
+    assert.deepEqual(payouts.map(({ status }) => status).sort(), [201, 201, 409]);
+    assert.equal((await checklist(steps)).status, 200);
+    const verified = await (await verify()).json();
+    assert.equal(verified.status, 'verified');
+    assert.deepEqual(await (await verify()).json(), verified);
+    assert.equal((await checklist([])).status, 409);
+    assert.equal((await (await publicStatus()).json()).limits.payout_cents, 100_000_000);
+    assert.equal((await payout('too-large-before-verification', 100_001)).status, 201);
+    assert.equal((await (await request(dashboard + path, undefined, undefined, otherAuth)).json()).status, 'draft');
+    const records = await db.query(`SELECT action FROM audit_log WHERE merchant_id = $1
+      AND action LIKE 'sandbox.onboarding_%' ORDER BY id`, [merchant]);
+    assert.deepEqual(records.rows.map(({ action }) => action), ['sandbox.onboarding_updated', 'sandbox.onboarding_verified']);
+  });
 });

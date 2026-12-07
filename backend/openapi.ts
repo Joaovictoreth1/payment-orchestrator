@@ -1,6 +1,7 @@
 import type { ApiScope } from './auth.ts';
 import { catalogCurrencies } from './catalog.ts';
 import { teamGrants } from './custom-team-roles.ts';
+import { onboardingSteps } from './onboarding.ts';
 import { cardFixtures } from './saved-cards.ts';
 import { eventTypePattern } from './webhooks.ts';
 
@@ -9,6 +10,7 @@ const id = { type: 'string', format: 'uuid' };
 const text = { type: 'string' };
 const timestamp = { type: 'string', format: 'date-time' };
 const customRolePermissions = { type: 'array', items: { enum: teamGrants }, minItems: 1, maxItems: teamGrants.length, uniqueItems: true };
+const completedSteps = { type: 'array', items: { enum: onboardingSteps }, uniqueItems: true };
 const eventTypes = { type: 'array', maxItems: 50, uniqueItems: true, items: { ...text, maxLength: 80, pattern: eventTypePattern } };
 const shape = (properties: object, required: string[] = []) => ({ type: 'object', properties, required, additionalProperties: false });
 const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
@@ -146,6 +148,9 @@ const schemas = {
     effective_at: timestamp, adjustment_cents: { type: 'integer' }, charge_id: nullable(id), credit_note_id: nullable(id) },
   ['id', 'source_plan_id', 'target_plan_id', 'period_start', 'period_end', 'effective_at', 'adjustment_cents', 'charge_id', 'credit_note_id']),
   SandboxClock: shape({ frozen_at: nullable(timestamp), billing_at: timestamp }, ['frozen_at', 'billing_at']),
+  SandboxOnboarding: shape({ status: { enum: ['draft', 'verified'] }, completed_steps: completedSteps, verified_at: nullable(timestamp),
+    limits: shape({ payout_cents: amount, daily_payout_cents: { type: 'integer' } }, ['payout_cents', 'daily_payout_cents']) },
+  ['status', 'completed_steps', 'verified_at', 'limits']),
   CustomTeamRole: shape({ id, name: text, permissions: customRolePermissions }, ['id', 'name', 'permissions']),
   Error: shape({ error: text, code: text }, ['error']),
   PortalLink: shape({ id, url: { ...text, format: 'uri' }, expires_at: timestamp }, ['id', 'url', 'expires_at']),
@@ -164,6 +169,7 @@ const coupon = shape({ code: { ...text, pattern: '^[A-Za-z0-9_-]{1,40}$' }, kind
   periods: nullable({ type: 'integer', minimum: 1, maximum: 1200 }), max_redemptions: nullable({ type: 'integer', minimum: 1, maximum: 1_000_000_000 }),
   expires_at: nullable(timestamp) }, ['code', 'kind', 'value']);
 export const publicRoutes: Route[] = [
+  { method: 'GET', resource: 'sandbox-onboarding', summary: 'Consultar status e limites de verificação de teste', output: ref('SandboxOnboarding') },
   { method: 'GET', resource: 'sandbox-test-clock', summary: 'Consultar relógio de teste', output: ref('SandboxClock') },
   { method: 'PUT', resource: 'sandbox-test-clock', summary: 'Avançar relógio de teste',
     input: shape({ frozen_at: { ...timestamp, description: 'UTC com milissegundos no formato YYYY-MM-DDTHH:mm:ss.sssZ.' } }, ['frozen_at']),
@@ -320,6 +326,12 @@ export function openApi() {
   });
   const customerId = { name: 'id', in: 'path', required: true, schema: id };
   const merchantId = { name: 'X-Merchant-Id', in: 'header', required: true, schema: id };
+  paths['/dashboard/v1/sandbox-onboarding'] = {
+    get: dashboardOperation('Consultar verificação de teste', 200, ref('SandboxOnboarding')),
+    put: dashboardOperation('Atualizar checklist de teste (proprietário)', 200, ref('SandboxOnboarding'), [merchantId],
+      shape({ completed_steps: completedSteps }, ['completed_steps'])),
+    post: dashboardOperation('Confirmar verificação de teste (proprietário)', 200, ref('SandboxOnboarding'), [merchantId]),
+  };
   const createBankAccount = dashboardOperation('Cadastrar conta bancária de teste (proprietário)', 201, ref('SandboxBankAccount'),
     [merchantId], shape({ fixture: { enum: ['checking', 'savings'] } }, ['fixture']));
   paths['/dashboard/v1/sandbox-bank-accounts'] = {

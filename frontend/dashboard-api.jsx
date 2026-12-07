@@ -75,7 +75,12 @@ export async function loadScreen(screen, signal) {
       screen === 'charges' ? collect('recipients', signal) : null]);
     return { ...rows, customers: customers.items, recipients: recipients?.items };
   }
-  if (screen === 'settings') return { clock: await api('sandbox-test-clock', { signal }) };
+  if (screen === 'settings') {
+    const [clock, onboarding, settlement] = await Promise.all([
+      api('sandbox-test-clock', { signal }), api('sandbox-onboarding', { signal }), api('settlement-settings', { signal }),
+    ]);
+    return { clock, onboarding, settlement };
+  }
   if (['quickstart', 'audit-log'].includes(screen)) return {};
   return collect(screen, signal);
 }

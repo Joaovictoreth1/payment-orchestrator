@@ -22,6 +22,7 @@ import { RiskRules } from './dashboard-risk.jsx';
 import { SearchPalette, searchLabels } from './dashboard-search.jsx';
 import { Billing, BillingForm, ChangePlan, UsageRecords } from './dashboard-subscriptions.jsx';
 import { SandboxClock } from './dashboard-test-clock.jsx';
+import { SandboxOnboarding } from './dashboard-onboarding.jsx';
 import { AuditLog, CustomRoleForm, InviteAccess, RoleSelect, roles, Team, TeamActivity } from './dashboard-team.jsx';
 import './dashboard.css';
 
@@ -493,6 +494,15 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
         {data && screen === 'quickstart' && createElement(Quickstart, { copy })}
         {data && screen === 'settings' && <>
           {createElement(Settings, { merchant, theme, setTheme })}
+          <SandboxOnboarding onboarding={data.onboarding} currency={data.settlement.currency} busy={busy}
+            save={owner ? (completed_steps) => run(async () => {
+              await write('sandbox-onboarding', { method: 'PUT', data: { completed_steps } });
+              reload(); notify(message('Checklist saved.'));
+            }) : null}
+            verify={owner ? () => run(async () => {
+              await write('sandbox-onboarding', { method: 'POST' });
+              reload(); notify(message('Sandbox verification completed.'));
+            }) : null} />
           <SandboxClock clock={data.clock} busy={busy} advance={owner ? (frozen_at) => run(async () => {
             await write('sandbox-test-clock', { method: 'PUT', data: { frozen_at } });
             reload();

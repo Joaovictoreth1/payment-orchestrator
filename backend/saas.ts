@@ -24,6 +24,7 @@ import { balance, bankFixtures, createBankAccount, createPayout, listBankAccount
 import { authorizedMetric, createMetrics } from './metrics.ts';
 import { listNotifications, markNotificationRead, parseNotificationPreferences, preferences, savePreferences } from './notifications.ts';
 import { matchPublicRoute, openApi, scopeFor } from './openapi.ts';
+import { changeOnboarding, onboardingSteps, readOnboarding } from './onboarding.ts';
 import { applyPlanChange, previewPlanChange } from './plan-changes.ts';
 import { activePortalLink, createPortalLink, portalLink, portalPage, verifyPortal } from './portal.ts';
 import { sandboxCheckoutUrl, validMercadoSignature, validSandboxCheckout, type MercadoPago } from './providers.ts';
@@ -936,6 +937,24 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       return sendInvoice(res, invoice);
     }
     if (resource === 'balance' && method === 'GET') return send(res, 200, await balance(db, merchant));
+    if (resource === 'sandbox-onboarding' && method === 'GET') return send(res, 200, await readOnboarding(db, merchant));
+    if (auth && ((resource === 'sandbox-onboarding' && method === 'PUT')
+      || (resource === 'sandbox-onboarding' && method === 'POST'))) {
+      if (auth.role !== 'owner') throw new ApiError(403, 'Owner role required');
+      let steps: typeof onboardingSteps[number][] | null = null;
+      if (method === 'PUT') {
+        const { completed_steps: raw } = await json(req, ['completed_steps']);
+        if (!Array.isArray(raw) || new Set(raw).size !== raw.length || raw.some((step) => !onboardingSteps.some((known) => known === step))) {
+          throw new ApiError(400, 'Invalid sandbox verification checklist');
+        }
+        steps = onboardingSteps.filter((step) => raw.includes(step));
+      }
+      const result = await changeOnboarding(db, merchant, actor, steps);
+      if (result.error === 'forbidden') throw new ApiError(403, 'Owner role required');
+      if (result.error === 'incomplete') throw new ApiError(409, 'Complete the sandbox checklist before verification');
+      if (result.error === 'verified') throw new ApiError(409, 'Sandbox verification is complete');
+      return send(res, 200, result.item);
+    }
     if (resource === 'sandbox-test-clock') {
       if (method === 'GET') return send(res, 200, await readClock(db, merchant));
       if (method === 'PUT') {
@@ -1015,6 +1034,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       const result = await createPayout(db, merchant, key, amount, actor);
       if (result.error === 'conflict') throw new ApiError(409, 'Idempotency key already used with another request');
       if (result.error === 'balance') throw new ApiError(409, 'Insufficient available balance');
+      if (result.error === 'limit') throw new ApiError(409, 'Sandbox payout limit exceeded', 'sandbox_payout_limit');
       return send(res, result.created ? 201 : 200, result.payout);
     }
     if (resource === 'disputes' && method === 'GET') {
