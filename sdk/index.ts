@@ -128,6 +128,7 @@ export function createPaymentClient({ baseUrl, apiKey, fetch: send = globalThis.
       list: (page?: Page) => request('GET customers', { page }),
       get: (id: string, page?: Page) => request('GET customers/{id}', { id, page }),
       create: (body: Body<'POST customers'>) => request('POST customers', { body }),
+      setTaxId: (id: string, body: Body<'PUT customers/{id}/tax-id'>) => request('PUT customers/{id}/tax-id', { id, body }),
     },
     plans: {
       list: (page?: Page) => request('GET plans', { page }),

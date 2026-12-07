@@ -31,10 +31,10 @@ export interface Schemas {
   Refund: { id: string; charge_id: string; amount_cents: number; currency: "BRL"; status: "approved" | "pending" | "failed" | "awaiting_approval" | "rejected"; created_at: string; reason: "duplicate" | "requested_by_customer" | "service_issue" | "other" };
   RefundSettings: { threshold_cents: number | null };
   OverviewKpis: { current: { from: string; to: string; approved: number; declined: number; open: number; expired: number; volume_cents: string }; previous: { from: string; to: string; approved: number; declined: number; open: number; expired: number; volume_cents: string } };
-  Customer: { id: string; name: string; email: string; document: string | null; created_at: string; anonymized_at: string | null };
+  Customer: { id: string; name: string; email: string; document: string | null; tax_id: string | null; created_at: string; anonymized_at: string | null };
   CustomerAnonymization: { id: string; anonymized_at: string };
   CustomerDataExport: { version: 1; exported_at: string; customer: Schemas["Customer"]; payments: Array<Record<string, unknown>>; subscriptions: Array<Record<string, unknown>>; quotes: Array<Record<string, unknown>>; credit_notes: Array<Record<string, unknown>>; saved_cards: Array<Record<string, unknown>>; disputes: Array<Record<string, unknown>> };
-  CustomerDetail: { id: string; name: string; email: string; document: string | null; created_at: string; anonymized_at: string | null; totals: { count?: number; paid_cents?: string; refunded_cents?: string }; charges: { items: Array<Schemas["Charge"]>; next_offset: number | null } };
+  CustomerDetail: { id: string; name: string; email: string; document: string | null; tax_id: string | null; created_at: string; anonymized_at: string | null; totals: { count?: number; paid_cents?: string; refunded_cents?: string }; charges: { items: Array<Schemas["Charge"]>; next_offset: number | null } };
   Plan: { id: string; name: string; amount_cents: number; interval: "month" | "year"; trial_days: number; billing_mode: "fixed" | "metered"; created_at: string };
   UsageRecord: { id: string; subscription_id: string; period_number: number; quantity: number; recorded_at: string };
   Coupon: { id: string; code: string; kind: "percent" | "fixed"; value: number; periods: number | null; max_redemptions: number | null; redeemed: number; expires_at: string | null; archived_at: string | null; created_at: string };
@@ -96,8 +96,9 @@ export interface Operations {
   'GET payment-links/{id}': { body: never; result: Schemas["Charge"] };
   'POST charges/{id}/refunds': { body: { amount_cents?: number; reason?: "duplicate" | "requested_by_customer" | "service_issue" | "other" }; result: Schemas["Refund"] };
   'GET customers': { body: never; result: { items: Array<Schemas["Customer"]>; next_offset: number | null } };
-  'POST customers': { body: { name: string; email: string; document?: string | null }; result: Schemas["Customer"] };
+  'POST customers': { body: { name: string; email: string; document?: string | null; tax_id?: string | null }; result: Schemas["Customer"] };
   'GET customers/{id}': { body: never; result: Schemas["CustomerDetail"] };
+  'PUT customers/{id}/tax-id': { body: { tax_id: string | null }; result: Schemas["Customer"] };
   'GET plans': { body: never; result: { items: Array<Schemas["Plan"]>; next_offset: number | null } };
   'POST plans': { body: { name: string; amount_cents: number; interval: "month" | "year"; trial_days?: number; billing_mode?: "fixed" | "metered" }; result: Schemas["Plan"] };
   'GET plans/{id}': { body: never; result: Schemas["Plan"] };

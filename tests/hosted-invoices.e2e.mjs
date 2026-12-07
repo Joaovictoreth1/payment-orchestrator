@@ -6,9 +6,18 @@ test('dashboard shares an invoice with a PDF and a sandbox payment link', async 
   await page.getByLabel('Email', { exact: true }).fill(`invoice-${randomUUID()}@example.test`);
   await page.getByLabel('Password', { exact: true }).fill('sandbox-password-123');
   await page.getByRole('button', { name: 'Create account', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await page.getByRole('button', { name: 'Customers', exact: true }).click();
+  await page.getByRole('button', { name: 'New customer' }).click();
+  await dialog.getByLabel('Name').fill('Invoice customer');
+  await dialog.getByLabel('Email').fill('invoice-customer@example.test');
+  await dialog.getByLabel('CPF or CNPJ (optional)').fill('529.982.247-25');
+  await dialog.getByRole('button', { name: 'Add customer' }).click();
+  await expect(dialog.getByText('52998224725', { exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Payments', exact: true }).click();
   await page.getByRole('button', { name: '+ New payment', exact: true }).click();
-  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Customer (optional)').selectOption({ label: 'Invoice customer · invoice-customer@example.test' });
   await dialog.getByLabel('Amount in Brazilian reais').fill('25,90');
   await dialog.getByRole('button', { name: 'Create in sandbox' }).click();
   await dialog.getByRole('button', { name: 'Create hosted invoice link' }).click();
@@ -17,6 +26,7 @@ test('dashboard shares an invoice with a PDF and a sandbox payment link', async 
   const invoice = await popup;
   await expect(invoice.getByRole('heading', { name: 'Sandbox invoice' })).toBeVisible();
   await expect(invoice.getByRole('status')).toHaveText('Awaiting payment');
+  await expect(invoice.getByText('CPF: 52998224725')).toBeVisible();
   const pdf = invoice.waitForEvent('download');
   await invoice.getByRole('link', { name: 'Download invoice PDF' }).click();
   expect((await pdf).suggestedFilename()).toMatch(/^fatura-sandbox-.*\.pdf$/);
@@ -45,6 +55,7 @@ test('dashboard shares an invoice with a PDF and a sandbox payment link', async 
   await expect(page.getByText('Metered billing', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Subscriptions', exact: true }).click();
   await page.getByRole('button', { name: '+ New subscription' }).click();
+  await dialog.locator('select[name="customer_id"]').selectOption({ label: 'Usage customer · usage-customer@example.test' });
   await dialog.getByRole('button', { name: 'Create subscription' }).click();
   await page.getByRole('button', { name: 'Usage records' }).click();
   await dialog.getByLabel('Units consumed').fill('7');

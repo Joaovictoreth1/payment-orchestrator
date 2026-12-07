@@ -55,8 +55,9 @@ const chargeInput = { ...payment, properties: { ...payment.properties,
   apply_credit: { ...applyCredit, description: 'Aplicar crédito do cliente em Pix ou cartão sandbox, sem repasses.' },
   splits: { type: 'array', items: split, maxItems: 20,
   description: 'Apenas no sandbox: valor fixo em centavos ou percentual em pontos-base do valor líquido.' } } };
+const taxId = nullable({ type: 'string', maxLength: 24, description: 'CPF ou CNPJ com dígitos verificadores. Aceita pontuação padrão.' });
 const customer = shape({ name: { type: 'string', maxLength: 120 }, email: { type: 'string', format: 'email' },
-  document: nullable({ type: 'string', maxLength: 40 }) }, ['name', 'email']);
+  document: nullable({ type: 'string', maxLength: 40 }), tax_id: taxId }, ['name', 'email']);
 const plan = shape({ name: { type: 'string', maxLength: 120 }, amount_cents: amount, interval: { enum: ['month', 'year'] },
   trial_days: { type: 'integer', minimum: 0, maximum: 365, default: 0 },
   billing_mode: { enum: ['fixed', 'metered'], default: 'fixed' } }, ['name', 'amount_cents', 'interval']);
@@ -271,6 +272,8 @@ export const publicRoutes: Route[] = [
   { method: 'GET', resource: 'customers', summary: 'Listar clientes', output: paged(ref('Customer')), paging: true },
   { method: 'GET', resource: 'customers/{id}', summary: 'Consultar cliente e histórico', output: ref('CustomerDetail'), paging: true },
   { method: 'POST', resource: 'customers', summary: 'Cadastrar cliente', input: customer, output: ref('Customer'), codes: [201] },
+  { method: 'PUT', resource: 'customers/{id}/tax-id', summary: 'Definir ou remover CPF/CNPJ do cliente',
+    input: shape({ tax_id: taxId }, ['tax_id']), output: ref('Customer') },
   { method: 'GET', resource: 'plans', summary: 'Listar planos', output: paged(ref('Plan')), paging: true },
   { method: 'GET', resource: 'plans/{id}', summary: 'Consultar plano', output: ref('Plan') },
   { method: 'POST', resource: 'plans', summary: 'Criar plano', input: plan, output: ref('Plan'), codes: [201] },

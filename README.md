@@ -498,6 +498,20 @@ Na tela **Entregas**, **Reenviar** agenda uma nova entrega para um endpoint ativ
 
 Em **Comece aqui**, copie exemplos de criação de cobrança com curl, Node.js e Python e de verificação de HMAC sobre o corpo bruto. Os exemplos usam `sk_test_...`, nunca uma chave real.
 
+### CPF/CNPJ nas faturas
+
+No cadastro, use `tax_id` para CPF ou CNPJ (inclusive CNPJ alfanumérico).
+A API valida os dois dígitos verificadores e normaliza a pontuação.
+O campo legado `document` continua livre e não é impresso nas faturas.
+Para alterar ou remover o identificador, use o detalhe do cliente no painel
+ou `PUT /api/v1/customers/:id/tax-id` com `{"tax_id": "…"}` ou
+`{"tax_id": null}`; a operação requer `customers:write` e registra a mudança
+sem incluir o valor no log de auditoria.
+
+Faturas assinadas e PDFs usam o identificador atual do cliente, não uma
+cópia histórica. A anonimização LGPD remove o identificador também das
+faturas geradas novamente. Compartilhe links de fatura apenas com o cliente.
+
 ### Planos e assinaturas
 
 | Endpoint | Uso |

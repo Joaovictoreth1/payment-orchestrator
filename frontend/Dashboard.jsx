@@ -320,6 +320,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
     event.preventDefault();
     const form = Object.fromEntries(new FormData(event.currentTarget));
     if (!form.document.trim()) delete form.document;
+    if (!form.tax_id.trim()) delete form.tax_id;
     void run(async () => {
       const customer = await write('customers', { method: 'POST', data: form });
       show(null); openRecord(customer); reload(); notify(message('Customer added.'));
@@ -590,6 +591,10 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
       activeModal.kind === 'key-usage' && canWrite && <ApiKeyUsage key={modal.row.id} id={modal.row.id} />,
       activeModal.kind === 'detail' && (selectedDetail?.row ? (screen === 'customers'
         ? createElement(CustomerDetails, { key: selected, row: selectedDetail.row, copy, busy,
+          onTaxId: canWrite && !selectedDetail.row.anonymized_at ? (tax_id) => run(async () => {
+            await write(`customers/${selected}/tax-id`, { method: 'PUT', data: { tax_id } });
+            reload(); notify(message('Tax ID saved.'));
+          }) : null,
           merchantId: merchant.id, managePortal: canWrite && !selectedDetail.row.anonymized_at, onCardCharge: reload,
           onExport: owner ? () => run(async () => {
             const payload = await write(`customers/${selected}/data-export`);
@@ -681,6 +686,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
         <label>{message('Name')}<input name="name" required maxLength={120} /></label>
         <label>{message('Email')}<input name="email" type="email" required maxLength={254} /></label>
         <label>{message('Document (optional)')}<input name="document" maxLength={40} /></label>
+        <label>{message('CPF or CNPJ (optional)')}<input name="tax_id" maxLength={24} autoComplete="off" /></label>
         <button className="primary" disabled={busy}>{message('Add customer')}</button></form>,
       activeModal.kind === 'payload' && createElement(Payload, { row: modal.row, copy }),
       activeModal.kind === 'webhook-test' && <form className="stack" onSubmit={(event) => {

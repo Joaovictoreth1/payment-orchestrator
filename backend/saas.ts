@@ -16,6 +16,7 @@ import { recoveryConsent, scheduleCheckoutRecovery, unsubscribeCheckoutRecovery,
 import { couponCode, couponFields, saveCoupon } from './coupons.ts';
 import { canManage, customRoles, grantFor, saveCustomRole, validTeamGrants } from './custom-team-roles.ts';
 import { anonymizeCustomer, customerFields, exportCustomer } from './customer-privacy.ts';
+import { parseCustomerTaxId, taxIdLabel } from './customer-tax-id.ts';
 import { archivePromotion, createPromotion, promotions } from './promotions.ts';
 import { createSchedule, disableSchedule, downloadExport, listExports, listSchedules } from './csv-exports.ts';
 import { transaction } from './db.ts';
@@ -403,11 +404,12 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       const pay = invoice.can_pay ? `<a class="primary" href="${escapeHtml(sandboxCheckoutUrl(baseUrl, invoice.charge_id, encryptionKey))}?lang=${language}">${en ? 'Pay in sandbox' : 'Pagar no sandbox'}</a>` : '';
       const taxes = invoice.tax_currency ? `<p>${en ? 'Tax' : 'Imposto'}: ${((invoice.tax_cents ?? 0) / 100).toLocaleString(language,
         { style: 'currency', currency: invoice.tax_currency })}</p>` : '';
+      const taxId = invoice.tax_id ? `<p>${taxIdLabel(invoice.tax_id)}: ${escapeHtml(invoice.tax_id)}</p>` : '';
       const usage = invoice.period_start && invoice.period_end
         ? `<p>${en ? 'Usage' : 'Consumo'}: ${invoice.quantity} × ${((invoice.unit_amount_cents ?? 0) / 100).toLocaleString(language,
           { style: 'currency', currency: 'BRL' })}</p><p>${en ? 'Billing period (UTC)' : 'Período de faturamento (UTC)'}:
           ${invoice.period_start.toISOString()} — ${invoice.period_end.toISOString()}</p>` : '';
-      return send(res, 200, `<!doctype html><html lang="${language}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title><link rel="stylesheet" href="/assets/dashboard.css"><main class="saas-shell"><section class="panel stack">${languageLinks(language)}<h1>${title}</h1><p>${en ? 'No real money will move.' : 'Nenhum dinheiro será movimentado.'}</p><p>${amount}</p>${taxes}${usage}<p>${en ? 'Due date (UTC)' : 'Vencimento (UTC)'}: ${date}</p><p role="status">${status}</p><div class="actions">${pay}<a class="secondary" href="${path}/pdf">${en ? 'Download invoice PDF' : 'Baixar fatura PDF'}</a></div></section></main></html>`, media.html);
+      return send(res, 200, `<!doctype html><html lang="${language}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title><link rel="stylesheet" href="/assets/dashboard.css"><main class="saas-shell"><section class="panel stack">${languageLinks(language)}<h1>${title}</h1><p>${en ? 'No real money will move.' : 'Nenhum dinheiro será movimentado.'}</p><p>${amount}</p>${taxId}${taxes}${usage}<p>${en ? 'Due date (UTC)' : 'Vencimento (UTC)'}: ${date}</p><p role="status">${status}</p><div class="actions">${pay}<a class="secondary" href="${path}/pdf">${en ? 'Download invoice PDF' : 'Baixar fatura PDF'}</a></div></section></main></html>`, media.html);
     }
     if (path.startsWith('/invoice/') && method === 'GET') {
       const charge = verifyInvoiceLink(encryptionKey, path.slice('/invoice/'.length));
@@ -1375,6 +1377,23 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       });
       return send(res, method === 'GET' ? 200 : method === 'POST' ? 201 : 204, result);
     }
+    if (collection === 'customers' && id && rest.length === 1 && rest[0] === 'tax-id' && method === 'PUT') {
+      const input = await json(req, ['tax_id']);
+      const taxId = input.tax_id === null ? null : parseCustomerTaxId(input.tax_id);
+      if (taxId === undefined) throw new ApiError(400, 'Invalid CPF or CNPJ');
+      const customer = await transaction(db, async (client) => {
+        await authorizeGranted(client);
+        const { rows: [current] } = await client.query(`SELECT ${customerFields} FROM customers
+          WHERE merchant_id = $1 AND id = $2 AND anonymized_at IS NULL FOR UPDATE`, [merchant, id]);
+        if (!current || current.tax_id === taxId) return current;
+        const { rows: [updated] } = await client.query(`UPDATE customers SET tax_id = $3
+          WHERE merchant_id = $1 AND id = $2 RETURNING ${customerFields}`, [merchant, id, taxId]);
+        await audit(client, merchant, actor, 'customer.tax_id_updated', id);
+        return updated;
+      });
+      if (!customer) throw new ApiError(404, 'Not found');
+      return send(res, 200, customer);
+    }
     const integrationAction = dashboard && id && rest.length === 1 && (
       (collection === 'api-keys' && method === 'PUT' && rest[0] === 'ip-allowlist')
       || (collection === 'webhook-endpoints' && ((method === 'PUT' && rest[0] === 'filters')
@@ -1488,13 +1507,17 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     if (collection === 'customers') {
       const fields = customerFields;
       if (method === 'POST' && !id) {
-        const input = await json(req, ['name', 'email', 'document']);
+        const input = await json(req, ['name', 'email', 'document', 'tax_id']);
         const name = string(string(input.name, 'name', 120).trim(), 'name', 120);
         const document = input.document == null ? null : string(string(input.document, 'document', 40).trim(), 'document', 40);
+        const taxId = input.tax_id == null ? null : parseCustomerTaxId(input.tax_id);
+        if (taxId === undefined) throw new ApiError(400, 'Invalid CPF or CNPJ');
         const { rows } = await transaction(db, async (client) => {
           await authorizeGranted(client);
-          return client.query(`INSERT INTO customers (id, merchant_id, name, email, document)
-            VALUES ($1, $2, $3, $4, $5) RETURNING ${fields}`, [randomUUID(), merchant, name, email(input.email), document]);
+          const row = await client.query(`INSERT INTO customers (id, merchant_id, name, email, document, tax_id)
+            VALUES ($1, $2, $3, $4, $5, $6) RETURNING ${fields}`, [randomUUID(), merchant, name, email(input.email), document, taxId]);
+          if (taxId) await audit(client, merchant, actor, 'customer.tax_id_updated', row.rows[0].id);
+          return row;
         });
         return send(res, 201, rows[0]);
       }

@@ -1068,4 +1068,8 @@ export const migrations = [
     FOREIGN KEY (merchant_id, subscription_id) REFERENCES subscriptions (merchant_id, id) ON DELETE CASCADE
   );
   ` },
+  { version: 1049, sql: `
+  ALTER TABLE customers ADD COLUMN tax_id text CHECK (tax_id ~ '^([0-9]{11}|[0-9A-Z]{12}[0-9]{2})$'),
+    ADD CHECK (anonymized_at IS NULL OR tax_id IS NULL);
+  ` },
 ];

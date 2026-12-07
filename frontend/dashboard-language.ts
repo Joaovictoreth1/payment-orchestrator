@@ -1,4 +1,8 @@
 export const portuguese = {
+  "CPF or CNPJ (optional)": "CPF ou CNPJ (opcional)",
+  "Leave blank to remove it from invoices.": "Deixe em branco para removê-lo das faturas.",
+  "Save tax ID": "Salvar identificação fiscal",
+  "Tax ID saved.": "Identificação fiscal salva.",
   "Pause billing": "Pausar cobrança",
   "Resume billing": "Retomar cobrança",
   "Billing paused": "Cobrança pausada",

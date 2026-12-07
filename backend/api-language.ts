@@ -4,6 +4,7 @@ export const apiPortuguese: Readonly<Record<string, string>> = {
   'Invalid API key network allowlist': 'Lista de redes permitidas da chave de API inválida.',
   'Invalid portal form': 'Formulário do portal inválido.',
   'Invalid overview date range': 'Intervalo de datas da visão geral inválido.',
+  'Invalid CPF or CNPJ': 'CPF ou CNPJ inválido.',
   'Invalid subscription resume date': 'Data de retomada da assinatura inválida.',
   'Subscription cannot be paused or resumed in its current state': 'A assinatura não pode ser pausada ou retomada no estado atual.',
   'Invalid refund approval threshold': 'Limite de aprovação de reembolso inválido.',

@@ -418,8 +418,22 @@ test('teams enforce roles, one-use invites, tenant switching and append-only aud
       }
     });
     await t.test('owner exports and anonymizes customer data without erasing financial records', async () => {
-      const person = await item('customers', admin, { name: 'Privacy example', email: 'privacy@example.test', document: 'fake-doc' });
+      const person = await item('customers', admin, { name: 'Privacy example', email: 'privacy@example.test', document: 'fake-doc',
+        tax_id: '529.982.247-25' });
+      assert.equal(person.tax_id, '52998224725');
       const base = `customers/${person.id}`;
+      const setTax = (cookie: string, tax_id: string | null) => req(base + '/tax-id', { method: 'PUT', cookie, data: { tax_id } });
+      assert.equal((await setTax(currentViewer, '04.252.011/0001-10')).status, 403);
+      assert.equal((await setTax(b.cookie, '04.252.011/0001-10')).status, 404);
+      for (const invalid of ['529.982.247-26', '00000000000', '04.252.011/0001-00', '12.ABC.345/01DE-34', '04.252.011.0001-10']) {
+        assert.equal((await setTax(admin, invalid)).status, 400);
+      }
+      const taxReadKey = await item('api-keys', admin, { name: 'Tax ID read only', scopes: ['read'] });
+      assert.equal((await req(base + '/tax-id', { method: 'PUT', key: taxReadKey.key, data: { tax_id: null } })).status, 403);
+      assert.equal((await setTax(admin, null)).status, 200);
+      assert.equal((await (await setTax(admin, '12.ABC.345/01DE-35')).json()).tax_id, '12ABC34501DE35');
+      assert.equal((await (await setTax(admin, '04.252.011/0001-10')).json()).tax_id, '04252011000110');
+      assert.equal((await setTax(admin, '04252011000110')).status, 200);
       const exportPath = `${base}/data-export`;
       const erasePath = `${base}/anonymize`;
       const pay = await req('charges', { cookie: admin, idempotency: randomUUID(),
@@ -464,7 +478,9 @@ test('teams enforce roles, one-use invites, tenant switching and append-only aud
       assert.equal((await confirmPayment(payment.checkout_url)).status, 200);
       const pdf = await invoice(payment.id);
       assert.equal(pdf.headers.get('content-type'), 'application/pdf');
-      assert.match(await pdf.text(), /^%PDF-1\.4/);
+      const pdfText = await pdf.text();
+      assert.match(pdfText, /^%PDF-1\.4/);
+      assert.match(pdfText, /CNPJ: 04252011000110/);
       const alienPaymentResponse = await req('charges', { cookie: admin, idempotency: randomUUID(),
         data: { amount_cents: 1700, customer_id: customer.id, method: 'PIX' } });
       assert.equal(alienPaymentResponse.status, 201);
@@ -489,6 +505,7 @@ test('teams enforce roles, one-use invites, tenant switching and append-only aud
       assert.match(response.headers.get('content-disposition') ?? '', /^attachment/);
       const exported = await response.json();
       assert.equal(exported.customer.document, person.document);
+      assert.equal(exported.customer.tax_id, '04252011000110');
       assert.equal(exported.payments[0].id, payment.id);
       assert.equal(exported.quotes[0].description, 'private memo');
       assert.equal(exported.saved_cards.length, 2);
@@ -508,11 +525,16 @@ test('teams enforce roles, one-use invites, tenant switching and append-only aud
       assert.equal(stored.name, 'Anonymized customer');
       assert.equal(stored.email, `${person.id}@anonymized.invalid`);
       assert.equal(stored.document, null);
+      assert.equal(stored.tax_id, null);
+      const invoiceAfterErasure = await req(`invoices/${payment.id}`, { cookie: admin });
+      assert.equal(invoiceAfterErasure.status, 200);
+      assert.doesNotMatch(await invoiceAfterErasure.text(), /04252011000110/);
       assert.equal(stored.anonymized_at, first.anonymized_at);
       assert.equal(stored.charges.items[0].id, payment.id);
       const history = await db.query(`SELECT action FROM audit_log WHERE merchant_id = $1 AND target_id = $2 ORDER BY id`, [a.id, person.id]);
       assert.deepEqual(history.rows.map((row) => row.action),
-        ['customer.portal_created', 'customer.billing_details_updated', 'customer.data_exported', 'customer.anonymized']);
+        ['customer.tax_id_updated', 'customer.tax_id_updated', 'customer.tax_id_updated', 'customer.tax_id_updated',
+          'customer.portal_created', 'customer.billing_details_updated', 'customer.data_exported', 'customer.anonymized']);
       const erased = await (await req(exportPath, { cookie: a.cookie })).json();
       assert.equal(erased.quotes[0].description, '');
       assert.ok(erased.saved_cards[0].revoked_at);

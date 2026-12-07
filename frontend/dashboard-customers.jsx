@@ -45,7 +45,7 @@ export function Customers({ data, open, onCreate, savedViews }) {
   </section>;
 }
 
-export function CustomerDetails({ row, merchantId, managePortal, copy, busy, onCardCharge, onExport, onAnonymize }) {
+export function CustomerDetails({ row, merchantId, managePortal, copy, busy, onCardCharge, onExport, onAnonymize, onTaxId }) {
   const [offset, setOffset] = useState(0);
   const [result, setResult] = useState(null);
   const [portal, setPortal] = useState(null);
@@ -121,10 +121,19 @@ export function CustomerDetails({ row, merchantId, managePortal, copy, busy, onC
     <dl className="detail-list">
       <div><dt>{message('Email')}</dt><dd>{row.email}</dd></div>
       {row.document && <div><dt>{message('Document')}</dt><dd>{row.document}</dd></div>}
+      {row.tax_id && <div><dt>{row.tax_id.length === 11 ? 'CPF' : 'CNPJ'}</dt><dd>{row.tax_id}</dd></div>}
       <div><dt>{message('Total operations')}</dt><dd>{row.totals.count}</dd></div>
       <div><dt>{message('Gross paid')}</dt><dd>{currency(row.totals.paid_cents)}</dd></div>
       <div><dt>{message('Refunded total')}</dt><dd>{currency(row.totals.refunded_cents)}</dd></div>
     </dl>
+    {onTaxId && <form className="stack" key={row.tax_id} onSubmit={(event) => {
+      event.preventDefault();
+      onTaxId(new FormData(event.currentTarget).get('tax_id').trim() || null);
+    }}>
+      <label>{message('CPF or CNPJ (optional)')}<input name="tax_id" defaultValue={row.tax_id ?? ''} maxLength={24} autoComplete="off" /></label>
+      <small>{message('Leave blank to remove it from invoices.')}</small>
+      <button className="secondary" disabled={busy}>{message('Save tax ID')}</button>
+    </form>}
     <h3>{message('Payment and link history')}</h3>
     {current?.error && <p role="alert" className="notice error">{current.error}</p>}
     {!charges && !current?.error && <p role="status">{message('Loading history…')}</p>}

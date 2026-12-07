@@ -1,11 +1,12 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import type { Currency } from './catalog.ts';
+import { taxIdLabel } from './customer-tax-id.ts';
 import { transaction } from './db.ts';
 import { queueMail } from './email.ts';
 import { audit, type Actor } from './teams.ts';
 
-type InvoiceDetails = { tax_currency: Currency | null; net_cents: number | null; tax_cents: number | null;
+type InvoiceDetails = { tax_id: string | null; tax_currency: Currency | null; net_cents: number | null; tax_cents: number | null;
   quantity: number | null; unit_amount_cents: number | null; period_start: Date | null; period_end: Date | null };
 type Invoice = { number: string; charge_id: string; amount_cents: number; issued_at: Date } & InvoiceDetails;
 const sign = (key: Buffer, value: string, purpose: string) => createHmac('sha256', key).update(purpose + ':v1:' + value).digest('base64url');
@@ -26,18 +27,20 @@ export function verifyInvoiceLink(key: Buffer, token: string, now = Date.now(), 
 export async function findInvoice(db: Pool | PoolClient, charge: string, merchant?: string, customer?: string) {
   const { rows } = await db.query<Invoice>(`
     SELECT i.number, i.charge_id, i.amount_cents, i.issued_at, t.currency AS tax_currency, t.net_cents, t.tax_cents,
-      m.quantity, m.unit_amount_cents, m.period_start, m.period_end
+      m.quantity, m.unit_amount_cents, m.period_start, m.period_end, customer.tax_id
     FROM invoices i LEFT JOIN charge_tax t USING (merchant_id, charge_id)
     LEFT JOIN metered_invoice_details m USING (merchant_id, charge_id)
+    JOIN charges c ON (c.merchant_id, c.id) = (i.merchant_id, i.charge_id)
+    LEFT JOIN customers customer ON (customer.merchant_id, customer.id) = (c.merchant_id, c.customer_id)
     WHERE i.charge_id = $1 AND ($2::uuid IS NULL OR i.merchant_id = $2)
-      AND ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM charges c WHERE (c.merchant_id, c.id) = (i.merchant_id, i.charge_id)
-        AND c.customer_id = $3 AND c.provider = 'sandbox'))`, [charge, merchant ?? null, customer ?? null]);
+      AND ($3::uuid IS NULL OR (c.customer_id = $3 AND c.provider = 'sandbox'))`, [charge, merchant ?? null, customer ?? null]);
   return rows[0];
 }
 
 export function invoicePdf(invoice: Omit<Invoice, 'number'> & { number: string | null }) {
   const lines = ['ORQUESTRADOR - SANDBOX', invoice.number ? `Fatura de teste #${invoice.number}` : 'Cobranca de teste - nao quitada', `Cobranca: ${invoice.charge_id}`,
     `Emissao UTC: ${invoice.issued_at.toISOString().slice(0, 10)}`, `Valor a pagar: BRL ${(invoice.amount_cents / 100).toFixed(2)}`,
+    ...(invoice.tax_id ? [`${taxIdLabel(invoice.tax_id)}: ${invoice.tax_id}`] : []),
     ...(invoice.tax_currency ? [
       `Valor antes de impostos e creditos: ${invoice.tax_currency} ${((invoice.net_cents ?? 0) / 100).toFixed(2)}`,
       `Imposto: ${invoice.tax_currency} ${((invoice.tax_cents ?? 0) / 100).toFixed(2)}`,
@@ -75,12 +78,13 @@ export async function findHostedInvoice(db: Pool | PoolClient, charge: string) {
   return (await db.query<Hosted>(`
     SELECT h.charge_id, c.amount_cents, c.status, h.created_at, h.due_at, h.reminder_queued_at,
       i.number, COALESCE(i.issued_at, h.created_at) AS issued_at, t.currency AS tax_currency, t.net_cents, t.tax_cents,
-      m.quantity, m.unit_amount_cents, m.period_start, m.period_end,
+      m.quantity, m.unit_amount_cents, m.period_start, m.period_end, customer.tax_id,
       c.status = 'pending' AND (c.boleto_expires_at IS NULL OR c.boleto_expires_at > now()) AS can_pay
     FROM hosted_invoices h JOIN charges c ON c.merchant_id = h.merchant_id AND c.id = h.charge_id
     LEFT JOIN invoices i ON i.merchant_id = h.merchant_id AND i.charge_id = h.charge_id
     LEFT JOIN charge_tax t ON t.merchant_id = h.merchant_id AND t.charge_id = h.charge_id
     LEFT JOIN metered_invoice_details m ON m.merchant_id = h.merchant_id AND m.charge_id = h.charge_id
+    LEFT JOIN customers customer ON (customer.merchant_id, customer.id) = (c.merchant_id, c.customer_id)
     WHERE h.charge_id = $1`, [charge])).rows[0];
 }
 

@@ -2,7 +2,7 @@ import type { Pool, PoolClient } from 'pg';
 import { transaction } from './db.ts';
 import { audit, type Actor } from './teams.ts';
 
-export const customerFields = 'id, name, email, document, created_at, anonymized_at';
+export const customerFields = 'id, name, email, document, tax_id, created_at, anonymized_at';
 
 const linkedRecords = {
   payments: "SELECT id, kind, amount_cents, method, provider, status, refunded_cents, payer_email, created_at FROM charges",
@@ -53,7 +53,7 @@ export function anonymizeCustomer(db: Pool, merchant: string, id: string, actor:
     if (!customer) return { error: 'missing' as const };
     if (customer.anonymized_at) return { item: { id, anonymized_at: customer.anonymized_at } };
     const { rows: [item] } = await client.query(`UPDATE customers SET name = 'Anonymized customer',
-      email = id::text || '@anonymized.invalid', document = NULL, anonymized_at = clock_timestamp()
+      email = id::text || '@anonymized.invalid', document = NULL, tax_id = NULL, anonymized_at = clock_timestamp()
       WHERE merchant_id = $1 AND id = $2 RETURNING id, anonymized_at`, args);
     await client.query(`UPDATE portal_links SET revoked_at = COALESCE(revoked_at, $3)
       WHERE merchant_id = $1 AND customer_id = $2 AND revoked_at IS NULL`, [...args, item.anonymized_at]);
