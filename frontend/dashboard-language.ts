@@ -42,6 +42,7 @@ export const portuguese = {
   "Balance and statement": "Saldo e extrato",
   "Settlement currency": "Moeda de liquidação",
   "Promotion code": "Código promocional",
+  "Checkout reminder requested.": "Lembrete do checkout solicitado.",
   "Coupon": "Cupom",
   "Metered billing": "Faturamento por consumo",
   "Catalog payment links": "Links de pagamento do catálogo",

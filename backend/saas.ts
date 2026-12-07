@@ -11,6 +11,7 @@ import { archiveCatalogLink, catalogLinkResponse, createCatalogLink, listCatalog
 import { applyResult, createCharge, publicCharge, reviewCharge, type Charge, type Providers } from './charges.ts';
 import { cartTax, checkoutCart, checkoutInput, checkoutResponse, createCheckoutSession, listCheckoutSessions, readCheckoutSession } from './checkout-sessions.ts';
 import { checkoutAction } from './checkout-challenge.ts';
+import { recoveryConsent, scheduleCheckoutRecovery, unsubscribeCheckoutRecovery, validRecoveryUnsubscribe } from './checkout-recovery.ts';
 import { couponCode, couponFields, saveCoupon } from './coupons.ts';
 import { canManage, customRoles, grantFor, saveCustomRole, validTeamGrants } from './custom-team-roles.ts';
 import { anonymizeCustomer, customerFields, exportCustomer } from './customer-privacy.ts';
@@ -180,7 +181,7 @@ function authCookie(req: IncomingMessage) {
 }
 
 function checkout(res: ServerResponse, charge: Charge, brand: Awaited<ReturnType<typeof readBranding>>, language: Language,
-  order?: Awaited<ReturnType<typeof checkoutCart>>) {
+  order?: Awaited<ReturnType<typeof checkoutCart>>, consent?: Awaited<ReturnType<typeof recoveryConsent>>, recoveryUnavailable = false) {
   const en = language === 'en';
   const amount = (charge.amount_cents / 100).toLocaleString(language, { style: 'currency', currency: 'BRL' });
   const messages = en ? { pending: 'Awaiting payment', processing: 'Preparing payment', approved: 'Payment approved', declined: 'Payment declined',
@@ -216,7 +217,15 @@ function checkout(res: ServerResponse, charge: Charge, brand: Awaited<ReturnType
         { style: 'currency', currency: order.currency })}</p>` : ''}
       ${order.promotion_code ? `<p>${en ? 'Promotion discount' : 'Desconto promocional'}: ${(order.discount_cents / 100).toLocaleString(language,
         { style: 'currency', currency: order.currency })}</p>` : ''}` : '';
-  send(res, 200, `<!doctype html><html lang="${language}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title><link rel="stylesheet" href="/assets/dashboard.css">${brandStyles(brand)}<main class="saas-shell"><section class="panel stack">${languageLinks(language)}${brandBadge(brand)}<h1>${title}</h1><p>${en ? 'No real money will move.' : 'Nenhum dinheiro será movimentado.'}</p>${cart}<p>${amount} · ${{ PIX: 'Pix', CARD: en ? 'Card' : 'Cartão', BOLETO: 'Boleto' }[charge.method]}</p><p role="status">${messages[charge.status]}</p>${details}${buttons}</section></main></html>`, media.html, 'no-referrer', true);
+  const recovery = charge.status !== 'pending' || !consent ? '' : consent.opted_in
+    ? `<p>${en ? 'Sandbox checkout reminder requested.' : 'Lembrete do checkout sandbox solicitado.'}</p>`
+    : recoveryUnavailable ? `<p>${en ? 'A reminder is unavailable for this checkout.' : 'Um lembrete não está disponível para este checkout.'}</p>`
+    : consent.available ? `<form method="post">
+      <p>${en ? 'Send one email to the customer on this order if the checkout is still unpaid in an hour.'
+        : 'Envie um e-mail ao cliente deste pedido se o checkout continuar pendente após uma hora.'}</p>
+      <button name="outcome" value="recovery_opt_in">${en ? 'Email me a reminder' : 'Enviar um lembrete por e-mail'}</button>
+    </form>` : '';
+  send(res, 200, `<!doctype html><html lang="${language}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title><link rel="stylesheet" href="/assets/dashboard.css">${brandStyles(brand)}<main class="saas-shell"><section class="panel stack">${languageLinks(language)}${brandBadge(brand)}<h1>${title}</h1><p>${en ? 'No real money will move.' : 'Nenhum dinheiro será movimentado.'}</p>${cart}<p>${amount} · ${{ PIX: 'Pix', CARD: en ? 'Card' : 'Cartão', BOLETO: 'Boleto' }[charge.method]}</p><p role="status">${messages[charge.status]}</p>${details}${buttons}${recovery}</section></main></html>`, media.html, 'no-referrer', true);
 }
 
 export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashboardDir, mercado, mercadoSecret, log,
@@ -261,7 +270,7 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     const requestedLanguage = searchParams.get('lang');
     const language = selectLanguage(requestedLanguage, req.headers.cookie, req.headers['accept-language']);
     if (path === '/app' || path.startsWith('/checkout/') || path.startsWith('/portal/') || path.startsWith('/hosted-invoice/')
-      || path.startsWith('/catalog-pay/')) {
+      || path.startsWith('/catalog-pay/') || path.startsWith('/checkout-unsubscribe/')) {
       res.setHeader('Content-Language', language);
       res.setHeader('Vary', 'Accept-Language, Cookie');
       if (method === 'GET' && (requestedLanguage === 'en' || requestedLanguage === 'pt-BR')) {
@@ -400,6 +409,18 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         ${languageLinks(language)}<h1>${name}</h1><p>${en ? 'No real money will move.' : 'Nenhum dinheiro será movimentado.'}</p>
         ${form}</section></main></html>`, media.html, 'strict-origin');
     }
+    const [, unsubscribeId, unsubscribeToken] = /^\/checkout-unsubscribe\/([^./]+)\.([^/]+)$/.exec(path) ?? [];
+    if (unsubscribeId && uuid.test(unsubscribeId) && validRecoveryUnsubscribe(encryptionKey, unsubscribeId, unsubscribeToken)
+      && (method === 'GET' || method === 'POST')) {
+      if (method === 'POST' && !await unsubscribeCheckoutRecovery(db, unsubscribeId)) throw new ApiError(404, 'Not found');
+      const en = language === 'en';
+      const heading = en ? 'Sandbox checkout reminders' : 'Lembretes do checkout sandbox';
+      return send(res, 200, `<!doctype html><html lang="${language}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>${heading}</title><link rel="stylesheet" href="/assets/dashboard.css"><main class="saas-shell"><section class="panel stack">
+        ${languageLinks(language)}<h1>${heading}</h1>${method === 'POST'
+          ? `<p role="status">${en ? 'Unsubscribed from this store’s checkout reminders.' : 'Lembretes de checkout desta loja cancelados.'}</p>`
+          : `<form method="post"><button>${en ? 'Unsubscribe' : 'Cancelar lembretes'}</button></form>`}</section></main></html>`, media.html);
+    }
     const [, checkoutId, signature] = /^\/checkout\/([^./]+)\.([^/]+)$/.exec(path) ?? [];
     if (checkoutId && uuid.test(checkoutId) && validSandboxCheckout(checkoutId, signature, encryptionKey)
       && (method === 'GET' || method === 'POST')) {
@@ -414,13 +435,20 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       if (method === 'GET') {
         const display = charge.checkout_expired && ['pending', 'processing', 'unknown', 'requires_review'].includes(charge.status)
           ? { ...charge, status: 'expired' as const } : charge;
-        return checkout(res, display, brand, language, order);
+        const consent = order && display.status === 'pending' ? await recoveryConsent(db, charge.merchant_id, charge.id) : undefined;
+        return checkout(res, display, brand, language, order, consent);
       }
       const result = new URLSearchParams(await read(req, 'application/x-www-form-urlencoded')).get('outcome');
+      if (result === 'recovery_opt_in') {
+        await scheduleCheckoutRecovery(db, charge.merchant_id, charge.id, baseUrl, encryptionKey, language);
+        const consent = order && await recoveryConsent(db, charge.merchant_id, charge.id);
+        return checkout(res, charge, brand, language, order, consent, !consent?.opted_in);
+      }
       if (!checkoutAction(result)) throw new ApiError(400, 'Invalid outcome');
       const updated = await applyResult(db, charge, { checkout: result }, encryptionKey, baseUrl);
       if (!updated) throw new ApiError(404, 'Not found');
-      return checkout(res, updated, brand, language, order);
+      const consent = order && updated.status === 'pending' ? await recoveryConsent(db, charge.merchant_id, charge.id) : undefined;
+      return checkout(res, updated, brand, language, order, consent);
     }
 
     const dashboard = path.startsWith('/dashboard/v1/');

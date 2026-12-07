@@ -48,6 +48,13 @@ export async function sendMailOne(db: Pool, key: Buffer, send?: MailSender) {
     WITH due AS (
       SELECT id FROM email_outbox WHERE sent_at IS NULL AND sending_at IS NULL AND attempts < 8
       AND next_attempt_at <= now() AND (expires_at IS NULL OR expires_at > now())
+      AND (checkout_recovery_id IS NULL OR EXISTS (
+        SELECT 1 FROM checkout_recovery r
+        JOIN charges c ON (c.merchant_id, c.id) = (r.merchant_id, r.charge_id)
+        JOIN customers p ON (p.merchant_id, p.id) = (r.merchant_id, r.customer_id)
+        WHERE r.charge_id = email_outbox.checkout_recovery_id AND c.status = 'pending' AND p.anonymized_at IS NULL
+          AND NOT EXISTS (SELECT 1 FROM checkout_recovery_unsubscribes u WHERE (u.merchant_id, u.customer_id) = (r.merchant_id, r.customer_id))
+      ))
       ORDER BY next_attempt_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
     ) UPDATE email_outbox e SET attempts = e.attempts + 1, sending_at = clock_timestamp()
       FROM due WHERE e.id = due.id RETURNING e.id, e.attempts, e.message_ciphertext`);

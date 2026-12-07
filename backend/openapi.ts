@@ -91,6 +91,7 @@ const schemas = {
   CheckoutSession: shape({ id, charge_id: id, created_at: timestamp, method: checkoutMethod, status: { enum: statuses },
     amount_cents: { ...amount, minimum: 0 }, tax_cents: taxCents, currency: { enum: catalogCurrencies }, checkout_url: nullable(text),
     customer_id: id, promotion_code: promotionFields.code, discount_cents: taxCents,
+    recovery_opted_in_at: { ...timestamp, description: 'Data de solicitação de um lembrete pelo comprador no checkout hospedado.' },
     settlement_currency: { enum: catalogCurrencies }, settlement_amount_cents: { ...amount, minimum: 0 }, brl_cents_per_unit: { type: 'integer', minimum: 1 },
     line_items: { type: 'array', items: shape({ ...cartFields, name: text, unit_amount_cents: amount, tax_rate: taxRate },
       ['price_id', 'quantity', 'name', 'unit_amount_cents']) } },

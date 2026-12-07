@@ -224,6 +224,20 @@ exigem proprietário e são auditadas. O SDK permite saques manuais com
 
 Em **Saldo e extrato → Relatórios por e-mail**, proprietários e administradores podem habilitar um resumo semanal (segunda-feira) ou mensal, à meia-noite UTC. O e-mail contém totais do extrato por tipo e receita líquida de reembolsos por método do período calendário encerrado, sem dados de pagadores. O destinatário é o e-mail do cadastro do lojista. O outbox recebe no máximo um relatório por lojista, frequência e período; após indisponibilidade o worker retoma períodos atrasados. É desativado por padrão e depende da configuração SMTP para entrega.
 
+### Lembrete de checkout não concluído
+
+No checkout de catálogo associado a um cliente fictício, o comprador pode
+solicitar um e-mail de lembrete. O envio só ocorre se o pagamento ainda estiver
+pendente após uma hora e dentro de 24 horas após a criação do checkout, com
+SMTP sandbox configurado. Não há envio automático sem consentimento, nem
+lembretes para links com estoque reservado.
+
+Há no máximo um lembrete por checkout e um agendamento por cliente e loja a
+cada 24 horas. O e-mail contém o link assinado para retomar o checkout e um
+link separado para cancelar futuros lembretes da loja. Abrir o link de
+cancelamento não altera a preferência até confirmar. O agendamento fica
+visível em `recovery_opted_in_at` no objeto `CheckoutSession` da API e do SDK.
+
 ### 3-D Secure no checkout sandbox
 
 Em um checkout hospedado de cartão, clique em **Usar cartão de teste com 3-D Secure**

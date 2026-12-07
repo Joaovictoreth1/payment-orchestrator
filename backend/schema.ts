@@ -1005,4 +1005,20 @@ export const migrations = [
     ADD CHECK (checkout_challenge IS NULL OR
       (provider = 'sandbox' AND method = 'CARD' AND checkout_challenge IN ('pending', 'succeeded', 'failed', 'abandoned')));
   ` },
+  { version: 1043, sql: `
+  CREATE TABLE checkout_recovery (
+    charge_id uuid PRIMARY KEY,
+    merchant_id uuid NOT NULL, customer_id uuid NOT NULL,
+    opted_in_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    FOREIGN KEY (merchant_id, charge_id) REFERENCES charges (merchant_id, id) ON DELETE CASCADE,
+    FOREIGN KEY (merchant_id, customer_id) REFERENCES customers (merchant_id, id) ON DELETE CASCADE
+  );
+  CREATE INDEX checkout_recovery_limit ON checkout_recovery (merchant_id, customer_id, opted_in_at DESC);
+  CREATE TABLE checkout_recovery_unsubscribes (
+    merchant_id uuid NOT NULL, customer_id uuid NOT NULL,
+    PRIMARY KEY (merchant_id, customer_id),
+    FOREIGN KEY (merchant_id, customer_id) REFERENCES customers (merchant_id, id) ON DELETE CASCADE
+  );
+  ALTER TABLE email_outbox ADD COLUMN checkout_recovery_id uuid REFERENCES checkout_recovery ON DELETE CASCADE;
+  ` },
 ];

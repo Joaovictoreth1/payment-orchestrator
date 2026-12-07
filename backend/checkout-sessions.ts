@@ -21,6 +21,7 @@ type Session = {
   method: Input['method']; status: Charge['status']; amount_cents: number; request_hash: string;
   currency: Currency; brl_cents_per_unit: number; settlement_currency: Currency;
   customer_id: string | null; promotion_code: string | null; discount_cents: number;
+  recovery_opted_in_at: Date | null;
 };
 
 export function checkoutInput(data: Record<string, unknown>): Input | undefined {
@@ -50,15 +51,17 @@ export function checkoutInput(data: Record<string, unknown>): Input | undefined 
 
 const select = `SELECT s.id, s.charge_id, s.created_at, s.line_items, s.request_hash, s.currency,
   s.brl_cents_per_unit, c.status, c.method, c.amount_cents, m.settlement_currency,
-  c.customer_id, s.promotion_code, s.discount_cents
+  c.customer_id, s.promotion_code, s.discount_cents, r.opted_in_at AS recovery_opted_in_at
   FROM checkout_sessions s JOIN charges c ON c.id = s.charge_id AND c.merchant_id = s.merchant_id
-  JOIN merchants m ON m.id = s.merchant_id`;
+  JOIN merchants m ON m.id = s.merchant_id
+  LEFT JOIN checkout_recovery r ON (r.merchant_id, r.charge_id) = (s.merchant_id, s.charge_id)`;
 
 export function checkoutResponse(row: Session, baseUrl: string, secret: Buffer, showUrl: boolean) {
   const { id, charge_id, created_at, line_items, method, status, currency, brl_cents_per_unit, settlement_currency } = row;
   const { total_cents: amount_cents, tax_cents } = cartTax(line_items);
   return { id, charge_id, created_at, line_items, method, status, amount_cents: amount_cents - row.discount_cents, currency,
     ...(row.customer_id ? { customer_id: row.customer_id } : {}),
+    ...(row.recovery_opted_in_at ? { recovery_opted_in_at: row.recovery_opted_in_at } : {}),
     ...(row.promotion_code ? { promotion_code: row.promotion_code, discount_cents: row.discount_cents } : {}),
     ...(line_items.some((line) => line.tax_rate) ? { tax_cents } : {}),
     settlement_currency, settlement_amount_cents: settlementAmount(row.amount_cents, settlement_currency), brl_cents_per_unit,

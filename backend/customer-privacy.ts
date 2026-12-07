@@ -69,7 +69,7 @@ export function anonymizeCustomer(db: Pool, merchant: string, id: string, actor:
         AND d.payload::jsonb #>> '{data,customer_id}' = $2::text AND (d.payload::jsonb -> 'data') ? 'description'`, args);
     await client.query(`DELETE FROM email_outbox e USING charges c WHERE e.merchant_id = c.merchant_id
       AND c.merchant_id = $1 AND c.customer_id = $2 AND e.sent_at IS NULL AND e.sending_at IS NULL
-      AND (e.id IN ('receipt:' || c.id, 'invoice-overdue:' || c.id, 'dunning:failed:' || c.id, 'dunning:review:' || c.id)
+      AND (e.id IN ('receipt:' || c.id, 'invoice-overdue:' || c.id, 'dunning:failed:' || c.id, 'dunning:review:' || c.id, 'checkout-recovery:' || c.id)
         OR (e.id LIKE 'dunning:retry:%' AND split_part(e.id, ':', 4) = c.id::text))`, args);
     await audit(client, merchant, actor, 'customer.anonymized', id);
     return { item };

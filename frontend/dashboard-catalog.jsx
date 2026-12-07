@@ -100,6 +100,7 @@ export function Catalog({ data, busy, canWrite, canEditCatalog, onCreate, onArch
         <strong>{money(session.amount_cents, session.currency)}</strong>{' · ' + statuses[session.status]}
         {session.tax_cents != null && <p>{message('Tax:')} {money(session.tax_cents, session.currency)}</p>}
         {session.promotion_code && <p>{message('Promotion discount:')} {money(session.discount_cents, session.currency)} · {session.promotion_code}</p>}
+        {session.recovery_opted_in_at && <p>{message('Checkout reminder requested.')}</p>}
         {session.currency !== session.settlement_currency && <p>{message('Sandbox settlement:')}{' '}
           {money(session.settlement_amount_cents, session.settlement_currency)}</p>}
         <ul>{session.line_items.map((line) => <li key={line.price_id}>{line.quantity} × {line.name}</li>)}</ul>

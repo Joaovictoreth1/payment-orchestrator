@@ -138,4 +138,7 @@ test('dashboard shows the price and BRL settlement for a USD cart', async ({ pag
     .getByRole('link', { name: 'Open checkout' }).click();
   await expect(page.getByText('Promotion discount: $1.80')).toBeVisible();
   await expect(page.getByText(/R\$36\.00/)).toBeVisible();
+  await page.getByRole('button', { name: 'Email me a reminder' }).click();
+  await expect(page.getByText('Sandbox checkout reminder requested.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Email me a reminder' })).toHaveCount(0);
 });
