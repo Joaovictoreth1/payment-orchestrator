@@ -224,6 +224,22 @@ exigem proprietário e são auditadas. O SDK permite saques manuais com
 
 Em **Saldo e extrato → Relatórios por e-mail**, proprietários e administradores podem habilitar um resumo semanal (segunda-feira) ou mensal, à meia-noite UTC. O e-mail contém totais do extrato por tipo e receita líquida de reembolsos por método do período calendário encerrado, sem dados de pagadores. O destinatário é o e-mail do cadastro do lojista. O outbox recebe no máximo um relatório por lojista, frequência e período; após indisponibilidade o worker retoma períodos atrasados. É desativado por padrão e depende da configuração SMTP para entrega.
 
+### Visualizações pessoais do painel
+
+Em **Cobranças** ou **Clientes**, escolha os filtros, dê um nome e salve.
+Selecione uma visualização para reaplicar ou excluir. Cada membro, inclusive
+quem tem acesso somente de leitura, tem até 20 visualizações privadas por
+tela e por lojista. Elas não incluem resultados, páginas ou registros abertos;
+use termos de busca fictícios no sandbox. A filtragem mantém o limite do
+painel de 1.000 registros recentes.
+
+`GET /dashboard/v1/saved-views` lista as visualizações da sessão;
+`POST /dashboard/v1/saved-views` cria com `screen`, `name` e `filters`.
+Repetir a mesma criação retorna a visualização existente; reutilizar o nome
+com filtros diferentes retorna 409. `DELETE /dashboard/v1/saved-views/{id}`
+exclui de forma idempotente. Chaves de API não têm acesso a esses endpoints;
+o SDK exporta o tipo `Schemas['SavedDashboardView']`.
+
 ### Reconhecimento de receita sandbox
 
 Em **Receita**, consulte o valor reconhecido e diferido no relógio de

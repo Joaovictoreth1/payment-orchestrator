@@ -988,4 +988,16 @@ export const migrations = [
   FROM subscriptions s JOIN plans plan ON plan.merchant_id = s.merchant_id AND plan.id = s.plan_id
   WHERE s.merchant_id = p.merchant_id AND s.id = p.subscription_id AND p.period_end IS NULL;
   ` },
+  { version: 1041, sql: `
+  CREATE TABLE dashboard_saved_views (
+    merchant_id uuid NOT NULL, user_id uuid NOT NULL, id uuid NOT NULL,
+    screen text NOT NULL CHECK (screen IN ('charges', 'customers')),
+    name text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 64),
+    filters jsonb NOT NULL CHECK (jsonb_typeof(filters) = 'object'),
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (merchant_id, user_id, id),
+    UNIQUE (merchant_id, user_id, screen, name),
+    FOREIGN KEY (merchant_id, user_id) REFERENCES merchant_members ON DELETE CASCADE
+  );
+  ` },
 ];

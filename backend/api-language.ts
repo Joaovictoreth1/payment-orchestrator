@@ -1,6 +1,9 @@
 import type { Language } from './language.ts';
 
 export const apiPortuguese: Readonly<Record<string, string>> = {
+  'Invalid saved view': 'Visualização salva inválida.',
+  'Saved view limit reached': 'Limite de visualizações salvas atingido.',
+  'A saved view already has this name': 'Já existe uma visualização salva com este nome.',
   'Invalid sandbox verification checklist': 'Lista de verificação sandbox inválida.',
   'Complete the sandbox checklist before verification': 'Conclua a lista sandbox antes da verificação.',
   'Sandbox verification is complete': 'A verificação sandbox está concluída.',

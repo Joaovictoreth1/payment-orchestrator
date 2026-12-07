@@ -44,6 +44,7 @@ test('the served OpenAPI 3.1 document covers every registered public method and 
     assert.deepEqual(documented.filter((route) => route.includes(' /dashboard/v1/')).sort(), [
       'DELETE /dashboard/v1/csv-schedules/{id}',
       'DELETE /dashboard/v1/customers/{id}/portal/{linkId}',
+      'DELETE /dashboard/v1/saved-views/{id}',
       'GET /dashboard/v1/api-keys/{id}/usage',
       'GET /dashboard/v1/api-request-logs',
       'GET /dashboard/v1/csv-exports',
@@ -60,6 +61,7 @@ test('the served OpenAPI 3.1 document covers every registered public method and 
       'GET /dashboard/v1/sandbox-bank-accounts',
       'GET /dashboard/v1/sandbox-onboarding',
       'GET /dashboard/v1/sandbox-payout-schedule',
+      'GET /dashboard/v1/saved-views',
       'GET /dashboard/v1/search',
       'GET /dashboard/v1/settlement-settings',
       'GET /dashboard/v1/team-activity',
@@ -70,6 +72,7 @@ test('the served OpenAPI 3.1 document covers every registered public method and 
       'POST /dashboard/v1/invoices/{id}/hosted',
       'POST /dashboard/v1/sandbox-bank-accounts',
       'POST /dashboard/v1/sandbox-onboarding',
+      'POST /dashboard/v1/saved-views',
       'POST /dashboard/v1/webhook-endpoints/{id}/rotate-secret',
       'PUT /dashboard/v1/custom-roles/{id}',
       'PUT /dashboard/v1/customers/{id}/anonymize',
@@ -205,6 +208,32 @@ test('teams enforce roles, one-use invites, tenant switching and append-only aud
     }
     assert.equal((await req('audit-log', { cookie: guest })).status, 403);
     assert.equal((await req('members', { cookie: guest })).status, 403);
+    await t.test('saved views are private to a merchant membership, including viewers', async () => {
+      const data = { screen: 'charges', name: 'Pending Pix', filters: { status: 'pending', method: 'PIX' } };
+      const save = (input: object) => req('saved-views', { cookie: guest, data: input });
+      const list = async (cookie: string) => (await (await req('saved-views', { cookie })).json()).items;
+      const deleteAs = (cookie: string, id: string) => req('saved-views/' + id, { cookie, method: 'DELETE' });
+      assert.equal((await save({ ...data, screen: 'customers' })).status, 400);
+      assert.equal((await save({ ...data, filters: { from: '2025-02-29' } })).status, 400);
+      const responses = await Promise.all([save(data), save(data)]);
+      assert.deepEqual(responses.map(({ status }) => status).sort(), [200, 201]);
+      const [first, retry] = await Promise.all(responses.map((response) => response.json()));
+      assert.deepEqual(first, retry);
+      assert.deepEqual(await list(guest), [first]);
+      assert.equal((await save({ ...data, filters: { status: 'approved' } })).status, 409);
+      assert.deepEqual(await list(a.cookie), []);
+      assert.deepEqual(await list(b.cookie), []);
+      assert.equal((await deleteAs(a.cookie, first.id)).status, 204);
+      assert.equal((await deleteAs(b.cookie, first.id)).status, 204);
+      assert.deepEqual(await list(guest), [first]);
+      const key = await item('api-keys', a.cookie, { name: 'Saved views read', scopes: ['read'] });
+      assert.equal((await req('saved-views', { key: key.key })).status, 404);
+      assert.equal((await deleteAs(guest, first.id)).status, 204);
+      assert.equal((await deleteAs(guest, first.id)).status, 204);
+      assert.deepEqual(await list(guest), []);
+      const { rows } = await db.query(`SELECT action FROM audit_log WHERE merchant_id = $1 AND target_id = $2 ORDER BY id`, [a.id, first.id]);
+      assert.deepEqual(rows.map(({ action }) => action), ['dashboard.view_saved', 'dashboard.view_removed']);
+    });
     await t.test('custom roles delegate only selected capabilities in one merchant', async () => {
       const roleInput = { name: 'Customer support', permissions: ['customers:create', 'catalog:edit'] };
       assert.equal((await req('custom-roles', { cookie: guest, data: roleInput })).status, 403);

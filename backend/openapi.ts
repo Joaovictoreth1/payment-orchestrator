@@ -3,6 +3,7 @@ import { catalogCurrencies } from './catalog.ts';
 import { teamGrants } from './custom-team-roles.ts';
 import { onboardingSteps } from './onboarding.ts';
 import { cardFixtures } from './saved-cards.ts';
+import { savedChargeMethods, savedChargeSorts, savedChargeStatuses, savedCustomerSorts, savedCustomerStatuses, savedViewScreens } from './saved-views.ts';
 import { eventTypePattern } from './webhooks.ts';
 
 const amount = { type: 'integer', minimum: 1, maximum: 100_000_000 };
@@ -11,8 +12,16 @@ const text = { type: 'string' };
 const timestamp = { type: 'string', format: 'date-time' };
 const customRolePermissions = { type: 'array', items: { enum: teamGrants }, minItems: 1, maxItems: teamGrants.length, uniqueItems: true };
 const completedSteps = { type: 'array', items: { enum: onboardingSteps }, uniqueItems: true };
-const eventTypes = { type: 'array', maxItems: 50, uniqueItems: true, items: { ...text, maxLength: 80, pattern: eventTypePattern } };
 const shape = (properties: object, required: string[] = []) => ({ type: 'object', properties, required, additionalProperties: false });
+const savedViewFields = {
+  screen: { enum: savedViewScreens }, name: { ...text, minLength: 1, maxLength: 64 },
+  filters: { anyOf: [
+    shape({ query: { ...text, maxLength: 128 }, status: { enum: ['', ...savedChargeStatuses] },
+      method: { enum: ['', ...savedChargeMethods] }, sort: { enum: savedChargeSorts }, from: text, to: text }, []),
+    shape({ query: { ...text, maxLength: 128 }, status: { enum: ['', ...savedCustomerStatuses] }, sort: { enum: savedCustomerSorts } }, []),
+  ] },
+};
+const eventTypes = { type: 'array', maxItems: 50, uniqueItems: true, items: { ...text, maxLength: 80, pattern: eventTypePattern } };
 const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
 const nullable = (schema: object) => ({ anyOf: [schema, { type: 'null' }] });
 const paged = (schema: object) => shape({ items: { type: 'array', items: schema }, next_offset: nullable({ type: 'integer' }) }, ['items', 'next_offset']);
@@ -152,6 +161,7 @@ const schemas = {
     effective_at: timestamp, adjustment_cents: { type: 'integer' }, charge_id: nullable(id), credit_note_id: nullable(id) },
   ['id', 'source_plan_id', 'target_plan_id', 'period_start', 'period_end', 'effective_at', 'adjustment_cents', 'charge_id', 'credit_note_id']),
   SandboxClock: shape({ frozen_at: nullable(timestamp), billing_at: timestamp }, ['frozen_at', 'billing_at']),
+  SavedDashboardView: shape({ id, ...savedViewFields, created_at: timestamp }, ['id', 'screen', 'name', 'filters', 'created_at']),
   SandboxOnboarding: shape({ status: { enum: ['draft', 'verified'] }, completed_steps: completedSteps, verified_at: nullable(timestamp),
     limits: shape({ payout_cents: amount, daily_payout_cents: { type: 'integer' } }, ['payout_cents', 'daily_payout_cents']) },
   ['status', 'completed_steps', 'verified_at', 'limits']),
@@ -332,6 +342,17 @@ export function openApi() {
   });
   const customerId = { name: 'id', in: 'path', required: true, schema: id };
   const merchantId = { name: 'X-Merchant-Id', in: 'header', required: true, schema: id };
+  const saveView = dashboardOperation('Criar filtro pessoal do painel', 201, ref('SavedDashboardView'), [merchantId],
+    shape(savedViewFields, ['screen', 'name', 'filters']));
+  paths['/dashboard/v1/saved-views'] = {
+    get: dashboardOperation('Listar filtros pessoais deste lojista', 200, shape({
+      items: { type: 'array', items: ref('SavedDashboardView') },
+    })),
+    post: { ...saveView, responses: { ...saveView.responses, 200: saveView.responses[201] } },
+  };
+  paths['/dashboard/v1/saved-views/{id}'] = {
+    delete: dashboardOperation('Excluir filtro pessoal do painel', 204, null, [customerId, merchantId]),
+  };
   paths['/dashboard/v1/revenue-recognition'] = {
     get: dashboardOperation('Consultar receita reconhecida e diferida no sandbox', 200, ref('RevenueRecognition')),
   };

@@ -75,9 +75,14 @@ export async function loadScreen(screen, signal) {
     return response.json();
   }
   if (screen === 'charges' || screen === 'payment-links') {
-    const [rows, customers, recipients] = await Promise.all([collect(screen, signal), collect('customers', signal),
-      screen === 'charges' ? collect('recipients', signal) : null]);
-    return { ...rows, customers: customers.items, recipients: recipients?.items };
+    const [rows, customers, recipients, views] = await Promise.all([collect(screen, signal), collect('customers', signal),
+      screen === 'charges' ? collect('recipients', signal) : null,
+      screen === 'charges' ? api('saved-views', { signal }) : null]);
+    return { ...rows, customers: customers.items, recipients: recipients?.items, views: views?.items };
+  }
+  if (screen === 'customers') {
+    const [rows, views] = await Promise.all([collect(screen, signal), api('saved-views', { signal })]);
+    return { ...rows, views: views.items };
   }
   if (screen === 'settings') {
     const [clock, onboarding, settlement] = await Promise.all([

@@ -34,6 +34,7 @@ import { publicRefund, refundCharge } from './refunds.ts';
 import { riskRules, saveRiskRules, validateRiskRules } from './risk.ts';
 import { revenueAnalytics } from './revenue.ts';
 import { recognitionCsv, revenueRecognition } from './revenue-recognition.ts';
+import { createSavedView, listSavedViews, removeSavedView, savedViewInput } from './saved-views.ts';
 import { languageLinks, selectLanguage, type Language } from './language.ts';
 import { apiMessage } from './api-language.ts';
 import { boletoDetails, pixCode, pixSvg } from './sandbox-payment.ts';
@@ -549,7 +550,8 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     if (auth && method !== 'GET' && req.headers['x-merchant-id'] !== merchant) {
       throw new ApiError(409, 'Merchant context changed; reload the dashboard', 'merchant_context_changed');
     }
-    const personalWrite = method === 'PUT' && (resource === 'notification-preferences' || /^notifications\/[^/]+\/read$/.test(resource));
+    const personalWrite = (method === 'PUT' && (resource === 'notification-preferences' || /^notifications\/[^/]+\/read$/.test(resource)))
+      || (method === 'POST' && resource === 'saved-views') || (method === 'DELETE' && /^saved-views\/[^/]+$/.test(resource));
     const grant = grantFor(method, resource);
     if (viewer && method !== 'GET' && !personalWrite && (!grant || !auth.permissions.includes(grant))) {
       throw new ApiError(403, 'Read-only role');
@@ -589,6 +591,22 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       return send(res, 200, await reportSettings(db, merchant));
     }
     if (id !== undefined && !uuid.test(id)) throw new ApiError(404, 'Not found');
+    if (auth && collection === 'saved-views' && !rest.length) {
+      if (!id && method === 'GET') return send(res, 200, { items: await listSavedViews(db, merchant, auth.user_id) });
+      if (!id && method === 'POST') {
+        const input = savedViewInput(await json(req, ['screen', 'name', 'filters']));
+        if (!input) throw new ApiError(400, 'Invalid saved view');
+        const result = await createSavedView(db, merchant, actor, input);
+        if (result.error === 'forbidden') throw new ApiError(403, 'Read-only role');
+        if (result.error === 'limit') throw new ApiError(409, 'Saved view limit reached');
+        if (result.error === 'duplicate') throw new ApiError(409, 'A saved view already has this name');
+        return send(res, result.created ? 201 : 200, result.item);
+      }
+      if (id && method === 'DELETE') {
+        await removeSavedView(db, merchant, actor, id);
+        return send(res, 204, null);
+      }
+    }
     if (auth && !rest.length && (collection === 'csv-schedules' || collection === 'csv-exports')) {
       if (viewer) throw new ApiError(403, 'Admin or owner role required');
       if (collection === 'csv-schedules') {

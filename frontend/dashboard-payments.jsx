@@ -26,7 +26,7 @@ function download(rows, screen) {
   setTimeout(() => { link.remove(); URL.revokeObjectURL(url); }, 1000);
 }
 
-export function Payments({ data, screen, open, copy, onCreate, filters, index, onFilter, onReset, onPage }) {
+export function Payments({ data, screen, open, copy, onCreate, filters, index, onFilter, onReset, onPage, savedViews }) {
   const [draft, setDraft] = useState(filters.query);
   const timer = useRef(null);
   useEffect(() => {
@@ -66,6 +66,10 @@ export function Payments({ data, screen, open, copy, onCreate, filters, index, o
       <label>{message('Sort')}<select name="sort" value={filters.sort} onChange={change}><option value="newest">{message('Newest first')}</option>
         <option value="oldest">{message('Oldest first')}</option><option value="highest">{message('Highest amount')}</option><option value="lowest">{message('Lowest amount')}</option></select></label>
     </div>
+    {savedViews?.({ ...filters, query: draft }, (apply) => {
+      clearTimeout(timer.current);
+      setDraft(apply.query ?? '');
+    })}
     <div className="results"><span>{rows.length} {message('result(s)')}{data.truncated ? ' ' + message('· filtering the 1,000 most recent records') : ''}</span>
       {(draft || Object.keys(filters).some((key) => filters[key] !== emptyFilters[key])) && <button className="text-button" onClick={() => {
         clearTimeout(timer.current); setDraft(''); onReset();

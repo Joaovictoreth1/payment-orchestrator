@@ -38,6 +38,19 @@ test('English dashboard search, customer portal revocation and report schedule',
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
   await expect(page.getByText('Round Eleven', { exact: true })).toBeVisible();
+  const customerSearch = page.getByRole('searchbox', { name: 'Search customers' });
+  await customerSearch.fill('missing sandbox customer');
+  await page.getByLabel('View name').fill('No matches');
+  await page.getByRole('button', { name: 'Save current filters' }).click();
+  await expect(page.getByRole('combobox', { name: 'Saved views' }).getByRole('option', { name: 'No matches' })).toBeAttached();
+  await page.reload();
+  await page.getByRole('combobox', { name: 'Saved views' }).selectOption({ label: 'No matches' });
+  await page.getByRole('button', { name: 'Apply view' }).click();
+  await expect(customerSearch).toHaveValue('missing sandbox customer');
+  await expect(page.getByText('No results for these filters.')).toBeVisible();
+  await page.getByRole('button', { name: 'Delete saved view' }).click();
+  await expect(page.getByRole('combobox', { name: 'Saved views' }).getByRole('option', { name: 'No matches' })).toHaveCount(0);
+  await customerSearch.clear();
 
   await page.keyboard.press('Control+k');
   await expect(dialog).toHaveAccessibleName('Search dashboard');

@@ -5,18 +5,43 @@ import { currency } from './dashboard-data.ts';
 import { Badge, dateTime, Pager } from './dashboard-payments.jsx';
 import { SavedCards } from './dashboard-saved-cards.jsx';
 
-export function Customers({ data, open, onCreate }) {
+const defaultFilters = { query: '', status: '', sort: 'newest' };
+
+export function Customers({ data, open, onCreate, savedViews }) {
   const [index, setIndex] = useState(0);
-  const page = Math.min(index, Math.max(0, Math.ceil(data.items.length / 10) - 1));
+  const [filters, setFilters] = useState(defaultFilters);
+  function apply(saved) {
+    setFilters({ ...defaultFilters, ...saved });
+    setIndex(0);
+  }
+  const query = filters.query.trim().toLowerCase();
+  const rows = data.items.filter((row) => (!query || [row.name, row.email, row.id].some((value) => value.toLowerCase().includes(query)))
+    && (!filters.status || (filters.status === 'anonymized') === Boolean(row.anonymized_at)));
+  if (filters.sort === 'oldest') rows.reverse();
+  if (filters.sort === 'name') rows.sort((a, b) => a.name.localeCompare(b.name));
+  const page = Math.min(index, Math.max(0, Math.ceil(rows.length / 10) - 1));
   return <section className="panel records">
     <div className="section-header"><div><h2>{message('Customer directory')}</h2><p className="muted">{message("Associate payments and links to view a customer's history.")}</p></div>
       {onCreate && <button className="primary" onClick={onCreate}>{message('+ New customer')}</button>}</div>
     {data.truncated && <p className="muted">{message('Showing the 1,000 most recent customers.')}</p>}
-    {data.items.length ? <ul className="integration-list">{data.items.slice(page * 10, page * 10 + 10).map((row) => <li key={row.id}>
+    <div className="filters">
+      <label>{message('Search customers')}<input type="search" maxLength={128} value={filters.query}
+        onChange={(event) => apply({ ...filters, query: event.target.value })} /></label>
+      <label>{message('Customer status')}<select value={filters.status} onChange={(event) => apply({ ...filters, status: event.target.value })}>
+        <option value="">{message('All')}</option><option value="active">{message('Active')}</option>
+        <option value="anonymized">{message('Anonymized')}</option>
+      </select></label>
+      <label>{message('Sort')}<select value={filters.sort} onChange={(event) => apply({ ...filters, sort: event.target.value })}>
+        <option value="newest">{message('Newest first')}</option><option value="oldest">{message('Oldest first')}</option>
+        <option value="name">{message('Name')}</option>
+      </select></label>
+    </div>
+    {savedViews(filters, apply)}
+    {rows.length ? <ul className="integration-list">{rows.slice(page * 10, page * 10 + 10).map((row) => <li key={row.id}>
       <div><strong>{row.name}</strong><small>{row.email}</small></div>
       <button className="secondary" onClick={() => open(row)}>{message('View history')}</button>
-    </li>)}</ul> : <p className="empty">{message('No customers yet.')}</p>}
-    {createElement(Pager, { page, total: data.items.length, onPage: setIndex })}
+    </li>)}</ul> : <p className="empty">{data.items.length ? message('No results for these filters.') : message('No customers yet.')}</p>}
+    {createElement(Pager, { page, total: rows.length, onPage: setIndex })}
   </section>;
 }
 

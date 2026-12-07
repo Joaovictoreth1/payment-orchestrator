@@ -23,6 +23,7 @@ import { SearchPalette, searchLabels } from './dashboard-search.jsx';
 import { Billing, BillingForm, ChangePlan, UsageRecords } from './dashboard-subscriptions.jsx';
 import { SandboxClock } from './dashboard-test-clock.jsx';
 import { SandboxOnboarding } from './dashboard-onboarding.jsx';
+import { SavedViews } from './dashboard-saved-views.jsx';
 import { AuditLog, CustomRoleForm, InviteAccess, RoleSelect, roles, Team, TeamActivity } from './dashboard-team.jsx';
 import './dashboard.css';
 
@@ -251,6 +252,18 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
     heading.current?.focus();
   }
   function reload() { setRevision((value) => value + 1); }
+  function savedViews(filters, apply) {
+    return <SavedViews screen={screen} views={data.views} filters={filters} apply={apply} busy={busy}
+      save={(input) => run(async () => {
+        const item = await write('saved-views', { method: 'POST', data: input });
+        reload();
+        return item;
+      })}
+      remove={(id) => run(async () => {
+        await write(`saved-views/${id}`, { method: 'DELETE' });
+        reload();
+      })} />;
+  }
   function show(value) { setError(''); setModal(value); }
   async function run(action) {
     setBusy(true); setError('');
@@ -400,6 +413,10 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
             ? { ...current, filters: { ...current.filters, [key]: value }, page: 0 } : current),
           onPage: (page) => navigate((current) => ({ ...current, page }), true),
           onReset: () => navigate((current) => ({ ...current, filters: emptyFilters, page: 0 })),
+          savedViews: screen === 'charges' ? (filters, sync) => savedViews(filters, (saved) => {
+            sync(saved);
+            navigate((current) => ({ ...current, filters: { ...emptyFilters, ...saved }, page: 0 }), true);
+          }) : null,
         })}
         {data && ['api-keys', 'webhook-endpoints'].includes(screen) && createElement(Integrations, { data, screen,
           onUsage: canWrite ? (row) => show({ kind: 'key-usage', title: message('API key usage'), row }) : null,
@@ -422,7 +439,8 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
             await write(`csv-schedules/${id}`, { method: 'DELETE' });
             reload();
           }) })}
-        {data && screen === 'customers' && createElement(Customers, { data, open: openRecord, onCreate: can('customers:create') ? () => show({ kind: 'customer', title: message('New customer') }) : null })}
+        {data && screen === 'customers' && createElement(Customers, { key: merchant.id, data, open: openRecord, savedViews,
+          onCreate: can('customers:create') ? () => show({ kind: 'customer', title: message('New customer') }) : null })}
         {data && screen === 'coupons' && createElement(Coupons, { data,
           create: canWrite ? () => show({ kind: 'coupon', title: message('New coupon') }) : null,
           edit: canWrite ? (row) => show({ kind: 'coupon', title: message('Edit coupon'), row }) : null })}
