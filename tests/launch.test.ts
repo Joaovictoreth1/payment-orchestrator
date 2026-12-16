@@ -9,6 +9,7 @@ import { migrate, openDatabase } from '../backend/db.ts';
 import { sendMailOne, smtp } from '../backend/email.ts';
 import { sandbox } from '../backend/providers.ts';
 import { createSaasServer } from '../backend/saas.ts';
+import { configureReceiptLimits, pruneReceiptQuota } from '../backend/receipts.ts';
 import { createInvite } from '../backend/teams.ts';
 import { validateAccess } from '../frontend/dashboard-data.ts';
 import { totp } from '../backend/totp.ts';
@@ -200,6 +201,50 @@ test('launch routes, account step-up, delivery and health telemetry', { skip: !c
   assert.match(metrics, /payment_webhook_delivery_total\{outcome="delivered"\} 1/);
   assert.match(metrics, /payment_webhook_delivery_total\{outcome="failed"\} 1/);
   assert.match(metrics, /payment_worker_lag_seconds [\d.]+/);
+
+  await configureReceiptLimits(db, '4', '3');
+  const customerFor = async (email: string, headers: Record<string, string>) => {
+    const response = await request('/dashboard/v1/customers', 'POST', { email, name: 'Sandbox' }, headers);
+    assert.equal(response.status, 201);
+    return (await response.json()).id as string;
+  };
+  const approve = async (customer_id: string, headers: Record<string, string>) => {
+    const response = await request('/dashboard/v1/charges', 'POST',
+      { amount_cents: 1500, method: 'PIX', customer_id }, { ...headers, 'idempotency-key': randomUUID() });
+    assert.equal(response.status, 201);
+    const payment = await response.json();
+    const paid = await fetch(origin + new URL(payment.checkout_url).pathname,
+      { method: 'POST', body: new URLSearchParams({ outcome: 'approved' }) });
+    assert.equal(paid.status, 200);
+    assert.match(await paid.text(), /Pagamento aprovado/);
+    return payment.id as string;
+  };
+  const repeatedPayer = await customerFor('repeated@example.test', merchant);
+  const approved = await Promise.all(Array.from({ length: 4 }, () => approve(repeatedPayer, merchant)));
+  const receipts = async (charges: string[]) => (await db.query('SELECT id FROM email_outbox WHERE id = ANY($1)',
+    [charges.map((id) => 'receipt:' + id)])).rows.map(({ id }) => id.slice('receipt:'.length));
+  const delivered = await receipts(approved);
+  assert.equal(delivered.length, 3);
+  const accountLimited = await approve(await customerFor('different@example.test', merchant), merchant);
+  assert.deepEqual(await receipts([accountLimited]), []);
+
+  const anotherSignup = await request('/dashboard/v1/signup', 'POST', { ...auth, email: 'another@example.test' },
+    { 'x-forwarded-for': '192.0.2.5' });
+  assert.equal(anotherSignup.status, 201);
+  const another = { ...cookie(anotherSignup), 'x-merchant-id': (await anotherSignup.json()).id };
+  const sameRecipient = await customerFor('REPEATED@example.test', another);
+  const recipientLimited = await approve(sameRecipient, another);
+  assert.deepEqual(await receipts([recipientLimited]), []);
+  const { rows: skipped } = await db.query(
+    "SELECT actor_kind, target_id, ip FROM audit_log WHERE action = 'receipt.quota_skipped'");
+  assert.deepEqual(skipped.map(({ target_id }) => target_id).sort(),
+    [approved.find((id) => !delivered.includes(id)), accountLimited, recipientLimited].sort());
+  assert(skipped.every(({ actor_kind, ip }) => actor_kind === 'system' && ip === null));
+  await db.query("UPDATE sandbox_receipt_quota SET queued_at = statement_timestamp() - interval '24 hours'");
+  const afterWindow = await approve(sameRecipient, another);
+  assert.deepEqual(await receipts([afterWindow]), [afterWindow]);
+  await pruneReceiptQuota(db);
+  assert.equal((await db.query('SELECT 1 FROM sandbox_receipt_quota')).rowCount, 1);
 
   const inviter = (await signup(db, 'inviter@example.test', auth.password))!;
   const invitation = (await createInvite(db, inviter, { id: inviter, kind: 'user', ip: null }, auth.email, 'viewer', baseUrl, encryptedWith))!;

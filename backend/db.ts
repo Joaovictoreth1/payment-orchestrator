@@ -34,6 +34,12 @@ export async function migrate(db: Pool) {
   await transaction(db, async (client) => {
     await client.query('SELECT pg_advisory_xact_lock(485712390)');
     await client.query('CREATE TABLE IF NOT EXISTS schema_migrations (version integer PRIMARY KEY)');
+    // Preview builds used 1016 for receipt limits; the catalog migration needs that version.
+    await client.query(`
+      DELETE FROM schema_migrations WHERE version = 1016
+        AND to_regclass(format('%I.sandbox_receipt_limits', current_schema())) IS NOT NULL
+        AND to_regclass(format('%I.sandbox_receipt_quota', current_schema())) IS NOT NULL
+        AND to_regclass(format('%I.catalog_products', current_schema())) IS NULL`);
     const { rows } = await client.query<{ version: number }>('SELECT version FROM schema_migrations');
     const applied = new Set(rows.map(({ version }) => version));
     for (const [index, migration] of migrations.entries()) {

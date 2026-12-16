@@ -551,4 +551,20 @@ export const migrations = [
   { version: 1056, sql: `
   CREATE INDEX recipients_merchant_created ON recipients (merchant_id, created_at DESC, id DESC);
   ` },
+  { version: 1057, sql: `
+  CREATE TABLE IF NOT EXISTS sandbox_receipt_limits (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    per_account integer NOT NULL DEFAULT 30 CHECK (per_account > 0),
+    per_recipient integer NOT NULL DEFAULT 3 CHECK (per_recipient > 0)
+  );
+  INSERT INTO sandbox_receipt_limits DEFAULT VALUES ON CONFLICT (singleton) DO NOTHING;
+  CREATE TABLE IF NOT EXISTS sandbox_receipt_quota (
+    merchant_id uuid NOT NULL REFERENCES merchants ON DELETE CASCADE,
+    recipient_hash text NOT NULL,
+    queued_at timestamptz NOT NULL DEFAULT statement_timestamp()
+  );
+  CREATE INDEX IF NOT EXISTS sandbox_receipt_quota_account ON sandbox_receipt_quota (merchant_id, queued_at);
+  CREATE INDEX IF NOT EXISTS sandbox_receipt_quota_recipient ON sandbox_receipt_quota (recipient_hash, queued_at);
+  CREATE INDEX IF NOT EXISTS sandbox_receipt_quota_queued ON sandbox_receipt_quota (queued_at);
+  ` },
 ];
