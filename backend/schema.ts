@@ -548,4 +548,7 @@ export const migrations = [
   { version: 1015, sql: `
   ALTER TABLE invite_mail_quota ADD COLUMN emailed boolean NOT NULL DEFAULT true;
   ` },
+  { version: 1056, sql: `
+  CREATE INDEX recipients_merchant_created ON recipients (merchant_id, created_at DESC, id DESC);
+  ` },
 ];
