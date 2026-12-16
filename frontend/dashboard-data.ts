@@ -6,6 +6,19 @@ type PaymentRow = {
 
 export const money = new Intl.NumberFormat(dashboardLocale(), { style: 'currency', currency: 'BRL' });
 export const currency = (cents: number) => money.format(cents / 100);
+const integerFormats = { en: new Intl.NumberFormat('en'), 'pt-BR': new Intl.NumberFormat('pt-BR') };
+
+export function exactCurrency(cents: string, language = dashboardLocale()) {
+  const amount = BigInt(cents);
+  const absolute = amount < 0n ? -amount : amount;
+  const sign = amount < 0n ? '−' : '';
+  const whole = (language === 'en' ? integerFormats.en : integerFormats['pt-BR']).format(absolute / 100n);
+  const fraction = String(absolute % 100n).padStart(2, '0');
+  return language === 'en' ? `${sign}BRL ${whole}.${fraction}` : `${sign}R$ ${whole},${fraction}`;
+}
+
+const brlInput = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
+export const formatBrlInput = (cents: number) => brlInput.format(cents / 100);
 export const statuses: Record<string, string> = {
   processing: message('Processing'), pending: message('Pending'), approved: message('Approved'), declined: message('Declined'), unknown: message('Reconciliation in progress'),
   partially_refunded: message('Partially refunded'), refunded: message('Refunded'), expired: message('Expired'),
@@ -14,6 +27,8 @@ export const statuses: Record<string, string> = {
 export const paidStatuses = ['approved', 'partially_refunded', 'refunded'];
 export const methods: Record<string, string> = { PIX: 'Pix', CARD: message('Card'), BOLETO: 'Boleto' };
 export const emptyFilters = { query: '', status: '', method: '', from: '', to: '', sort: 'newest' };
+export const collectionPageSize = 100;
+const collectionLimit = 1000;
 
 const screens = ['overview', 'revenue', 'charges', 'payment-links', 'customers', 'plans', 'subscriptions', 'coupons', 'ledger', 'recipients', 'disputes', 'branding', 'risk-rules', 'quickstart',
   'api-reference', 'api-keys', 'webhook-endpoints', 'webhook-deliveries', 'members', 'audit-log', 'settings'];
@@ -100,8 +115,9 @@ export async function collectPages<T>(fetchPage: (offset: number) => Promise<{ i
   const first = await fetchPage(0);
   const items = [...first.items];
   let offset = first.next_offset;
-  while (offset !== null && offset < 1000) {
-    const offsets = [offset, offset + 100, offset + 200].filter((start) => start < 1000);
+  while (offset !== null && offset < collectionLimit) {
+    const offsets = [offset, offset + collectionPageSize, offset + 2 * collectionPageSize]
+      .filter((start) => start < collectionLimit);
     const batch = await Promise.all(offsets.map(fetchPage));
     for (const page of batch) {
       items.push(...page.items);

@@ -1,6 +1,6 @@
 import { dashboardLocale, message } from './dashboard-language.ts';
 import { createElement, useEffect, useMemo, useRef, useState } from 'react';
-import { currency, emptyFilters, filterPayments, methods, parseBrl, paymentCsv, statuses, validatePayment } from './dashboard-data.ts';
+import { currency, emptyFilters, filterPayments, formatBrlInput, methods, parseBrl, paymentCsv, statuses, validatePayment } from './dashboard-data.ts';
 import { FieldError, fieldErrorProps, focusInvalid } from './dashboard-feedback.jsx';
 
 export const dateTime = (value) => new Date(value).toLocaleString(dashboardLocale(), { dateStyle: 'short', timeStyle: 'short' });
@@ -115,7 +115,7 @@ export function PaymentForm({ onSubmit, disabled, customers = [], recipients = [
   }
   return <form className="stack" onSubmit={submit} noValidate>
     <label>{message('Amount in Brazilian reais')}<input name="amount" type="text" inputMode="decimal" value={amount} onChange={(event) => setAmount(event.target.value)}
-      onBlur={() => { const value = parseBrl(amount); if (value !== null) setAmount(currency(value)); }}
+      onBlur={() => { const value = parseBrl(amount); if (value !== null) setAmount(formatBrlInput(value)); }}
       placeholder="R$ 25,90" maxLength={24} required {...fieldErrorProps('amount', shown, 'amount-hint')} />
       {createElement(FieldError, { name: 'amount', message: shown.amount })}</label>
     <p id="amount-hint" className="muted">{message('Enter the amount in Brazilian reais, using a comma for decimals (e.g. 25,90).')}</p>

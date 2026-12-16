@@ -10,3 +10,12 @@ test('only explicitly trusted peers and proxy hops influence the rate-limit IP',
   assert.equal(clientIp('10.10.0.2', 'invalid, fd01::1', trust), '10.10.0.2');
   assert.throws(() => parseTrustProxy('0.0.0.0/0'), /TRUST_PROXY/);
 });
+
+test('IPv4-mapped proxy CIDRs match only their IPv4 subnet', () => {
+  const trust = parseTrustProxy('::ffff:10.10.0.0/120');
+  assert.equal(clientIp('::ffff:10.10.0.2', '198.51.100.5, 10.10.0.3', trust), '198.51.100.5');
+  assert.equal(clientIp('10.10.0.2', '198.51.100.5', trust), '198.51.100.5');
+  assert.equal(clientIp('::ffff:10.10.1.2', '198.51.100.5', trust), '::ffff:10.10.1.2');
+  assert.equal(clientIp('fd01::2', '198.51.100.5', trust), 'fd01::2');
+  assert.equal(clientIp('::ffff:10.10.0.2', '198.51.100.5', parseTrustProxy('::ffff:0.0.0.0/96')), '::ffff:10.10.0.2');
+});

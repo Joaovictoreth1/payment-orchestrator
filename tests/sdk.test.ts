@@ -30,6 +30,52 @@ test('SDK sends typed requests, forwards idempotency, and exposes API errors', a
   await assert.rejects(() => sdk.charges.get('../customers'), /Expected a UUID/);
 });
 
+test('SDK opens a sandbox dispute using the charge ID and no request body', async () => {
+  const chargeId = 'e0fcabb5-09b3-45c6-a2a2-302e2532fa8c';
+  const dispute = { charge_id: chargeId, status: 'open', amount_cents: 990 };
+  const sdk = createPaymentClient({ baseUrl: 'http://127.0.0.1:3000', apiKey: 'sk_test_fixture',
+    fetch: async (input, init) => {
+      assert.equal(String(input), `http://127.0.0.1:3000/api/v1/charges/${chargeId}/disputes`);
+      assert.equal(init?.method, 'POST');
+      assert.equal(init?.body, undefined);
+      return Response.json(dispute, { status: 201 });
+    } });
+  assert.deepEqual(await sdk.disputes.open(chargeId), dispute);
+});
+
+test('SDK keeps HTTP error metadata when an upstream response has a different error shape', async () => {
+  const sdk = createPaymentClient({ baseUrl: 'http://127.0.0.1:3000', apiKey: 'sk_test_fixture',
+    fetch: async () => Response.json({ error: { reason: 'maintenance' }, code: 42 },
+      { status: 503, headers: { 'Retry-After': '30' } }) });
+  await assert.rejects(() => sdk.charges.list(), (error) => error instanceof PaymentApiError
+    && error.message === 'Payment API returned HTTP 503' && error.code === undefined
+    && error.status === 503 && error.retryAfter === '30');
+});
+
+test('SDK creates, lists and retrieves payment links independently of charges', async () => {
+  const id = 'e0fcabb5-09b3-45c6-a2a2-302e2532fa8c';
+  const body = { amount_cents: 2990, method: 'PIX' } as const;
+  const calls: [string, string | undefined][] = [];
+  const sdk = createPaymentClient({ baseUrl: 'http://127.0.0.1:3000', apiKey: 'sk_test_fixture',
+    fetch: async (input, init) => {
+      const url = new URL(String(input));
+      calls.push([url.pathname + url.search, init?.method]);
+      if (init?.method === 'POST') {
+        assert.deepEqual(JSON.parse(String(init.body)), body);
+        assert.equal(new Headers(init.headers).get('Idempotency-Key'), 'link-1');
+      }
+      return Response.json(url.search ? { items: [{ id }], next_offset: null } : { id });
+    } });
+  assert.equal((await sdk.paymentLinks.create(body, 'link-1')).id, id);
+  assert.equal((await sdk.paymentLinks.list({ limit: 10, offset: 0 })).items[0].id, id);
+  assert.equal((await sdk.paymentLinks.get(id)).id, id);
+  assert.deepEqual(calls, [
+    ['/api/v1/payment-links', 'POST'],
+    ['/api/v1/payment-links?limit=10&offset=0', 'GET'],
+    [`/api/v1/payment-links/${id}`, 'GET'],
+  ]);
+});
+
 test('SDK verifies the server webhook format on the original bytes with a timestamp window', async () => {
   const secret = 'whsec_fixture';
   const now = 1_800_000_000;

@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 
 import type { PaymentRequest } from '../backend/payment_orchestrator.ts';
-import { approvedTrend, collectPages, emptyFilters, filterPayments, parseBrl, paymentCsv, readDashboardUrl, validateAccess, validatePayment, writeDashboardUrl } from '../frontend/dashboard-data.ts';
+import { approvedTrend, collectPages, emptyFilters, exactCurrency, filterPayments, parseBrl, paymentCsv, readDashboardUrl, validateAccess, validatePayment, writeDashboardUrl } from '../frontend/dashboard-data.ts';
 import { addHistory, filterHistory, parseAmount, requestSimulation } from '../frontend/simulation.ts';
 
 const payment: PaymentRequest = { amount: 25, currency: 'BRL', method: 'PIX' };
@@ -71,6 +71,9 @@ test('page collection limits concurrency, preserves order, and stops at the disp
   assert.deepEqual(offsets, [0, 100, 200, 300, 400, 500, 600, 700, 800, 900]);
   const partial = await fetchPages(145);
   assert.deepEqual(partial, { items: Array.from({ length: 145 }, (_, index) => index), truncated: false });
+  const exact = await fetchPages(1000);
+  assert.equal(exact.items.length, 1000);
+  assert.equal(exact.truncated, false);
 });
 
 test('dashboard URLs restore valid payment state but sanitize invalid filters and selections', () => {
@@ -82,6 +85,12 @@ test('dashboard URLs restore valid payment state but sanitize invalid filters an
   const invalid = readDashboardUrl(new URLSearchParams('screen=charges&status=constructor&method=USD&sort=random&from=2026-02-30&page=-1&selected=secret'));
   assert.deepEqual(invalid, { screen: 'charges', filters: emptyFilters, page: 0, selected: '' });
   assert.equal(writeDashboardUrl(params, { ...state, screen: 'settings' }).toString(), 'source=docs&screen=settings');
+});
+
+test('ledger and revenue amounts preserve integer cents beyond Number precision', () => {
+  assert.equal(exactCurrency('9007199254740993', 'en'), 'BRL 90,071,992,547,409.93');
+  assert.equal(exactCurrency('-9007199254740993', 'pt-BR'), '−R$ 90.071.992.547.409,93');
+  assert.equal(exactCurrency('1', 'pt-BR'), 'R$ 0,01');
 });
 
 test('BRL and field validation use exact cents and reject out-of-range or ambiguous amounts', () => {

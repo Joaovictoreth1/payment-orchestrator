@@ -10,11 +10,12 @@ export class PaymentApiError extends Error {
   readonly code?: string;
   readonly retryAfter: string | null;
 
-  constructor(response: Response, payload?: { error?: string; code?: string }) {
-    super(payload?.error ?? `Payment API returned HTTP ${response.status}`);
+  constructor(response: Response, payload?: unknown) {
+    const fields = payload !== null && typeof payload === 'object' ? payload as Record<string, unknown> : {};
+    super(typeof fields.error === 'string' ? fields.error : `Payment API returned HTTP ${response.status}`);
     this.name = 'PaymentApiError';
     this.status = response.status;
-    this.code = payload?.code;
+    this.code = typeof fields.code === 'string' ? fields.code : undefined;
     this.retryAfter = response.headers.get('retry-after');
   }
 }
@@ -48,8 +49,16 @@ export function createPaymentClient({ baseUrl, apiKey, fetch: send = globalThis.
       get: (id: string) => request('GET charges/{id}', { id }),
       create: (body: Body<'POST charges'>, key: string) => request('POST charges', { body, key }),
     },
+    paymentLinks: {
+      list: (page?: Page) => request('GET payment-links', { page }),
+      get: (id: string) => request('GET payment-links/{id}', { id }),
+      create: (body: Body<'POST payment-links'>, key: string) => request('POST payment-links', { body, key }),
+    },
     refunds: {
       create: (id: string, body: Body<'POST charges/{id}/refunds'>, key: string) => request('POST charges/{id}/refunds', { id, body, key }),
+    },
+    disputes: {
+      open: (chargeId: string) => request('POST charges/{id}/disputes', { id: chargeId }),
     },
     customers: {
       list: (page?: Page) => request('GET customers', { page }),

@@ -548,7 +548,10 @@ export const migrations = [
   { version: 1015, sql: `
   ALTER TABLE invite_mail_quota ADD COLUMN emailed boolean NOT NULL DEFAULT true;
   ` },
-  { version: 1016, sql: `
+  { version: 1056, sql: `
+  CREATE INDEX recipients_merchant_created ON recipients (merchant_id, created_at DESC, id DESC);
+  ` },
+  { version: 1057, sql: `
   CREATE TABLE sandbox_receipt_limits (
     singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
     per_account integer NOT NULL DEFAULT 30 CHECK (per_account > 0),
