@@ -7,16 +7,26 @@ export function openDatabase(connectionString: string) {
 
 export async function transaction<T>(db: Pool, work: (client: PoolClient) => Promise<T>): Promise<T> {
   const client = await db.connect();
+  let began = false;
+  let discard = false;
   try {
     await client.query('BEGIN');
+    began = true;
     const result = await work(client);
     await client.query('COMMIT');
     return result;
   } catch (error) {
-    await client.query('ROLLBACK');
+    discard = !began;
+    if (began) {
+      try {
+        await client.query('ROLLBACK');
+      } catch {
+        discard = true;
+      }
+    }
     throw error;
   } finally {
-    client.release();
+    client.release(discard);
   }
 }
 
