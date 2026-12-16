@@ -8,7 +8,9 @@ export function parseTrustProxy(config: string | undefined) {
     const family = isIP(address);
     if (!family || address.includes('%') || extra !== undefined || !/^\d{1,3}$/.test(mask ?? '')
       || Number(mask) < 1 || Number(mask) > (family === 4 ? 32 : 128)) throw new Error('TRUST_PROXY must be a list of trusted IP CIDRs.');
-    return ipaddr.parseCIDR(`${address}/${mask}`);
+    const [network, bits] = ipaddr.parseCIDR(`${address}/${mask}`);
+    return network instanceof ipaddr.IPv6 && network.isIPv4MappedAddress() && bits > 96
+      ? [network.toIPv4Address(), bits - 96] as const : [network, bits] as const;
   });
   return (value: string) => {
     if (!isIP(value) || value.includes('%')) return false;
