@@ -3,7 +3,21 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 
 import type { PaymentRequest } from '../backend/payment_orchestrator.ts';
-import { approvedTrend, collectPages, emptyFilters, exactCurrency, filterPayments, parseBrl, paymentCsv, readDashboardUrl, validateAccess, validatePayment, writeDashboardUrl } from '../frontend/dashboard-data.ts';
+import { approvedTrend, collectCursorPages, collectPages, emptyFilters, exactCurrency, filterPayments, parseBrl, paymentCsv, readDashboardUrl, validateAccess, validatePayment, writeDashboardUrl } from '../frontend/dashboard-data.ts';
+
+test('dashboard collects recipient pages by server cursor and honors the collection cap', async () => {
+  const requested: (string | null)[] = [];
+  const page = await collectCursorPages(async (limit, cursor) => {
+    assert.equal(limit, 100);
+    requested.push(cursor);
+    return { items: [requested.length], next_cursor: cursor === null ? 'cursor from server' : null };
+  });
+  assert.deepEqual(requested, [null, 'cursor from server']);
+  assert.deepEqual(page, { items: [1, 2], truncated: false });
+  const capped = await collectCursorPages(async (limit) => ({ items: Array(limit).fill(1), next_cursor: 'more' }));
+  assert.equal(capped.items.length, 1000);
+  assert.equal(capped.truncated, true);
+});
 import { addHistory, filterHistory, parseAmount, requestSimulation } from '../frontend/simulation.ts';
 
 const payment: PaymentRequest = { amount: 25, currency: 'BRL', method: 'PIX' };

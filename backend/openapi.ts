@@ -8,6 +8,11 @@ const shape = (properties: object, required: string[] = []) => ({ type: 'object'
 const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
 const nullable = (schema: object) => ({ anyOf: [schema, { type: 'null' }] });
 const paged = (schema: object) => shape({ items: { type: 'array', items: schema }, next_offset: nullable({ type: 'integer' }) }, ['items', 'next_offset']);
+const recipientPage = shape({
+  items: { type: 'array', items: ref('Recipient') },
+  next_offset: { ...nullable({ type: 'integer' }), description: 'Nulo ao usar after ou chegar à última página.' },
+  next_cursor: { ...nullable(text), description: 'Envie como after na próxima página; nulo na última página.' },
+}, ['items', 'next_offset', 'next_cursor']);
 const statuses = ['processing', 'pending', 'approved', 'declined', 'unknown', 'partially_refunded', 'refunded', 'requires_review', 'expired'];
 const paymentFields = { amount_cents: amount, method: { enum: ['PIX', 'CARD', 'BOLETO'] }, provider: { enum: ['sandbox', 'mercado_pago'] } };
 const payment = {
@@ -87,7 +92,7 @@ export const publicRoutes: Route[] = [
   { method: 'GET', resource: 'balance', summary: 'Consultar saldo sandbox', output: ref('Balance') },
   { method: 'GET', resource: 'revenue', summary: 'Consultar receita sandbox e métricas de assinaturas', output: ref('Revenue') },
   { method: 'GET', resource: 'balance-entries', summary: 'Consultar extrato sandbox', output: paged(ref('BalanceEntry')), paging: true },
-  { method: 'GET', resource: 'recipients', summary: 'Listar contas de repasse sandbox e saldos', output: paged(ref('Recipient')), paging: true },
+  { method: 'GET', resource: 'recipients', summary: 'Listar contas de repasse sandbox e saldos', output: recipientPage, paging: true },
   { method: 'POST', resource: 'recipients', summary: 'Criar conta de repasse sandbox', input: shape({ name: text }, ['name']),
     output: ref('Recipient'), codes: [201] },
   { method: 'POST', resource: 'payouts', summary: 'Simular saque do saldo disponível', input: shape({ amount_cents: amount }, ['amount_cents']),
@@ -150,6 +155,7 @@ export function scopeFor(route: Route): ApiScope {
 }
 
 const jsonContent = (schema: object) => ({ 'application/json': { schema } });
+const after = { name: 'after', in: 'query', schema: text, description: 'Cursor opaco de next_cursor. Não combine com offset.' };
 export function openApi() {
   const paths: Record<string, Record<string, object>> = {};
   for (const route of publicRoutes) {
@@ -159,6 +165,8 @@ export function openApi() {
       { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100, default: 25 } },
       { name: 'offset', in: 'query', schema: { type: 'integer', minimum: 0, maximum: 1_000_000, default: 0 } },
     );
+    const recipientList = route.resource === 'recipients' && route.method === 'GET';
+    if (recipientList) parameters.push(after);
     if (route.idempotency) parameters.push({ name: 'Idempotency-Key', in: 'header', required: true,
       schema: { type: 'string', pattern: '^[A-Za-z0-9_.:-]{1,128}$' } });
     (paths[`/api/v1/${route.resource}`] ??= {})[route.method.toLowerCase()] = {
@@ -169,6 +177,7 @@ export function openApi() {
         ...Object.fromEntries((route.codes ?? [200]).map((code) => [code, { description: 'Resposta da operação',
           ...(code === 204 ? {} : { content: { [route.media ?? 'application/json']: { schema: route.output } } }) }])),
         ...(route.anonymous ? {} : { 403: { description: 'Escopo insuficiente (insufficient_scope)', content: jsonContent(ref('Error')) } }),
+        ...(recipientList ? { 400: { description: 'Paginação inválida', content: jsonContent(ref('Error')) } } : {}),
         default: { description: 'Erro da API', content: jsonContent(ref('Error')) },
       },
     };

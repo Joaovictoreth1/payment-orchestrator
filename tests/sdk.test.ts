@@ -3,6 +3,20 @@ import { test } from 'node:test';
 import { signDelivery } from '../backend/webhooks.ts';
 import { createPaymentClient, PaymentApiError, verifyWebhookSignature } from '../sdk/index.ts';
 
+test('SDK forwards recipient cursors without converting them to offsets', async () => {
+  const sdk = createPaymentClient({ baseUrl: 'https://payments.example.test', apiKey: 'sk_test_fixture',
+    fetch: async (input) => {
+      const url = new URL(String(input));
+      assert.equal(url.pathname, '/api/v1/recipients');
+      assert.equal(url.searchParams.get('limit'), '2');
+      assert.equal(url.searchParams.get('after'), 'server.cursor');
+      assert.equal(url.searchParams.has('offset'), false);
+      return Response.json({ items: [], next_cursor: null, next_offset: null });
+    } });
+  assert.deepEqual(await sdk.recipients.list({ limit: 2, after: 'server.cursor' }),
+    { items: [], next_cursor: null, next_offset: null });
+});
+
 test('SDK sends typed requests, forwards idempotency, and exposes API errors', async () => {
   const id = 'e0fcabb5-09b3-45c6-a2a2-302e2532fa8c';
   const sdk = createPaymentClient({ baseUrl: 'https://payments.example.test', apiKey: 'sk_test_fixture',
