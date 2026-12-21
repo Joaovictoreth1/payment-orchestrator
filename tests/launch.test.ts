@@ -14,7 +14,7 @@ import { createInvite } from '../backend/teams.ts';
 import { validateAccess } from '../frontend/dashboard-data.ts';
 import { totp } from '../backend/totp.ts';
 import { parseTrustProxy } from '../backend/trusted-proxy.ts';
-import { deliverOne } from '../backend/webhooks.ts';
+import { deliverOne, signDelivery } from '../backend/webhooks.ts';
 import { runWorkerRoutines, startWorker } from '../backend/worker.ts';
 
 test('TOTP matches the RFC 6238 SHA-1 vectors', () => {
@@ -242,13 +242,39 @@ test('launch routes, account step-up, delivery and health telemetry', { skip: !c
   assert(ids.includes(retriedId!));
   const uncertain = await request('/dashboard/v1/invites', 'POST', { email: 'ambiguous@example.test', role: 'viewer' }, merchant);
   assert.equal(uncertain.status, 201);
-  assert.equal(await sendMailOne(db, encryptedWith, async () => {
+  let uncertainId: string | undefined;
+  assert.equal(await sendMailOne(db, encryptedWith, async ({ messageId }) => {
+    uncertainId = messageId;
     const state = await db.query('SELECT 1 FROM email_outbox WHERE sending_at IS NOT NULL AND sent_at IS NULL');
     assert.equal(state.rowCount, 1);
     throw new Error('Connection lost before acknowledgement');
-  }), 'held');
+  }), 'retry');
   assert.equal(await sendMailOne(db, encryptedWith, send), undefined);
-  assert.equal((await db.query('SELECT 1 FROM email_outbox WHERE sending_at IS NOT NULL AND sent_at IS NULL')).rowCount, 1);
+  assert.equal((await db.query('SELECT 1 FROM email_outbox WHERE sending_at IS NOT NULL AND sent_at IS NULL')).rowCount, 0);
+  await t.test('SMTP retries an accepted message if writing the acknowledgement fails', async () => {
+    const { rows: [job] } = await db.query<{ id: string }>('SELECT id FROM email_outbox WHERE sent_at IS NULL');
+    await db.query('UPDATE email_outbox SET next_attempt_at = now() WHERE id = $1', [job.id]);
+    await db.query('ALTER TABLE email_outbox ADD CONSTRAINT test_mail_write CHECK (sent_at IS NULL) NOT VALID');
+    const accepted: string[] = [];
+    const receiver = async ({ messageId }: { messageId: string }) => {
+      accepted.push(messageId);
+      assert.equal(await sendMailOne(db, encryptedWith, () => assert.fail('active SMTP lease was reclaimed')), undefined);
+    };
+    await assert.rejects(sendMailOne(db, encryptedWith, receiver), /test_mail_write/);
+    await db.query('ALTER TABLE email_outbox DROP CONSTRAINT test_mail_write');
+    await db.query('UPDATE email_outbox SET next_attempt_at = now() WHERE id = $1', [job.id]);
+    assert.equal(await sendMailOne(db, encryptedWith, () => assert.fail('unexpired SMTP lease was reclaimed')), undefined);
+    await db.query("UPDATE email_outbox SET sending_at = now() - interval '3 minutes', attempts = 7 WHERE id = $1", [job.id]);
+    assert.equal(await sendMailOne(db, encryptedWith, async (message) => {
+      await receiver(message);
+      throw new Error('No SMTP acknowledgement');
+    }), 'failed');
+    assert.ok(uncertainId);
+    assert.deepEqual(accepted, [uncertainId, uncertainId]);
+    assert.equal(await sendMailOne(db, encryptedWith, () => assert.fail('SMTP attempt limit exceeded')), undefined);
+    const { rows: [final] } = await db.query('SELECT attempts, sending_at, sent_at FROM email_outbox WHERE id = $1', [job.id]);
+    assert.deepEqual(final, { attempts: 8, sending_at: null, sent_at: null });
+  });
   assert.equal(await deliverOne(db, encryptedWith, async () => 204), true);
   assert.equal(await deliverOne(db, encryptedWith, async () => 503), true);
   const scrape = await request('/metrics', 'GET', undefined, { authorization: 'Bearer ' + token });
@@ -258,6 +284,51 @@ test('launch routes, account step-up, delivery and health telemetry', { skip: !c
   assert.match(metrics, /payment_webhook_delivery_total\{outcome="delivered"\} 1/);
   assert.match(metrics, /payment_webhook_delivery_total\{outcome="failed"\} 1/);
   assert.match(metrics, /payment_worker_lag_seconds [\d.]+/);
+
+  await t.test('webhook retries a committed claim with the same signed event key after losing its acknowledgement', async () => {
+    const { rows: [job] } = await db.query<{ id: string }>('SELECT id FROM webhook_deliveries WHERE last_status = 503');
+    await db.query("UPDATE webhook_deliveries SET next_attempt_at = now() + interval '1 hour' WHERE id <> $1 AND delivered_at IS NULL", [job.id]);
+    await db.query('UPDATE webhook_deliveries SET next_attempt_at = now() WHERE id = $1', [job.id]);
+    await db.query('ALTER TABLE webhook_deliveries ADD CONSTRAINT test_hook_write CHECK (delivered_at IS NULL) NOT VALID');
+    const deliveries: string[] = [];
+    const processed = new Set<string>();
+    const receiver = async (_url: string, payload: string, signature: string, eventId: string) => {
+      const timestamp = Number(signature.match(/^t=(\d+)/)?.[1]);
+      assert.equal(signature, signDelivery(scopedEndpoint.secret, timestamp, payload));
+      assert.equal(eventId, JSON.parse(payload).id);
+      assert.ok(eventId);
+      const { rowCount } = await db.query('SELECT 1 FROM webhook_deliveries WHERE id = $1 FOR UPDATE NOWAIT', [job.id]);
+      assert.equal(rowCount, 1);
+      assert.equal(await deliverOne(db, encryptedWith, () => assert.fail('active webhook lease was reclaimed')), false);
+      deliveries.push(eventId);
+      processed.add(eventId);
+      return 204;
+    };
+    try {
+      await assert.rejects(deliverOne(db, encryptedWith, receiver), /test_hook_write/);
+    } finally {
+      await db.query('ALTER TABLE webhook_deliveries DROP CONSTRAINT test_hook_write');
+    }
+    await db.query('UPDATE webhook_deliveries SET next_attempt_at = now() WHERE id = $1', [job.id]);
+    assert.equal(await deliverOne(db, encryptedWith, () => assert.fail('unexpired webhook lease was reclaimed')), false);
+    await db.query('UPDATE webhook_deliveries SET lease_expires_at = now() WHERE id = $1', [job.id]);
+    assert.equal(await deliverOne(db, encryptedWith, receiver), true);
+    assert.equal(deliveries.length, 2);
+    assert.equal(processed.size, 1);
+    const { rows: [final] } = await db.query('SELECT attempts, delivered_at, lease_expires_at FROM webhook_deliveries WHERE id = $1', [job.id]);
+    assert.equal(final.attempts, 3);
+    assert.ok(final.delivered_at);
+    assert.equal(final.lease_expires_at, null);
+  });
+  await t.test('the last webhook claim consumes the attempt even if finalization fails', async () => {
+    const { rows: [job] } = await db.query<{ id: string }>('SELECT id FROM webhook_deliveries WHERE last_status = 204 LIMIT 1');
+    await db.query('UPDATE webhook_deliveries SET attempts = 5, delivered_at = NULL, next_attempt_at = now() WHERE id = $1', [job.id]);
+    await db.query('ALTER TABLE webhook_deliveries ADD CONSTRAINT test_hook_write CHECK (delivered_at IS NULL) NOT VALID');
+    await assert.rejects(deliverOne(db, encryptedWith, async () => 204), /test_hook_write/);
+    await db.query('ALTER TABLE webhook_deliveries DROP CONSTRAINT test_hook_write');
+    await db.query('UPDATE webhook_deliveries SET lease_expires_at = now(), next_attempt_at = now() WHERE id = $1', [job.id]);
+    assert.equal(await deliverOne(db, encryptedWith, () => assert.fail('webhook attempt limit exceeded')), false);
+  });
 
   await configureReceiptLimits(db, '4', '3');
   const customerFor = async (email: string, headers: Record<string, string>) => {

@@ -68,7 +68,7 @@ export function signDelivery(secret: string, timestamp: number, payload: string)
   return `t=${timestamp},v1=${createHmac('sha256', secret).update(`${timestamp}.${payload}`).digest('hex')}`;
 }
 
-export async function sendDelivery(target: string, body: string, signature: string): Promise<number> {
+export async function sendDelivery(target: string, body: string, signature: string, eventId: string): Promise<number> {
   const url = endpointUrl(target);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const addresses = await Promise.race([
@@ -91,6 +91,7 @@ export async function sendDelivery(target: string, body: string, signature: stri
       headers: {
         Host: url.hostname, 'Content-Type': 'application/json',
         'Content-Length': Buffer.byteLength(body), 'X-Payment-Signature': signature,
+        'Idempotency-Key': eventId,
       },
     }, (res) => {
       resolve(res.statusCode ?? 0);
@@ -102,32 +103,43 @@ export async function sendDelivery(target: string, body: string, signature: stri
 }
 
 export async function deliverOne(db: Pool, key: Buffer, send = sendDelivery) {
-  return await transaction(db, async (client) => {
-    const { rows } = await client.query<{
-      id: string; url: string; secret_ciphertext: string; payload: string; attempts: number; charge_id: string | null; merchant_id: string;
-    }>(`
-      SELECT d.id, e.url, e.secret_ciphertext, d.payload, d.attempts, d.charge_id, e.merchant_id
+  const { rows: [job] } = await db.query<{
+    id: string; url: string; secret_ciphertext: string; payload: string; attempts: number; charge_id: string | null; merchant_id: string;
+  }>(`
+    WITH due AS (
+      SELECT d.id, e.url, e.secret_ciphertext, e.merchant_id
       FROM webhook_deliveries d JOIN webhook_endpoints e ON e.id = d.endpoint_id
       WHERE e.disabled_at IS NULL AND d.delivered_at IS NULL AND d.attempts < 6 AND d.next_attempt_at <= now()
-      ORDER BY d.next_attempt_at, d.id LIMIT 1 FOR UPDATE OF d SKIP LOCKED`);
-    const job = rows[0];
-    if (!job) return false;
-    let status: number | null = null;
-    let error: string | null = null;
-    try {
-      const signature = signDelivery(decrypt(job.secret_ciphertext, key), Math.floor(Date.now() / 1000), job.payload);
-      status = await send(job.url, job.payload, signature);
-      if (status < 200 || status >= 300) error = `HTTP ${status}`;
-    } catch {
-      error = 'Connection, DNS, or TLS failure';
-    }
-    await client.query(`
-      UPDATE webhook_deliveries SET attempts = attempts + 1, last_error = $2, last_status = $3,
+        AND (d.lease_expires_at IS NULL OR d.lease_expires_at <= now())
+      ORDER BY d.next_attempt_at, d.id LIMIT 1 FOR UPDATE OF d SKIP LOCKED
+    ) UPDATE webhook_deliveries d SET attempts = d.attempts + 1,
+      lease_expires_at = now() + interval '30 seconds',
+      next_attempt_at = now() + interval '30 seconds' + power(2, d.attempts) * interval '15 seconds'
+      FROM due WHERE d.id = due.id
+      RETURNING d.id, due.url, due.secret_ciphertext, d.payload, d.attempts, d.charge_id, due.merchant_id`);
+  if (!job) return false;
+  let status: number | null = null;
+  let error: string | null = null;
+  try {
+    const { id: eventId } = JSON.parse(job.payload) as { id: string };
+    const signature = signDelivery(decrypt(job.secret_ciphertext, key), Math.floor(Date.now() / 1000), job.payload);
+    status = await send(job.url, job.payload, signature, eventId);
+    if (status < 200 || status >= 300) error = `HTTP ${status}`;
+  } catch {
+    error = 'Connection, DNS, or TLS failure';
+  }
+  await transaction(db, async (client) => {
+    const result = await client.query(`
+      UPDATE webhook_deliveries SET lease_expires_at = NULL, last_error = $2, last_status = $3,
       delivered_at = CASE WHEN $2::text IS NULL THEN now() END,
-      next_attempt_at = now() + $4 * interval '1 second' WHERE id = $1`,
-    [job.id, error, status, 2 ** job.attempts * 15]);
+      next_attempt_at = now() + $4 * interval '1 second'
+      WHERE id = $1 AND attempts = $5 AND lease_expires_at IS NOT NULL`,
+    [job.id, error, status, 15 * 2 ** (job.attempts - 1), job.attempts]);
+    if (!result.rowCount) return;
+    await client.query(`INSERT INTO operation_counts VALUES ('webhook_deliveries', $1, 1)
+      ON CONFLICT (metric, outcome) DO UPDATE SET value = operation_counts.value + 1`, [error ? 'failed' : 'delivered']);
     if (job.charge_id) await recordEvent(client, job.merchant_id, job.charge_id, error ? 'webhook_failed' : 'webhook_delivered',
-      { delivery_id: job.id, attempt: job.attempts + 1, http_status: status });
-    return true;
+      { delivery_id: job.id, attempt: job.attempts, http_status: status });
   });
+  return true;
 }

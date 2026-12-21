@@ -106,7 +106,7 @@ const stopWorker = startWorker(async () => {
     email_delivery: async () => {
       const result = await sendMailOne(db, encryptionKey, mail);
       if (result === 'retry') log({ event: 'email_retry_scheduled' });
-      if (result === 'held') log({ event: 'email_held_for_review' });
+      if (result === 'failed') log({ event: 'email_delivery_failed' });
     },
   }, log);
 }, async () => {
