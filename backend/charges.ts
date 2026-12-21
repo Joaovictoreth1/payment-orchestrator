@@ -231,9 +231,11 @@ export async function reviewCharge(db: Pool, providers: Providers, merchant: str
 export async function reconcileOne(db: Pool, providers: Providers, encryptionKey: Buffer, baseUrl: string) {
   const { rows } = await db.query<Charge>(`
     UPDATE charges SET updated_at = now() WHERE id = (
-      SELECT id FROM charges WHERE (status = 'processing' AND updated_at < now() - interval '30 seconds')
-        OR (provider = 'mercado_pago' AND status IN ('unknown', 'pending') AND updated_at < now() - interval '60 seconds')
-      ORDER BY updated_at LIMIT 1 FOR UPDATE SKIP LOCKED
+      SELECT id FROM charges
+      WHERE (status = 'processing' OR (provider = 'mercado_pago' AND status IN ('unknown', 'pending')))
+        AND updated_at < now() - interval '30 seconds'
+        AND (status = 'processing' OR updated_at < now() - interval '60 seconds')
+      ORDER BY updated_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
     ) RETURNING *`);
   const charge = rows[0];
   if (!charge) return;
