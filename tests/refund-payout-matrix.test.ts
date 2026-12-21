@@ -3,10 +3,12 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { test } from 'node:test';
 import { session, signup } from '../backend/auth.ts';
-import { migrate, openDatabase } from '../backend/db.ts';
+import { migrate, openDatabase, transaction } from '../backend/db.ts';
 import { configureSandboxLedger } from '../backend/ledger.ts';
 import { sandbox } from '../backend/providers.ts';
+import { reconcileRefundOne } from '../backend/refunds.ts';
 import { createSaasServer } from '../backend/saas.ts';
+import { registerEndpoint } from '../backend/webhooks.ts';
 
 const connection = process.env.TEST_DATABASE_URL;
 const api = '/api/v1/';
@@ -40,10 +42,15 @@ test('refund and payout writes enforce permissions, validate inputs and replay o
   const firstRefundStarted = Promise.withResolvers<void>();
   const allowFirstRefund = Promise.withResolvers<void>();
   let refundCalls = 0;
+  let failNextRefund = false;
   provider.refund = async (...args) => {
     if (++refundCalls === 1) {
       firstRefundStarted.resolve();
       await allowFirstRefund.promise;
+    }
+    if (failNextRefund) {
+      failNextRefund = false;
+      throw new Error('Interrupted after the refund reservation');
     }
     return originalRefund(...args);
   };
@@ -171,5 +178,34 @@ test('refund and payout writes enforce permissions, validate inputs and replay o
       const balance = await (await fetch(origin + dashboard + 'balance', { headers })).json();
       assert.deepEqual(balance, { currency: 'BRL', available_cents: '800', pending_cents: '0' });
     }
+  });
+
+  await t.test('recovers a due sandbox refund exactly once after interrupted submission', async () => {
+    const charge = await capture(ownerA);
+    await transaction(db, (client) => registerEndpoint(client, a, new URL('https://merchant.example.test/webhook'), encryptionKey));
+    const route = api + refund(charge);
+    const headers = refundA;
+    const key = 'interrupted-sandbox-refund';
+    failNextRefund = true;
+    const reserved = await post(route, amount, headers, key);
+    assert.equal(reserved.status, 202);
+    const pending = await reserved.json();
+    assert.equal(pending.status, 'pending');
+    const worker = () => reconcileRefundOne(db, { sandbox: sandbox(baseUrl, encryptionKey) });
+    assert.equal(await worker(), false, 'the first submission has a grace period');
+    await db.query('UPDATE refunds SET next_reconcile_at = now() WHERE id = $1', [pending.id]);
+    assert.deepEqual((await Promise.all([worker(), worker()])).sort(), [false, true]);
+    assert.equal(await worker(), false);
+
+    const replay = await post(route, amount, headers, key);
+    assert.equal(replay.status, 200);
+    assert.deepEqual(await replay.json(), { ...pending, status: 'approved' });
+    const { rows: [settled] } = await db.query(`
+      SELECT status, refunded_cents,
+        (SELECT count(*)::int FROM charge_events WHERE charge_id = $1 AND type = 'refunded') AS events,
+        (SELECT count(*)::int FROM webhook_deliveries WHERE charge_id = $1 AND payload::jsonb->>'type' = 'charge.refunded') AS deliveries,
+        ARRAY(SELECT amount_cents FROM balance_entries WHERE charge_id = $1 AND kind = 'refund') AS debits
+      FROM charges WHERE id = $1`, [charge]);
+    assert.deepEqual(settled, { status: 'partially_refunded', refunded_cents: 100, events: 1, deliveries: 1, debits: [-100] });
   });
 });
