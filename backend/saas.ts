@@ -487,7 +487,8 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       else if (charge.provider === 'sandbox' && charge.checkout_url) charge.checkout_url = sandboxCheckoutUrl(baseUrl, charge.id, encryptionKey);
       return charge;
     };
-    if (auth && method !== 'GET' && req.headers['x-merchant-id'] !== merchant) {
+    const expectedMerchant = req.headers['x-merchant-id'];
+    if (auth && (method !== 'GET' || expectedMerchant !== undefined) && expectedMerchant !== merchant) {
       throw new ApiError(409, 'Merchant context changed; reload the dashboard', 'merchant_context_changed');
     }
     if (viewer && method !== 'GET') throw new ApiError(403, 'Read-only role');

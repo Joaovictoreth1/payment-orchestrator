@@ -47,13 +47,13 @@ export function CustomerDetails({ row, merchantId, managePortal, copy, busy }) {
   useEffect(() => {
     if (!offset) return;
     const controller = new AbortController();
-    api(`customers/${row.id}?offset=${offset}`, { signal: controller.signal }).then((data) => {
+    api(`customers/${row.id}?offset=${offset}`, { signal: controller.signal, merchantId }).then((data) => {
       if (!controller.signal.aborted) setResult({ offset, charges: data.charges });
     }).catch((failure) => {
       if (!controller.signal.aborted) setResult({ offset, error: failure.message });
     });
     return () => controller.abort();
-  }, [row.id, offset]);
+  }, [row.id, offset, merchantId]);
   const current = result?.offset === offset ? result : null;
   const charges = !offset ? row.charges : current?.charges;
   return <>
