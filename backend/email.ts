@@ -45,10 +45,12 @@ export async function sendMailOne(db: Pool, key: Buffer, send?: MailSender) {
   if (!send) return;
   const { rows: [job] } = await db.query<{ id: string; attempts: number; message_ciphertext: string }>(`
     WITH due AS (
-      SELECT id FROM email_outbox WHERE sent_at IS NULL AND sending_at IS NULL AND attempts < 8
+      SELECT id FROM email_outbox WHERE sent_at IS NULL AND attempts < 8
+      AND (sending_at IS NULL OR sending_at <= now() - interval '2 minutes')
       AND next_attempt_at <= now() AND (expires_at IS NULL OR expires_at > now())
       ORDER BY next_attempt_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
-    ) UPDATE email_outbox e SET attempts = e.attempts + 1, sending_at = clock_timestamp()
+    ) UPDATE email_outbox e SET attempts = e.attempts + 1, sending_at = now(),
+      next_attempt_at = now() + interval '2 minutes' + power(2, e.attempts) * interval '15 seconds'
       FROM due WHERE e.id = due.id RETURNING e.id, e.attempts, e.message_ciphertext`);
   if (!job) return;
   try {
@@ -56,13 +58,15 @@ export async function sendMailOne(db: Pool, key: Buffer, send?: MailSender) {
     await send({ ...message, messageId: `<${digest(job.id)}@orquestrador.invalid>` });
   } catch (failure) {
     const code = failure && typeof failure === 'object' && 'responseCode' in failure ? failure.responseCode : undefined;
-    if (typeof code === 'number' && code >= 400 && code < 500) {
-      await db.query("UPDATE email_outbox SET sending_at = NULL, next_attempt_at = now() + $2 * interval '1 second' WHERE id = $1",
-        [job.id, 15 * 2 ** (job.attempts - 1)]);
-      return 'retry';
-    }
-    return 'held';
+    const terminal = job.attempts >= 8 || (typeof code === 'number' && code >= 500 && code < 600);
+    const result = await db.query(`UPDATE email_outbox SET sending_at = NULL,
+      next_attempt_at = CASE WHEN $4 THEN 'infinity'::timestamptz ELSE now() + $3 * interval '1 second' END
+      WHERE id = $1 AND attempts = $2 AND sending_at IS NOT NULL`,
+    [job.id, job.attempts, 15 * 2 ** (job.attempts - 1), terminal]);
+    if (result.rowCount) return terminal ? 'failed' : 'retry';
+    return;
   }
-  await db.query("UPDATE email_outbox SET sent_at = now(), sending_at = NULL, message_ciphertext = '' WHERE id = $1", [job.id]);
-  return 'sent';
+  const result = await db.query(`UPDATE email_outbox SET sent_at = now(), sending_at = NULL, message_ciphertext = ''
+    WHERE id = $1 AND attempts = $2 AND sending_at IS NOT NULL`, [job.id, job.attempts]);
+  if (result.rowCount) return 'sent';
 }

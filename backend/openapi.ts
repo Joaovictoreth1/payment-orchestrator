@@ -237,6 +237,26 @@ export function openApi() {
   return {
     openapi: '3.1.0', info: { title: 'Orquestrador de Pagamentos', version: '1.0.0', description: 'API de pagamentos sandbox. Valores em centavos de BRL.' },
     security: [{ bearerAuth: [] }], paths,
+    webhooks: {
+      merchantEvent: {
+        post: {
+          summary: 'Receber uma notificação do lojista',
+          description: 'Verifique a assinatura e o timestamp antes de usar a chave. Confirme que Idempotency-Key é igual ao id do corpo assinado; '
+            + 'grave a chave e aplique os efeitos na mesma transação. Devolva 2xx também para eventos já processados. '
+            + 'A mesma chave é usada em novas tentativas e reenvios manuais. Não há garantia de ordem.',
+          security: [],
+          parameters: [
+            { name: 'Idempotency-Key', in: 'header', required: true, schema: id, description: 'ID estável do evento no corpo assinado.' },
+            { name: 'X-Payment-Signature', in: 'header', required: true, schema: text,
+              description: 't=<segundos Unix>,v1=<hex>; HMAC-SHA256 de timestamp.corpo_bruto.' },
+          ],
+          requestBody: { required: true, content: jsonContent(shape({
+            id, type: text, created_at: timestamp, data: { type: 'object' },
+          }, ['id', 'type', 'created_at', 'data'])) },
+          responses: { '2XX': { description: 'Evento aceito ou já processado.' } },
+        },
+      },
+    },
     components: { schemas, securitySchemes: { bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'sk_test_...' },
       dashboardSession: { type: 'apiKey', in: 'cookie', name: 'payment_session' } } },
   };

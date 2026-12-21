@@ -249,7 +249,9 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
     assert.equal(jobs.length, 1);
     const [job] = jobs;
     await db.query('UPDATE webhook_deliveries SET next_attempt_at = now() WHERE id = $1', [job.id]);
-    assert.equal(await deliverOne(db, encryptionKey, async (url, payload, signature) => {
+    let eventKey: string | undefined;
+    assert.equal(await deliverOne(db, encryptionKey, async (url, payload, signature, idempotencyKey) => {
+      eventKey = idempotencyKey;
       assert.equal(url, endpoint.url);
       const timestamp = Number(signature.match(/^t=(\d+)/)?.[1]);
       assert.equal(signature, signDelivery(endpoint.secret, timestamp, payload));
@@ -257,6 +259,8 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
     }), true);
     const log = () => db.query('SELECT *, next_attempt_at > now() AS scheduled FROM webhook_deliveries WHERE id = $1', [job.id]);
     const [failed] = (await log()).rows;
+    assert.ok(eventKey);
+    assert.equal(eventKey, JSON.parse(failed.payload).id);
     assert.equal(failed.attempts, 1);
     assert.equal(failed.last_error, 'HTTP 503');
     assert.equal(failed.scheduled, true);
@@ -285,7 +289,12 @@ test('PostgreSQL merchant API, hosted checkout, idempotency, and merchant webhoo
     const { rows: [copy] } = await db.query('SELECT payload, attempts, replay_of FROM webhook_deliveries WHERE id = $1', [jobCopy]);
     assert.deepEqual(copy, { payload: delivered.payload, attempts: 0, replay_of: job.id });
     await db.query('UPDATE webhook_deliveries SET next_attempt_at = now() WHERE id = $1', [jobCopy]);
-    assert.equal(await deliverOne(db, encryptionKey, async () => 204), true);
+    let replayKey: string | undefined;
+    assert.equal(await deliverOne(db, encryptionKey, async (_url, _payload, _signature, idempotencyKey) => {
+      replayKey = idempotencyKey;
+      return 204;
+    }), true);
+    assert.equal(replayKey, eventKey);
     assert.equal((await request(resendPath, { cookie: a.cookie, method: 'POST' })).status, 201);
     const distinct = await Promise.all(Array.from({ length: 9 }, (_, index) => create(aKey.key, `replay-test-${index}`)));
     assert.ok(distinct.every(({ status }) => status === 201));

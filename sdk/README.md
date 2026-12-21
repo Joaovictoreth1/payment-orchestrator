@@ -39,6 +39,6 @@ Use `sdk.disputes.open(chargeId)` para simular uma contestação de uma cobranç
 sandbox elegível. A chave precisa do escopo `disputes:write`. Se a cobrança já
 tiver uma contestação, a operação retorna a existente.
 
-Use o cabeçalho `X-Payment-Signature` e o corpo original, sem reformatar o JSON. A janela padrão é de cinco minutos (passado ou futuro); deduplique os eventos no seu próprio armazenamento. A verificação não substitui essa deduplicação.
+Use o cabeçalho `X-Payment-Signature` e o corpo original, sem reformatar o JSON. A janela padrão é de cinco minutos (passado ou futuro). Depois de verificar a assinatura, confirme que `Idempotency-Key` é igual ao `id` do evento assinado. Persista o ID sob uma restrição única no escopo da integração, na mesma transação que aplica os efeitos do evento. Responda com 2xx para duplicatas; reenvios manuais também mantêm o mesmo ID.
 
 Os tipos de entrada e saída são gerados da especificação em `backend/openapi.ts`. Para atualizar, rode `node scripts/generate-sdk.mjs`; o CI confere a atualização com `npm run sdk:check` e roda os testes via `npm test`.

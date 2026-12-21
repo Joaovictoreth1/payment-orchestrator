@@ -571,4 +571,11 @@ export const migrations = [
   CREATE INDEX charges_reconciliation_due ON charges (updated_at, id)
     WHERE status = 'processing' OR (provider = 'mercado_pago' AND status IN ('unknown', 'pending'));
   ` },
+  { version: 1059, sql: `
+  ALTER TABLE webhook_deliveries ADD COLUMN IF NOT EXISTS lease_expires_at timestamptz;
+  DROP TRIGGER IF EXISTS count_webhook_attempts ON webhook_deliveries;
+  DROP INDEX IF EXISTS email_outbox_due;
+  CREATE INDEX IF NOT EXISTS email_outbox_due ON email_outbox (next_attempt_at, id)
+    WHERE sent_at IS NULL AND attempts < 8;
+  ` },
 ];
