@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { transaction } from './db.ts';
+import { cursorTimestamp, type CursorRow, type ListPosition } from './list-cursor.ts';
 import { audit, type Actor } from './teams.ts';
 import { queueEvent } from './webhooks.ts';
 
@@ -20,9 +21,17 @@ export async function balance(db: Pool | PoolClient, merchant: string) {
   return { ...row, currency: 'BRL' as const };
 }
 
-export function statement(db: Pool, merchant: string, limit: number, offset: number) {
-  return db.query(`SELECT id, kind, source_id, charge_id, amount_cents, counter_account, counter_cents, available_at, created_at
-    FROM balance_entries WHERE merchant_id = $1 ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3`, [merchant, limit, offset]);
+export function statement(db: Pool, merchant: string, limit: number, start: number | ListPosition) {
+  const byOffset = typeof start === 'number';
+  return db.query<CursorRow & { kind: string; source_id: string; charge_id: string | null; amount_cents: number;
+    counter_account: string; counter_cents: number; available_at: Date; created_at: Date }>(`
+    SELECT page.*, ${cursorTimestamp('created_at')} AS cursor_timestamp FROM (
+      SELECT id, kind, source_id, charge_id, amount_cents, counter_account, counter_cents, available_at, created_at
+      FROM balance_entries WHERE merchant_id = $1
+      ${byOffset ? '' : 'AND (created_at, id) < ($3::timestamptz, $4::bigint)'}
+      ORDER BY created_at DESC, id DESC LIMIT $2 ${byOffset ? 'OFFSET $3' : ''}
+    ) page ORDER BY created_at DESC, id DESC`,
+  [merchant, limit, ...(byOffset ? [start] : [start.timestamp, start.id])]);
 }
 
 export async function createPayout(db: Pool, merchant: string, key: string, amount: number, actor: Actor) {

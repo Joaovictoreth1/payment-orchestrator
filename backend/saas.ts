@@ -12,9 +12,10 @@ import { listDisputes, openDispute, updateDispute } from './disputes.ts';
 import { isMailbox } from './email.ts';
 import { findInvoice, invoicePdf, verifyInvoiceLink } from './invoices.ts';
 import { balance, createPayout, statement } from './ledger.ts';
+import { decodeListCursor, encodeListCursor, type CursorRow, type ListPosition } from './list-cursor.ts';
 import { authorizedMetric, createMetrics } from './metrics.ts';
 import { matchPublicRoute, openApi, scopeFor } from './openapi.ts';
-import { activePortalLink, createPortalLink, portalLink, portalPage, verifyPortal } from './portal.ts';
+import { activePortalLink, createPortalLink, portalLink, portalPage, portalPagingQuery, readPortalPaging, verifyPortal } from './portal.ts';
 import { sandboxCheckoutUrl, validMercadoSignature, validSandboxCheckout, type MercadoPago } from './providers.ts';
 import { databaseLimiter, limiter } from './rate-limit.ts';
 import { decodeRecipientCursor, encodeRecipientCursor } from './recipient-cursor.ts';
@@ -156,6 +157,26 @@ function paginated<T>(rows: T[], { limit, offset }: ReturnType<typeof page>) {
   return { items: rows.slice(0, limit), next_offset: rows.length > limit ? offset + limit : null };
 }
 
+async function cursorPage<T extends CursorRow>(
+  search: URLSearchParams, key: Buffer, scope: string,
+  list: (limit: number, start: number | ListPosition) => Promise<{ rows: T[] }>,
+) {
+  const paging = page(search);
+  const after = search.get('after');
+  const position = after === null ? undefined : decodeListCursor(key, scope, after);
+  if (after !== null && (!position || search.has('offset') || search.getAll('after').length !== 1)) {
+    throw new ApiError(400, 'Invalid pagination');
+  }
+  const { rows } = await list(paging.limit + 1, position ?? paging.offset);
+  const { items, next_offset } = paginated(rows, paging);
+  const last = items.at(-1);
+  return {
+    items: items.map(({ cursor_timestamp: _, ...item }) => item),
+    next_offset: position ? null : next_offset,
+    next_cursor: next_offset !== null && last ? encodeListCursor(key, scope, last) : null,
+  };
+}
+
 function authCookie(req: IncomingMessage) {
   return req.headers.cookie?.split(';').map((part) => part.trim()).find((part) => part.startsWith('payment_session='))?.slice(16);
 }
@@ -248,26 +269,23 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
         if (req.headers.origin !== baseUrl) throw new ApiError(403, 'Invalid origin');
         const id = new URLSearchParams(await read(req, 'application/x-www-form-urlencoded')).get('subscription_id');
         if (!id || !uuid.test(id)) throw new ApiError(400, 'Invalid subscription_id');
-        await transaction(db, async (client) => {
+        const paging = await transaction(db, async (client) => {
           if (!await activePortalLink(client, context)) throw new ApiError(404, 'Portal link invalid or expired');
+          const paging = readPortalPaging(searchParams, encryptionKey, context);
+          if (!paging) throw new ApiError(400, 'Invalid pagination');
           if (!await scheduleCancellationInTransaction(client, context.merchant, id, context.customer)) throw new ApiError(404, 'Subscription not found');
+          return paging;
         });
-        const redirect = new URLSearchParams();
-        for (const name of ['lang', 'charges_page', 'subscriptions_page']) {
-          const value = searchParams.get(name);
-          if (value !== null && /^(?:en|pt-BR|\d{1,4})$/.test(value)) redirect.set(name, value);
-        }
+        const lang = searchParams.get('lang');
+        const redirect = portalPagingQuery(lang === 'en' || lang === 'pt-BR' ? lang : null, paging);
         res.setHeader('Location', path + (redirect.size ? '?' + redirect : ''));
         return send(res, 303, null);
       }
-      const portalPageNumber = (param: string) => {
-        const value = searchParams.get(param) ?? '0';
-        if (!/^\d{1,4}$/.test(value)) throw new ApiError(400, 'Invalid pagination');
-        return Number(value);
-      };
       const html = await transaction(db, async (client) => {
-        if (await activePortalLink(client, context)) return await portalPage(client, context.merchant, context.customer, language,
-          portalPageNumber('charges_page'), portalPageNumber('subscriptions_page'));
+        if (!await activePortalLink(client, context)) return;
+        const paging = readPortalPaging(searchParams, encryptionKey, context);
+        if (!paging) throw new ApiError(400, 'Invalid pagination');
+        return await portalPage(client, context, encryptionKey, language, paging);
       });
       if (!html) throw new ApiError(404, 'Portal link invalid or expired');
       return send(res, 200, html, media.html, 'strict-origin', true);
@@ -564,9 +582,8 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       }
     }
     if (resource === 'balance-entries' && method === 'GET') {
-      const paging = page(searchParams);
-      const { rows } = await statement(db, merchant, paging.limit + 1, paging.offset);
-      return send(res, 200, paginated(rows, paging));
+      return send(res, 200, await cursorPage(searchParams, encryptionKey, `balance-entries:${merchant}`,
+        (limit, start) => statement(db, merchant, limit, start)));
     }
     if (resource === 'payouts' && method === 'POST') {
       const key = req.headers['idempotency-key'];
@@ -581,9 +598,8 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
       return send(res, result.created ? 201 : 200, { ...result.payout, currency: 'BRL' });
     }
     if (resource === 'disputes' && method === 'GET') {
-      const paging = page(searchParams);
-      const { rows } = await listDisputes(db, merchant, paging.limit + 1, paging.offset);
-      return send(res, 200, paginated(rows, paging));
+      return send(res, 200, await cursorPage(searchParams, encryptionKey, `disputes:${merchant}`,
+        (limit, start) => listDisputes(db, merchant, limit, start)));
     }
     if (collection === 'charges' && id && rest.join('/') === 'disputes' && method === 'POST') {
       const result = await openDispute(db, merchant, id, actor);

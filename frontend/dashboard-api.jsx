@@ -16,7 +16,7 @@ export async function api(path, { method = 'GET', data, key, signal, merchantId,
 }
 
 async function collect(path, signal) {
-  if (path === 'recipients') return collectCursorPages((limit, after) =>
+  if (['recipients', 'balance-entries', 'disputes'].includes(path)) return collectCursorPages((limit, after) =>
     api(`${path}?${new URLSearchParams({ limit, ...(after === null ? {} : { after }) })}`, { signal }));
   return collectPages((offset) => api(`${path}?limit=${collectionPageSize}&offset=${offset}`, { signal }));
 }

@@ -3,6 +3,7 @@ import type { Pool, PoolClient } from 'pg';
 import { recordEvent } from './charge-events.ts';
 import type { Charge } from './charges.ts';
 import { transaction } from './db.ts';
+import { cursorTimestamp, type CursorRow, type ListPosition } from './list-cursor.ts';
 import { audit, type Actor } from './teams.ts';
 import { queueEvent } from './webhooks.ts';
 
@@ -12,9 +13,15 @@ type Dispute = {
   evidence: string | null; evidence_at: Date | null; evidence_due_at: Date; created_at: Date; resolved_at: Date | null;
 };
 
-export function listDisputes(db: Pool, merchant: string, limit: number, offset: number) {
-  return db.query<Dispute>(`SELECT ${fields} FROM disputes WHERE merchant_id = $1 ORDER BY created_at DESC, id DESC
-    LIMIT $2 OFFSET $3`, [merchant, limit, offset]);
+export function listDisputes(db: Pool, merchant: string, limit: number, start: number | ListPosition) {
+  const byOffset = typeof start === 'number';
+  return db.query<Dispute & CursorRow>(`
+    SELECT page.*, ${cursorTimestamp('created_at')} AS cursor_timestamp FROM (
+      SELECT ${fields} FROM disputes WHERE merchant_id = $1
+      ${byOffset ? '' : 'AND (created_at, id) < ($3::timestamptz, $4::uuid)'}
+      ORDER BY created_at DESC, id DESC LIMIT $2 ${byOffset ? 'OFFSET $3' : ''}
+    ) page ORDER BY created_at DESC, id DESC`,
+  [merchant, limit, ...(byOffset ? [start] : [start.timestamp, start.id])]);
 }
 
 export async function refundBlockedByDispute(client: PoolClient, merchant: string, id: string) {

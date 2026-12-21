@@ -134,10 +134,54 @@ test('merchant coupons, dunning and portal preserve tenant and customer boundari
   await db.query(`INSERT INTO charges (id, merchant_id, customer_id, amount_cents, method, provider, kind, status)
     SELECT gen_random_uuid(), $1, $2, 7777, 'PIX', 'sandbox', 'charge', 'pending' FROM generate_series(1, 10)`,
   [merchant, buyer.id]);
+  await db.query(`INSERT INTO subscriptions (id, merchant_id, customer_id, plan_id, status, billing_anchor, created_at)
+    SELECT gen_random_uuid(), $1, $2, $3, 'canceled', now(), now() FROM generate_series(1, 10)`, [merchant, buyer.id, plan.id]);
+  const portalNav = (html: string, param: string, fragment: string) => {
+    const href = [...html.matchAll(/<a href="([^"]+)"/g)].map((match) => match[1].replaceAll('&amp;', '&'))
+      .find((value) => value.includes(param + '=') && value.endsWith('#' + fragment));
+    assert.ok(href, `missing ${param} link`);
+    return new URL(href, secondPath);
+  };
+  const subscriptionIds = (html: string) => [...html.matchAll(/name="subscription_id"\s+value="([^"]+)"/g)].map((match) => match[1]);
   const firstPage = await (await fetch(secondPath)).text();
-  assert.match(firstPage, /charges_page=1/);
   assert.doesNotMatch(firstPage, /15,00/);
+  assert.deepEqual(subscriptionIds(firstPage), []);
+  const nextCharges = portalNav(firstPage, 'charges_after', 'charges');
+  const chargePage = await (await fetch(nextCharges)).text();
+  assert.match(chargePage, /15,00/);
+  assert.doesNotMatch(chargePage, /77,77/);
+  const priorCharges = portalNav(chargePage, 'charges_before', 'charges');
+  const priorChargePage = await (await fetch(priorCharges)).text();
+  assert.match(priorChargePage, /77,77/);
+  assert.doesNotMatch(priorChargePage, /15,00/);
+  const nextSubscriptions = portalNav(chargePage, 'subscriptions_after', 'subscriptions');
+  assert.equal(nextSubscriptions.searchParams.get('charges_after'), nextCharges.searchParams.get('charges_after'));
+  const subscriptionPage = await (await fetch(nextSubscriptions)).text();
+  assert.match(subscriptionPage, /15,00/);
+  assert.match(subscriptionPage, /Cancelamento agendado/);
+  assert.equal((subscriptionPage.match(/<strong>Plano interno<\/strong>/g) ?? []).length, 1);
+  const priorSubscriptions = portalNav(subscriptionPage, 'subscriptions_before', 'subscriptions');
+  assert.equal(((await (await fetch(priorSubscriptions)).text()).match(/<strong>Plano interno<\/strong>/g) ?? []).length, 10);
   assert.match(await (await fetch(secondPath + '?charges_page=1')).text(), /15,00/);
+  assert.match(await (await fetch(secondPath + '?subscriptions_page=1')).text(), /Cancelamento agendado/);
+  const chargesAfter = nextCharges.searchParams.get('charges_after')!;
+  const ownOtherPortal = await create('customers/' + another.id + '/portal', {});
+  const foreignPortal = await create('customers/' + foreign.id + '/portal', {}, stranger);
+  for (const path of [ownOtherPortal.url, foreignPortal.url]) {
+    assert.equal((await fetch(origin + new URL(path).pathname + '?charges_after=' + chargesAfter)).status, 400);
+  }
+  for (const params of [
+    { charges_after: chargesAfter.slice(0, -1) + (chargesAfter.endsWith('a') ? 'b' : 'a') },
+    { charges_after: chargesAfter, charges_page: '0' },
+    { charges_after: chargesAfter, charges_before: chargesAfter },
+    { charges_before: chargesAfter },
+    { subscriptions_after: chargesAfter },
+  ]) assert.equal((await fetch(secondPath + '?' + new URLSearchParams(params as Record<string, string>))).status, 400);
+  const redirect = await fetch(nextSubscriptions, { method: 'POST', headers: { origin: base },
+    body: new URLSearchParams({ subscription_id: subscription.id }), redirect: 'manual' });
+  assert.equal(redirect.status, 303);
+  const redirected = new URL(redirect.headers.get('location')!, secondPath);
+  assert.deepEqual([...redirected.searchParams], [...nextSubscriptions.searchParams]);
 
   const checkout = async (id: string, outcome: string) => fetch(origin + new URL((await charge(id)).checkout_url).pathname, {
     method: 'POST', body: new URLSearchParams({ outcome }),

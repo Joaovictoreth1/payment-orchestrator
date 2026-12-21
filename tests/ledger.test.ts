@@ -93,7 +93,8 @@ test('sandbox balance settles net entries and serializes payouts against availab
   assert.deepEqual(items.map(({ kind, amount_cents }: { kind: string; amount_cents: number }) => [kind, amount_cents]),
     [['payout', -800], ['fee', -25], ['capture', 1000], ['refund', -100], ['fee', -25], ['capture', 1000]]);
   for (const entry of items) assert.equal(entry.amount_cents + entry.counter_cents, 0);
-  assert.deepEqual(await (await request(dashboard + 'balance-entries', undefined, undefined, otherAuth)).json(), { items: [], next_offset: null });
+  assert.deepEqual(await (await request(dashboard + 'balance-entries', undefined, undefined, otherAuth)).json(),
+    { items: [], next_offset: null, next_cursor: null });
   await assert.rejects(db.query('DELETE FROM balance_entries'), /append-only/);
   const readKey = await (await request(dashboard + 'api-keys', { name: 'Read', scopes: ['read'] })).json();
   const denied = await request('/api/v1/payouts', { amount_cents: 1 }, 'no-payout', { authorization: 'Bearer ' + readKey.key });
@@ -211,4 +212,47 @@ test('sandbox balance settles net entries and serializes payouts against availab
   assert.equal(otherReport.mrr_cents, '0');
   assert.equal(otherReport.churn_rate, null);
   assert.equal(otherReport.days.at(-1).boleto_cents, '0');
+
+  await db.query(`
+    INSERT INTO balance_entries (merchant_id, kind, source_id, amount_cents, counter_account, available_at, created_at)
+    SELECT $1, 'payout', gen_random_uuid(), -1, 'sandbox', now(),
+      date_trunc('second', now()) + interval '1 day 0.123456 seconds' + (n / 3) * interval '1 microsecond'
+    FROM generate_series(1, 3) n`, [merchant]);
+  await db.query(`UPDATE disputes SET created_at = date_trunc('second', now()) + interval '1 day 0.123456 seconds'
+    + CASE WHEN id = $2 THEN interval '1 microsecond' ELSE interval '0' END WHERE merchant_id = $1`, [merchant, splitDispute.id]);
+  const apiAuth = { authorization: 'Bearer ' + readKey.key };
+  const firstPages = new Map<string, string>();
+  for (const collection of ['balance-entries', 'disputes']) {
+    const list = async (params: URLSearchParams | string, headers = apiAuth) => {
+      const response = await request('/api/v1/' + collection + '?' + params, undefined, undefined, headers);
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    const expected = await list('limit=100');
+    const start = await list('limit=1&offset=0');
+    assert.equal(start.next_offset, 1);
+    assert.ok(start.next_cursor);
+    firstPages.set(collection, start.next_cursor);
+    assert.deepEqual((await list('limit=1&offset=1')).items, expected.items.slice(1, 2));
+    const fromCursor = [...start.items];
+    let cursor = start.next_cursor;
+    for (let index = 1; index < expected.items.length; index++) {
+      assert.ok(cursor);
+      const result = await list(new URLSearchParams({ limit: '1', after: cursor }));
+      assert.equal(result.next_offset, null);
+      fromCursor.push(...result.items);
+      cursor = result.next_cursor;
+    }
+    assert.equal(cursor, null);
+    assert.deepEqual(fromCursor, expected.items);
+    assert.ok(fromCursor.every((item) => !('cursor_timestamp' in item)));
+    const target = dashboard + collection + '?';
+    const valid = 'after=' + start.next_cursor;
+    assert.equal((await request(target + valid, undefined, undefined, otherAuth)).status, 400);
+    const tampered = start.next_cursor.slice(0, -1) + (start.next_cursor.endsWith('a') ? 'b' : 'a');
+    for (const query of ['after=', 'after=' + tampered, valid + '&offset=0', valid + '&' + valid]) {
+      assert.equal((await request(target + query)).status, 400);
+    }
+  }
+  assert.equal((await request(dashboard + 'disputes?after=' + firstPages.get('balance-entries'))).status, 400);
 });
