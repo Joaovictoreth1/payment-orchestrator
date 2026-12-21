@@ -1,5 +1,5 @@
 import { dashboardLocale, message } from './dashboard-language.ts';
-import { collectionPageSize, collectPages } from './dashboard-data.ts';
+import { collectionPageSize, collectCursorPages, collectPages } from './dashboard-data.ts';
 
 export async function api(path, { method = 'GET', data, key, signal, merchantId, withStatus } = {}) {
   const response = await fetch(`/dashboard/v1/${path}`, {
@@ -16,6 +16,8 @@ export async function api(path, { method = 'GET', data, key, signal, merchantId,
 }
 
 async function collect(path, signal) {
+  if (path === 'recipients') return collectCursorPages((limit, after) =>
+    api(`${path}?${new URLSearchParams({ limit, ...(after === null ? {} : { after }) })}`, { signal }));
   return collectPages((offset) => api(`${path}?limit=${collectionPageSize}&offset=${offset}`, { signal }));
 }
 

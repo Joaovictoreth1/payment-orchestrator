@@ -81,6 +81,8 @@ As cobranças automáticas de assinatura e as novas cobranças de retentativa pa
 
 Cadastre subcontas em **Recebedores** ou em `POST /api/v1/recipients` (escopo `recipients:write`). `GET /api/v1/recipients` mostra os saldos com o escopo `read`. Em uma cobrança sandbox, envie até 20 entradas em `splits`, cada uma com `recipient_id`, `kind` e `value`: `fixed` em centavos e `percent` em pontos-base do líquido após a tarifa. A soma não pode exceder o líquido e as subcontas devem pertencer ao mesmo lojista. A tarifa de cobranças com repasse é fixada na criação da cobrança.
 
+Para paginar recebedores, comece com `GET /api/v1/recipients?limit=25`. Envie o `next_cursor` retornado como `after` na próxima página, até que seja nulo. O cursor é opaco e específico do lojista; se for rejeitado (HTTP 400), reinicie pela primeira página. A ordem é da criação mais recente para a mais antiga, com desempate pelo ID. A paginação existente com `offset` e `next_offset` continua disponível; não combine `offset` com `after`. Nas páginas por cursor, `next_offset` é nulo.
+
 Os valores são creditados na mesma data de liquidação da captura. Reembolsos estornam a fração acumulada de cada repasse (arredondada para baixo); uma contestação retira o restante e uma vitória o devolve. A diferença de arredondamento fica com o lojista e cada repasse tem uma contrapartida no extrato. Subcontas não recebem saques nem transferências reais.
 
 ### Métodos de pagamento sandbox

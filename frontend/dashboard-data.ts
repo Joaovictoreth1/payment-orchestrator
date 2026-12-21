@@ -128,6 +128,18 @@ export async function collectPages<T>(fetchPage: (offset: number) => Promise<{ i
   return { items, truncated: offset !== null };
 }
 
+export async function collectCursorPages<T>(fetchPage: (limit: number, cursor: string | null) => Promise<{ items: T[]; next_cursor: string | null }>) {
+  const items: T[] = [];
+  let cursor: string | null = null;
+  for (let start = 0; start < collectionLimit; start += collectionPageSize) {
+    const page = await fetchPage(Math.min(collectionPageSize, collectionLimit - start), cursor);
+    items.push(...page.items);
+    cursor = page.next_cursor;
+    if (cursor === null) break;
+  }
+  return { items, truncated: cursor !== null };
+}
+
 function localDay(date: Date) {
   return [date.getFullYear(), date.getMonth() + 1, date.getDate()].map((part) => String(part).padStart(2, '0')).join('-');
 }

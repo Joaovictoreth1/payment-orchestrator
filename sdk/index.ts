@@ -4,6 +4,7 @@ export type { Schemas } from './types.ts';
 type Body<K extends keyof Operations> = Operations[K]['body'];
 type Result<K extends keyof Operations> = Operations[K]['result'];
 type Page = { limit?: number; offset?: number };
+type RecipientPage = { limit?: number } & ({ after?: string; offset?: never } | { offset?: number; after?: never });
 
 export class PaymentApiError extends Error {
   readonly status: number;
@@ -27,7 +28,7 @@ export function createPaymentClient({ baseUrl, apiKey, fetch: send = globalThis.
     throw new Error('Use HTTPS or a local sandbox URL');
   }
   async function request<K extends keyof Operations>(operation: K,
-    { id, page, body, key }: { id?: string; page?: Page; body?: Body<K>; key?: string } = {}): Promise<Result<K>> {
+    { id, page, body, key }: { id?: string; page?: RecipientPage; body?: Body<K>; key?: string } = {}): Promise<Result<K>> {
     const [method, path] = operation.split(' ');
     if (path.includes('{id}') && (!id || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id))) {
       throw new Error('Expected a UUID');
@@ -35,6 +36,7 @@ export function createPaymentClient({ baseUrl, apiKey, fetch: send = globalThis.
     const url = new URL(path.replace('{id}', () => id ?? ''), root);
     if (page?.limit !== undefined) url.searchParams.set('limit', String(page.limit));
     if (page?.offset !== undefined) url.searchParams.set('offset', String(page.offset));
+    if (page?.after !== undefined) url.searchParams.set('after', page.after);
     const response = await send(url, { method, redirect: 'error', headers: {
       Authorization: `Bearer ${apiKey}`,
       ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
@@ -59,6 +61,10 @@ export function createPaymentClient({ baseUrl, apiKey, fetch: send = globalThis.
     },
     disputes: {
       open: (chargeId: string) => request('POST charges/{id}/disputes', { id: chargeId }),
+    },
+    recipients: {
+      list: (page?: RecipientPage) => request('GET recipients', { page }),
+      create: (body: Body<'POST recipients'>) => request('POST recipients', { body }),
     },
     customers: {
       list: (page?: Page) => request('GET customers', { page }),
