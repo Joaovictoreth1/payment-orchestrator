@@ -25,15 +25,13 @@ function singleFlight(work: () => Promise<unknown>) {
   };
 }
 
-export function startWorker(work: () => Promise<unknown>, sendMail: () => Promise<unknown>) {
-  const operations = singleFlight(work);
-  const mail = singleFlight(sendMail);
+export function startWorker(...cycles: (() => Promise<unknown>)[]) {
+  const workers = cycles.map(singleFlight);
   const timer = setInterval(() => {
-    void operations.tick();
-    void mail.tick();
+    for (const worker of workers) void worker.tick();
   }, 1_000);
   return async () => {
     clearInterval(timer);
-    await Promise.all([operations.running(), mail.running()]);
+    await Promise.all(workers.map((worker) => worker.running()));
   };
 }
