@@ -17,6 +17,7 @@ import { matchPublicRoute, openApi, scopeFor } from './openapi.ts';
 import { activePortalLink, createPortalLink, portalLink, portalPage, verifyPortal } from './portal.ts';
 import { sandboxCheckoutUrl, validMercadoSignature, validSandboxCheckout, type MercadoPago } from './providers.ts';
 import { databaseLimiter, limiter } from './rate-limit.ts';
+import { decodeRecipientCursor, encodeRecipientCursor } from './recipient-cursor.ts';
 import { reportSettings, saveReportSettings } from './reports.ts';
 import { publicRefund, refundCharge } from './refunds.ts';
 import { riskRules, saveRiskRules, validateRiskRules } from './risk.ts';
@@ -505,8 +506,21 @@ export function createSaasServer({ db, providers, baseUrl, encryptionKey, dashbo
     if (resource === 'revenue' && method === 'GET') return send(res, 200, await revenueAnalytics(db, merchant));
     if (resource === 'recipients' && method === 'GET') {
       const paging = page(searchParams);
-      const { rows } = await listRecipients(db, merchant, paging.limit + 1, paging.offset);
-      return send(res, 200, paginated(rows, paging));
+      const after = searchParams.get('after');
+      const position = after === null ? undefined : decodeRecipientCursor(encryptionKey, merchant, after);
+      if (after !== null && (!position || searchParams.has('offset') || searchParams.getAll('after').length !== 1)) {
+        throw new ApiError(400, 'Invalid pagination');
+      }
+      const { rows } = await listRecipients(db, merchant, paging.limit + 1, position ?? paging.offset);
+      const { items, next_offset } = paginated(rows, paging);
+      const last = items.at(-1);
+      return send(res, 200, {
+        items: items.map(({ id, name, created_at, pending_cents, available_cents }) =>
+          ({ id, name, created_at, pending_cents, available_cents })),
+        next_offset: position ? null : next_offset,
+        next_cursor: next_offset !== null && last
+          ? encodeRecipientCursor(encryptionKey, merchant, { timestamp: last.cursor_timestamp, id: last.id }) : null,
+      });
     }
     if (resource === 'recipients' && method === 'POST') {
       const input = await json(req, ['name']);
