@@ -193,23 +193,23 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
   useEffect(() => {
     if ((['members', 'branding'].includes(screen) && merchant.role !== 'owner') || (['audit-log', 'risk-rules'].includes(screen) && merchant.role === 'viewer')) return;
     const controller = new AbortController();
-    loadScreen(screen, controller.signal).then((data) => {
+    loadScreen(screen, controller.signal, merchant.id).then((data) => {
       if (!controller.signal.aborted) setResult({ screen, data });
     }).catch((failure) => {
       if (!controller.signal.aborted) setResult({ screen, error: failure.message });
     });
     return () => controller.abort();
-  }, [screen, revision, merchant.role]);
+  }, [screen, revision, merchant.id, merchant.role]);
   useEffect(() => {
     if (!selected) return;
     const controller = new AbortController();
-    api(`${screen}/${selected}`, { signal: controller.signal }).then((row) => {
+    api(`${screen}/${selected}`, { signal: controller.signal, merchantId: merchant.id }).then((row) => {
       if (!controller.signal.aborted) setDetail({ screen, selected, row });
     }).catch((failure) => {
       if (!controller.signal.aborted) setDetail({ screen, selected, error: failure.message });
     });
     return () => controller.abort();
-  }, [screen, selected, revision]);
+  }, [screen, selected, revision, merchant.id]);
   useEffect(() => {
     if (!toasts.length) return;
     const timer = setTimeout(() => setToasts((items) => items.filter((item) => item.expires > Date.now())),
@@ -427,7 +427,7 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
         {data && screen === 'members' && owner && createElement(Team, { data, busy,
           onInvite: () => show({ kind: 'invite-member', title: message('Invite member') }),
           onEdit: (row) => show({ kind: 'edit-member', title: message('Edit access'), row }) })}
-        {data && screen === 'audit-log' && canWrite && createElement(AuditLog, { revision })}
+        {data && screen === 'audit-log' && canWrite && createElement(AuditLog, { revision, merchantId: merchant.id })}
         {data && screen === 'risk-rules' && canWrite && createElement(RiskRules, { data, busy, onSave: (rules) => run(async () => {
           await write('risk-rules', { method: 'PUT', data: { rules } }); reload(); notify(message('Risk rules saved.'));
         }) })}

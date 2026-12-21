@@ -2,6 +2,46 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
 
+test('a dashboard tab cannot mix customer data after another tab switches merchants', async ({ page, request, context }) => {
+  const password = 'sandbox-password-123';
+  const signup = (email) => ({ data: { email, password } });
+  const guest = `guest-${randomUUID()}@example.test`;
+  const owner = await request.post('/dashboard/v1/signup', signup(`owner-${randomUUID()}@example.test`));
+  expect(owner.status()).toBe(201);
+  const { id: ownerId } = await owner.json();
+  const invite = await request.post('/dashboard/v1/invites', {
+    headers: { 'X-Merchant-Id': ownerId }, data: { email: guest, role: 'viewer' },
+  });
+  expect(invite.status()).toBe(201);
+  const { url } = await invite.json();
+  const guestSignup = await page.request.post('/dashboard/v1/signup', signup(guest));
+  expect(guestSignup.status()).toBe(201);
+  const { id: guestId } = await guestSignup.json();
+  const name = `Customer of ${guestId}`;
+  const customer = await page.request.post('/dashboard/v1/customers', {
+    headers: { 'X-Merchant-Id': guestId }, data: { name, email: guest },
+  });
+  expect(customer.status()).toBe(201);
+  const accepted = await page.request.post('/dashboard/v1/accept-invite', {
+    data: { token: new URL(url).hash.slice('#invite='.length) },
+  });
+  expect(accepted.status()).toBe(200);
+  await page.goto('/app?lang=en');
+  const selector = (tab) => tab.getByRole('combobox', { name: 'Merchant', exact: true });
+  await expect(selector(page)).toHaveValue(ownerId);
+  await page.getByRole('button', { name: 'Customers', exact: true }).click();
+  const other = await context.newPage();
+  await other.goto('/app?lang=en');
+  await selector(other).selectOption(guestId);
+  await expect(selector(other)).toHaveValue(guestId);
+  await other.getByRole('button', { name: 'Customers', exact: true }).click();
+  await expect(other.getByText(name, { exact: true })).toBeVisible();
+  await expect(selector(page)).toHaveValue(ownerId);
+  await page.getByRole('button', { name: /Refresh/ }).click();
+  await expect(page.getByRole('alert')).toContainText('Merchant context changed; reload the dashboard');
+  await expect(page.getByText(name, { exact: true })).toHaveCount(0);
+});
+
 test('English dashboard submits a charge after formatting the amount on blur', async ({ page }) => {
   await page.goto('/app?signup=1&lang=en');
   await page.getByLabel('Email', { exact: true }).fill(`amount-${randomUUID()}@example.test`);
