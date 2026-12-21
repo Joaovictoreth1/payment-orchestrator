@@ -17,6 +17,8 @@ Abra <http://127.0.0.1:3000/> para ver a página pública e <http://127.0.0.1:30
 
 Sem Docker, use Node.js 24 e PostgreSQL 17: configure `DATABASE_URL` e `WEBHOOK_ENCRYPTION_KEY` no ambiente ou em `.env`, depois rode `npm ci && npm run build && npm start`. A aplicação aplica as migrações ao iniciar.
 
+A migração 1058 cria um índice parcial para o worker de conciliação. A criação é transacional e bloqueia escritas em `charges` enquanto constrói o índice; em bases grandes, programe a atualização para uma janela de manutenção.
+
 Use `GET /live` para monitorar o processo sem consultar o banco. `GET /health` continua sendo a verificação de prontidão do contêiner: retorna `200` se o PostgreSQL estiver acessível ou `503` caso contrário.
 
 | Variável | Finalidade |

@@ -567,4 +567,8 @@ export const migrations = [
   CREATE INDEX IF NOT EXISTS sandbox_receipt_quota_recipient ON sandbox_receipt_quota (recipient_hash, queued_at);
   CREATE INDEX IF NOT EXISTS sandbox_receipt_quota_queued ON sandbox_receipt_quota (queued_at);
   ` },
+  { version: 1058, sql: `
+  CREATE INDEX charges_reconciliation_due ON charges (updated_at, id)
+    WHERE status = 'processing' OR (provider = 'mercado_pago' AND status IN ('unknown', 'pending'));
+  ` },
 ];
