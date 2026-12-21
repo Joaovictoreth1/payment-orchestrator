@@ -57,20 +57,20 @@ const actions = {
   'member.role.owner': message('Changed to owner'), 'member.role.admin': message('Changed to admin'), 'member.role.viewer': message('Changed to viewer'),
 };
 
-export function AuditLog({ revision }) {
+export function AuditLog({ revision, merchantId }) {
   const [filters, setFilters] = useState({ action: '', actor_id: '', offset: 0 });
   const [result, setResult] = useState(null);
   useEffect(() => {
     const controller = new AbortController();
     const params = new URLSearchParams({ offset: filters.offset, ...(filters.action ? { action: filters.action } : {}),
       ...(filters.actor_id ? { actor_id: filters.actor_id } : {}) });
-    api(`audit-log?${params}`, { signal: controller.signal }).then((data) => {
+    api(`audit-log?${params}`, { signal: controller.signal, merchantId }).then((data) => {
       if (!controller.signal.aborted) setResult(data);
     }).catch((failure) => {
       if (!controller.signal.aborted) setResult({ error: failure.message });
     });
     return () => controller.abort();
-  }, [filters, revision]);
+  }, [filters, revision, merchantId]);
   function change(next) { setResult(null); setFilters(next); }
   return <section className="panel records stack">
     <div><h2>{message('Sensitive activity')}</h2><p className="muted">{message('Append-only log of who performed each action and the connection IP.')}</p></div>
