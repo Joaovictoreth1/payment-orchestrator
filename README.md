@@ -145,6 +145,8 @@ curl --fail-with-body "$BASE_URL/api/v1/charges/$CHARGE_ID/refunds" \
 
 Envie `{}` para reembolsar todo o saldo disponível. Reembolsos aprovados mudam o status da cobrança para `partially_refunded` ou `refunded` e emitem `charge.refunded`. Reembolsos que excedam o saldo disponível ou tentativas sobre cobranças não aprovadas retornam `409`. O mesmo pedido com a mesma chave retorna o reembolso já registrado. A resposta inclui o status do reembolso: `approved`, `failed` ou `pending`. Se o Mercado Pago não confirmar o resultado, a API retorna `202` com `pending` e reserva o valor. O worker consulta o reembolso no Mercado Pago; se ainda não recebeu o ID do provedor, repete a solicitação com a mesma chave de idempotência. Um resultado confirmado atualiza a cobrança ou libera a reserva se o reembolso for recusado. Reenvie o pedido original com a mesma chave da API para consultar o estado; não use uma chave nova para a mesma operação. O painel permite iniciar o reembolso e consultar os 100 eventos mais recentes nos detalhes da cobrança.
 
+Se um reembolso sandbox ficar pendente após uma interrupção, o worker retoma a reserva após o intervalo inicial de um minuto. O lançamento no extrato e o evento `charge.refunded` são registrados uma única vez.
+
 ### Reenvio de webhook e início rápido
 
 Na tela **Entregas**, **Reenviar** agenda uma nova entrega para um endpoint ativo, sem alterar a original. O evento mantém o ID e o corpo e recebe uma nova assinatura no envio. A rota `POST /dashboard/v1/webhook-deliveries/:id/resend` exige sessão do painel (não aceita chave de API) e permite até 10 novos reenvios por minuto por lojista. Se já houver um reenvio pendente para o mesmo evento e endpoint, a rota retorna esse reenvio com `200` em vez de criar outro com `201`.
