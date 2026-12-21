@@ -169,11 +169,13 @@ async function cursorPage<T extends CursorRow>(
   }
   const { rows } = await list(paging.limit + 1, position ?? paging.offset);
   const { items, next_offset } = paginated(rows, paging);
-  const last = items.at(-1);
+  const entries = items.map(({ cursor_timestamp, ...item }) => ({ cursor_timestamp, item }));
+  const last = entries.at(-1);
   return {
-    items: items.map(({ cursor_timestamp: _, ...item }) => item),
+    items: entries.map(({ item }) => item),
     next_offset: position ? null : next_offset,
-    next_cursor: next_offset !== null && last ? encodeListCursor(key, scope, last) : null,
+    next_cursor: next_offset !== null && last
+      ? encodeListCursor(key, scope, { cursor_timestamp: last.cursor_timestamp, id: last.item.id }) : null,
   };
 }
 

@@ -170,13 +170,16 @@ test('merchant coupons, dunning and portal preserve tenant and customer boundari
   for (const path of [ownOtherPortal.url, foreignPortal.url]) {
     assert.equal((await fetch(origin + new URL(path).pathname + '?charges_after=' + chargesAfter)).status, 400);
   }
-  for (const params of [
+  const invalidPagination: Record<string, string>[] = [
     { charges_after: chargesAfter.slice(0, -1) + (chargesAfter.endsWith('a') ? 'b' : 'a') },
     { charges_after: chargesAfter, charges_page: '0' },
     { charges_after: chargesAfter, charges_before: chargesAfter },
     { charges_before: chargesAfter },
     { subscriptions_after: chargesAfter },
-  ]) assert.equal((await fetch(secondPath + '?' + new URLSearchParams(params as Record<string, string>))).status, 400);
+  ];
+  for (const params of invalidPagination) {
+    assert.equal((await fetch(secondPath + '?' + new URLSearchParams(params))).status, 400);
+  }
   const redirect = await fetch(nextSubscriptions, { method: 'POST', headers: { origin: base },
     body: new URLSearchParams({ subscription_id: subscription.id }), redirect: 'manual' });
   assert.equal(redirect.status, 303);
