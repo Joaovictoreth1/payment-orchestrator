@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { transaction } from './db.ts';
+import type { RecipientPosition } from './recipient-cursor.ts';
 import { audit, type Actor } from './teams.ts';
 
 type Split = { recipient_id: string; kind: 'fixed' | 'percent'; value: number };
@@ -55,13 +56,17 @@ export function createRecipient(db: Pool, merchant: string, name: string, actor:
   });
 }
 
-export function listRecipients(db: Pool, merchant: string, limit: number, offset: number) {
-  return db.query<Recipient & { pending_cents: string; available_cents: string }>(`
-    SELECT r.id, r.name, r.created_at, balance.* FROM (
-      SELECT * FROM recipients WHERE merchant_id = $1 ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3
+export function listRecipients(db: Pool, merchant: string, limit: number, start: number | RecipientPosition) {
+  const byOffset = typeof start === 'number';
+  return db.query<Recipient & { pending_cents: string; available_cents: string; cursor_timestamp: string }>(`
+    SELECT r.id, r.name, r.created_at, balance.*,
+      to_char(r.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_timestamp FROM (
+      SELECT * FROM recipients WHERE merchant_id = $1
+      ${byOffset ? '' : 'AND (created_at, id) < ($3::timestamptz, $4::uuid)'}
+      ORDER BY created_at DESC, id DESC LIMIT $2 ${byOffset ? 'OFFSET $3' : ''}
     ) r CROSS JOIN LATERAL (
       SELECT COALESCE(sum(e.amount_cents) FILTER (WHERE available_at <= statement_timestamp()), 0)::text AS available_cents,
         COALESCE(sum(e.amount_cents) FILTER (WHERE available_at > statement_timestamp()), 0)::text AS pending_cents
       FROM recipient_entries e WHERE e.merchant_id = r.merchant_id AND e.recipient_id = r.id
-    ) balance ORDER BY r.created_at DESC, r.id DESC`, [merchant, limit, offset]);
+    ) balance ORDER BY r.created_at DESC, r.id DESC`, [merchant, limit, ...(byOffset ? [start] : [start.timestamp, start.id])]);
 }
