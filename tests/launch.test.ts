@@ -91,6 +91,42 @@ test('worker advances other jobs while SMTP is in flight and waits for mail at s
   }
 });
 
+test('an in-flight webhook does not stall core cycles or SMTP and is drained on shutdown', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const webhook = Promise.withResolvers<void>();
+  const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
+  let reconciliations = 0;
+  let sends = 0;
+  let deliveries = 0;
+  const stop = startWorker(
+    async () => { reconciliations++; },
+    async () => { sends++; },
+    async () => { deliveries++; await webhook.promise; },
+  );
+  try {
+    t.mock.timers.tick(1_000);
+    await flush();
+    t.mock.timers.tick(1_000);
+    await flush();
+    assert.equal(reconciliations, 2);
+    assert.equal(sends, 2);
+    assert.equal(deliveries, 1);
+    let drained = false;
+    const shutdown = stop().then(() => { drained = true; });
+    t.mock.timers.tick(1_000);
+    await flush();
+    assert.equal(reconciliations, 2);
+    assert.equal(sends, 2);
+    assert.equal(drained, false);
+    webhook.resolve();
+    await shutdown;
+    assert.equal(drained, true);
+  } finally {
+    webhook.resolve();
+    await stop();
+  }
+});
+
 test('launch routes, account step-up, delivery and health telemetry', { skip: !connection }, async (t) => {
   const schema = 'launch_test_' + randomUUID().replaceAll('-', '');
   const admin = openDatabase(connection!);

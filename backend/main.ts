@@ -91,7 +91,6 @@ async function sweepPayouts() {
 }
 const stopWorker = startWorker(async () => {
   if (await runWorkerRoutines({
-    webhook_delivery: () => deliverOne(db, encryptionKey),
     charge_reconciliation: () => reconcileOne(db, providers, encryptionKey, baseUrl),
     refund_reconciliation: () => reconcileRefundOne(db, providers),
     subscription_billing: () => billSubscriptionOne(db, baseUrl, encryptionKey),
@@ -110,6 +109,8 @@ const stopWorker = startWorker(async () => {
       if (result === 'held') log({ event: 'email_held_for_review' });
     },
   }, log);
+}, async () => {
+  await runWorkerRoutines({ webhook_delivery: () => deliverOne(db, encryptionKey) }, log);
 });
 
 function stop(signal: NodeJS.Signals) {
