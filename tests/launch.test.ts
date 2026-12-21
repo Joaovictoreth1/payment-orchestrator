@@ -15,7 +15,7 @@ import { validateAccess } from '../frontend/dashboard-data.ts';
 import { totp } from '../backend/totp.ts';
 import { parseTrustProxy } from '../backend/trusted-proxy.ts';
 import { deliverOne } from '../backend/webhooks.ts';
-import { startWorker } from '../backend/worker.ts';
+import { runWorkerRoutines, startWorker } from '../backend/worker.ts';
 
 test('TOTP matches the RFC 6238 SHA-1 vectors', () => {
   const secret = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
@@ -43,6 +43,27 @@ test('SMTP connects to an IPv6 literal', async (t) => {
 });
 
 const connection = process.env.TEST_DATABASE_URL;
+
+test('worker reports each failing routine without leaking errors or stopping siblings', async () => {
+  const events: unknown[] = [];
+  const log = (entry: unknown) => events.push(entry);
+  const release = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  const cycle = runWorkerRoutines({
+    charge_reconciliation: () => { throw new Error('private input'); },
+    refund_reconciliation: async () => { throw new Error('private input'); },
+    webhook_delivery: () => { started.resolve(); return release.promise; },
+  }, log);
+  await started.promise;
+  release.resolve();
+  assert.equal(await cycle, false);
+  assert.deepEqual(events, [
+    { event: 'worker_routine_failed', routine: 'charge_reconciliation' },
+    { event: 'worker_routine_failed', routine: 'refund_reconciliation' },
+  ]);
+  assert.equal(await runWorkerRoutines({ webhook_delivery: () => undefined }, log), true);
+  assert.equal(events.length, 2);
+});
 
 test('worker advances other jobs while SMTP is in flight and waits for mail at shutdown', async (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] });

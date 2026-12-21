@@ -1,3 +1,19 @@
+export async function runWorkerRoutines(
+  routines: Record<string, () => unknown>,
+  log: (entry: { event: 'worker_routine_failed'; routine: string }) => void,
+) {
+  const results = await Promise.all(Object.entries(routines).map(async ([routine, run]) => {
+    try {
+      await run();
+      return true;
+    } catch {
+      log({ event: 'worker_routine_failed', routine });
+      return false;
+    }
+  }));
+  return results.every(Boolean);
+}
+
 function singleFlight(work: () => Promise<unknown>) {
   let running: Promise<unknown> | undefined;
   return {
