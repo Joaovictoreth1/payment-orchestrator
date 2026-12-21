@@ -77,25 +77,30 @@ async function applyRefundResult(db: Pool, merchant: string, id: string, refundI
 }
 
 export async function reconcileRefundOne(db: Pool, providers: Providers) {
-  const provider = providers.mercado_pago;
-  if (!provider?.reconcileRefund) return false;
-  const { rows: [job] } = await db.query<Refund & { merchant_id: string; payment_id: string }>(`
+  const { sandbox, mercado_pago: mercado } = providers;
+  if (!sandbox.refund && !mercado?.reconcileRefund) return false;
+  const { rows: [job] } = await db.query<Refund & { merchant_id: string; payment_id: string; provider: Charge['provider'] }>(`
     WITH due AS (
-      SELECT r.id, r.merchant_id, c.provider_id AS payment_id
+      SELECT r.id, r.merchant_id, c.provider, COALESCE(c.provider_id, c.id::text) AS payment_id
       FROM refunds r JOIN charges c ON c.merchant_id = r.merchant_id AND c.id = r.charge_id
-      WHERE r.status = 'pending' AND r.next_reconcile_at <= now() AND c.provider = 'mercado_pago' AND c.provider_id IS NOT NULL
+      WHERE r.status = 'pending' AND r.next_reconcile_at <= now()
+        AND (($1::boolean AND c.provider = 'sandbox')
+          OR ($2::boolean AND c.provider = 'mercado_pago' AND c.provider_id IS NOT NULL))
       ORDER BY r.next_reconcile_at, r.id LIMIT 1 FOR UPDATE OF r SKIP LOCKED
     )
     UPDATE refunds r SET next_reconcile_at = now() + interval '1 minute'
-    FROM due WHERE r.merchant_id = due.merchant_id AND r.id = due.id RETURNING r.*, due.payment_id`);
+    FROM due WHERE r.merchant_id = due.merchant_id AND r.id = due.id RETURNING r.*, due.payment_id, due.provider`,
+  [Boolean(sandbox.refund), Boolean(mercado?.reconcileRefund)]);
   if (!job) return false;
 
   let result;
   try {
-    result = await provider.reconcileRefund(job.payment_id, job.amount_cents, job.id, job.provider_id);
+    result = job.provider === 'sandbox'
+      ? await sandbox.refund?.(job.payment_id, job.amount_cents, job.id)
+      : await mercado?.reconcileRefund?.(job.payment_id, job.amount_cents, job.id, job.provider_id);
   } catch {
     return true;
   }
-  await applyRefundResult(db, job.merchant_id, job.charge_id, job.id, result);
+  if (result) await applyRefundResult(db, job.merchant_id, job.charge_id, job.id, result);
   return true;
 }
