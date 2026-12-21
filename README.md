@@ -43,6 +43,8 @@ Em **Configurações → Autenticação em dois fatores**, digite a senha atual,
 
 ## E-mail e observabilidade
 
+- Falhas inesperadas do worker são registradas como JSON, por exemplo `{"event":"worker_routine_failed","routine":"charge_reconciliation"}`. Filtre por `event` e agrupe por `routine`; o evento não inclui mensagens de exceção, credenciais ou dados de clientes. Identificadores: `webhook_delivery`, `charge_reconciliation`, `refund_reconciliation`, `subscription_billing`, `subscription_retry`, `scheduled_payout`, `boleto_expiration`, `rate_limit_cleanup`, `receipt_quota_cleanup`, `scheduled_report` e `email_delivery`. Os saques continuam sendo tentados para os demais lojistas se um falhar. O indicador de ciclo bem-sucedido só avança se todas as rotinas do ciclo principal concluírem sem falha; o SMTP tem ciclo independente.
+
 - Os limites de comprovantes sandbox usam uma janela móvel de 24 horas e contam novos e-mails enfileirados, não retentativas de entrega. Ao atingir qualquer limite, a cobrança continua aprovada e o comprovante não é enfileirado. O evento de auditoria `receipt.quota_skipped` registra o ID da cobrança, sem o endereço do destinatário. Mensagens já enfileiradas antes da atualização não entram na contagem.
 
 - O Compose usa Mailpit por padrão; consulte as mensagens de teste em <http://127.0.0.1:8025/>. Em Node nativo, sem configuração SMTP, os e-mails ficam na fila; para obter o mesmo comportamento no Compose, defina **ambas** as variáveis SMTP como vazias. Os convites continuam compartilháveis pelo link gerado no painel.

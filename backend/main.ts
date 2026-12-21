@@ -15,7 +15,7 @@ import { billSubscriptionOne, retrySubscriptionOne } from './subscriptions.ts';
 import { parseTrustProxy } from './trusted-proxy.ts';
 import { pruneRateLimitWindows } from './rate-limit.ts';
 import { deliverOne } from './webhooks.ts';
-import { startWorker } from './worker.ts';
+import { runWorkerRoutines, startWorker } from './worker.ts';
 
 const host = process.env.HOST ?? '127.0.0.1';
 const port = process.env.PORT ?? '3000';
@@ -82,25 +82,34 @@ async function sweepRateLimits() {
 async function sweepPayouts() {
   if (!payoutMerchants.length || Date.now() - lastPayoutSweep < 60_000) return;
   lastPayoutSweep = Date.now();
+  let failed = false;
   for (const merchant of payoutMerchants) {
     try { await runScheduledPayout(db, merchant); }
-    catch { log({ event: 'payout_worker_error' }); }
+    catch { failed = true; }
   }
+  if (failed) throw new Error('Scheduled payout sweep failed');
 }
 const stopWorker = startWorker(async () => {
-  const results = await Promise.allSettled([deliverOne(db, encryptionKey), reconcileOne(db, providers, encryptionKey, baseUrl), reconcileRefundOne(db, providers),
-    billSubscriptionOne(db, baseUrl, encryptionKey), retrySubscriptionOne(db, baseUrl, encryptionKey),
-    sweepPayouts(), expireBoletoOne(db, encryptionKey, baseUrl), sweepRateLimits(), sweepReceiptQuota(), queueScheduledReport(db, encryptionKey)]);
-  if (results.some(({ status }) => status === 'rejected')) log({ event: 'worker_error' });
-  else metrics.tick();
+  if (await runWorkerRoutines({
+    webhook_delivery: () => deliverOne(db, encryptionKey),
+    charge_reconciliation: () => reconcileOne(db, providers, encryptionKey, baseUrl),
+    refund_reconciliation: () => reconcileRefundOne(db, providers),
+    subscription_billing: () => billSubscriptionOne(db, baseUrl, encryptionKey),
+    subscription_retry: () => retrySubscriptionOne(db, baseUrl, encryptionKey),
+    scheduled_payout: sweepPayouts,
+    boleto_expiration: () => expireBoletoOne(db, encryptionKey, baseUrl),
+    rate_limit_cleanup: sweepRateLimits,
+    receipt_quota_cleanup: sweepReceiptQuota,
+    scheduled_report: () => queueScheduledReport(db, encryptionKey),
+  }, log)) metrics.tick();
 }, async () => {
-  try {
-    const result = await sendMailOne(db, encryptionKey, mail);
-    if (result === 'retry') log({ event: 'email_retry_scheduled' });
-    if (result === 'held') log({ event: 'email_held_for_review' });
-  } catch {
-    log({ event: 'email_worker_error' });
-  }
+  await runWorkerRoutines({
+    email_delivery: async () => {
+      const result = await sendMailOne(db, encryptionKey, mail);
+      if (result === 'retry') log({ event: 'email_retry_scheduled' });
+      if (result === 'held') log({ event: 'email_held_for_review' });
+    },
+  }, log);
 });
 
 function stop(signal: NodeJS.Signals) {
