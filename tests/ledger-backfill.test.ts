@@ -104,6 +104,7 @@ test('backfilled captures and invoices use approval events rather than refund ti
     VALUES (gen_random_uuid(), $1, $2, 'refund', 100, 'approved', '2024-03-01 UTC')`, [merchant, pix]);
   await migrate(db);
   const capture = (await statement(db, merchant, 100, 0)).rows.find((row) => row.kind === 'capture' && row.charge_id === pix);
+  assert.ok(capture);
   assert.equal(capture.created_at.toISOString(), '2024-02-01T00:00:00.000Z');
   assert.equal(capture.available_at.toISOString(), '2024-02-01T00:00:00.000Z');
   const { rows: [refund] } = await db.query("SELECT created_at, amount_cents FROM balance_entries WHERE charge_id = $1 AND kind = 'refund'", [pix]);

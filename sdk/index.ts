@@ -4,7 +4,7 @@ export type { Schemas } from './types.ts';
 type Body<K extends keyof Operations> = Operations[K]['body'];
 type Result<K extends keyof Operations> = Operations[K]['result'];
 type Page = { limit?: number; offset?: number };
-type RecipientPage = { limit?: number } & ({ after?: string; offset?: never } | { offset?: number; after?: never });
+type CursorPage = { limit?: number } & ({ after?: string; offset?: never } | { offset?: number; after?: never });
 
 export class PaymentApiError extends Error {
   readonly status: number;
@@ -28,7 +28,7 @@ export function createPaymentClient({ baseUrl, apiKey, fetch: send = globalThis.
     throw new Error('Use HTTPS or a local sandbox URL');
   }
   async function request<K extends keyof Operations>(operation: K,
-    { id, page, body, key }: { id?: string; page?: RecipientPage; body?: Body<K>; key?: string } = {}): Promise<Result<K>> {
+    { id, page, body, key }: { id?: string; page?: CursorPage; body?: Body<K>; key?: string } = {}): Promise<Result<K>> {
     const [method, path] = operation.split(' ');
     if (path.includes('{id}') && (!id || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id))) {
       throw new Error('Expected a UUID');
@@ -60,10 +60,14 @@ export function createPaymentClient({ baseUrl, apiKey, fetch: send = globalThis.
       create: (id: string, body: Body<'POST charges/{id}/refunds'>, key: string) => request('POST charges/{id}/refunds', { id, body, key }),
     },
     disputes: {
+      list: (page?: CursorPage) => request('GET disputes', { page }),
       open: (chargeId: string) => request('POST charges/{id}/disputes', { id: chargeId }),
     },
+    balanceEntries: {
+      list: (page?: CursorPage) => request('GET balance-entries', { page }),
+    },
     recipients: {
-      list: (page?: RecipientPage) => request('GET recipients', { page }),
+      list: (page?: CursorPage) => request('GET recipients', { page }),
       create: (body: Body<'POST recipients'>) => request('POST recipients', { body }),
     },
     customers: {

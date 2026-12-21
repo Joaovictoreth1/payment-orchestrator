@@ -17,6 +17,19 @@ test('SDK forwards recipient cursors without converting them to offsets', async 
     { items: [], next_cursor: null, next_offset: null });
 });
 
+test('SDK lists balance entries and disputes with either pagination mode', async () => {
+  const requested: string[] = [];
+  const sdk = createPaymentClient({ baseUrl: 'https://payments.example.test', apiKey: 'sk_test_fixture',
+    fetch: async (input) => {
+      const url = new URL(String(input));
+      requested.push(url.pathname + url.search);
+      return Response.json({ items: [], next_cursor: 'next', next_offset: null });
+    } });
+  assert.equal((await sdk.balanceEntries.list({ after: 'server.cursor' })).next_cursor, 'next');
+  assert.equal((await sdk.disputes.list({ limit: 5, offset: 10 })).next_offset, null);
+  assert.deepEqual(requested, ['/api/v1/balance-entries?after=server.cursor', '/api/v1/disputes?limit=5&offset=10']);
+});
+
 test('SDK sends typed requests, forwards idempotency, and exposes API errors', async () => {
   const id = 'e0fcabb5-09b3-45c6-a2a2-302e2532fa8c';
   const sdk = createPaymentClient({ baseUrl: 'https://payments.example.test', apiKey: 'sk_test_fixture',

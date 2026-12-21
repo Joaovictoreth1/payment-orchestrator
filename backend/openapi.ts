@@ -8,8 +8,8 @@ const shape = (properties: object, required: string[] = []) => ({ type: 'object'
 const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
 const nullable = (schema: object) => ({ anyOf: [schema, { type: 'null' }] });
 const paged = (schema: object) => shape({ items: { type: 'array', items: schema }, next_offset: nullable({ type: 'integer' }) }, ['items', 'next_offset']);
-const recipientPage = shape({
-  items: { type: 'array', items: ref('Recipient') },
+const cursorPage = (schema: object) => shape({
+  items: { type: 'array', items: schema },
   next_offset: { ...nullable({ type: 'integer' }), description: 'Nulo ao usar after ou chegar à última página.' },
   next_cursor: { ...nullable(text), description: 'Envie como after na próxima página; nulo na última página.' },
 }, ['items', 'next_offset', 'next_cursor']);
@@ -82,7 +82,7 @@ const schemas = {
 
 type Route = {
   method: 'GET' | 'POST' | 'PUT' | 'DELETE'; resource: string; summary: string; output: object; codes?: number[];
-  input?: object; paging?: boolean; idempotency?: boolean; anonymous?: boolean; media?: string;
+  input?: object; paging?: boolean | 'cursor'; idempotency?: boolean; anonymous?: boolean; media?: string;
 };
 const coupon = shape({ code: { ...text, pattern: '^[A-Za-z0-9_-]{1,40}$' }, kind: { enum: ['fixed', 'percent'] }, value: amount,
   periods: nullable({ type: 'integer', minimum: 1, maximum: 1200 }), max_redemptions: nullable({ type: 'integer', minimum: 1, maximum: 1_000_000_000 }),
@@ -91,13 +91,13 @@ export const publicRoutes: Route[] = [
   { method: 'GET', resource: 'openapi.json', summary: 'Consultar a especificação', output: { type: 'object' }, anonymous: true },
   { method: 'GET', resource: 'balance', summary: 'Consultar saldo sandbox', output: ref('Balance') },
   { method: 'GET', resource: 'revenue', summary: 'Consultar receita sandbox e métricas de assinaturas', output: ref('Revenue') },
-  { method: 'GET', resource: 'balance-entries', summary: 'Consultar extrato sandbox', output: paged(ref('BalanceEntry')), paging: true },
-  { method: 'GET', resource: 'recipients', summary: 'Listar contas de repasse sandbox e saldos', output: recipientPage, paging: true },
+  { method: 'GET', resource: 'balance-entries', summary: 'Consultar extrato sandbox', output: cursorPage(ref('BalanceEntry')), paging: 'cursor' },
+  { method: 'GET', resource: 'recipients', summary: 'Listar contas de repasse sandbox e saldos', output: cursorPage(ref('Recipient')), paging: 'cursor' },
   { method: 'POST', resource: 'recipients', summary: 'Criar conta de repasse sandbox', input: shape({ name: text }, ['name']),
     output: ref('Recipient'), codes: [201] },
   { method: 'POST', resource: 'payouts', summary: 'Simular saque do saldo disponível', input: shape({ amount_cents: amount }, ['amount_cents']),
     output: ref('Payout'), codes: [200, 201], idempotency: true },
-  { method: 'GET', resource: 'disputes', summary: 'Listar contestações sandbox', output: paged(ref('Dispute')), paging: true },
+  { method: 'GET', resource: 'disputes', summary: 'Listar contestações sandbox', output: cursorPage(ref('Dispute')), paging: 'cursor' },
   { method: 'GET', resource: 'invoices/{id}', summary: 'Baixar fatura PDF pelo ID da cobrança',
     output: { type: 'string', format: 'binary' }, media: 'application/pdf' },
   { method: 'POST', resource: 'charges/{id}/disputes', summary: 'Simular uma contestação', output: ref('Dispute'), codes: [200, 201] },
@@ -165,8 +165,8 @@ export function openApi() {
       { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100, default: 25 } },
       { name: 'offset', in: 'query', schema: { type: 'integer', minimum: 0, maximum: 1_000_000, default: 0 } },
     );
-    const recipientList = route.resource === 'recipients' && route.method === 'GET';
-    if (recipientList) parameters.push(after);
+    const seek = route.paging === 'cursor';
+    if (seek) parameters.push(after);
     if (route.idempotency) parameters.push({ name: 'Idempotency-Key', in: 'header', required: true,
       schema: { type: 'string', pattern: '^[A-Za-z0-9_.:-]{1,128}$' } });
     (paths[`/api/v1/${route.resource}`] ??= {})[route.method.toLowerCase()] = {
@@ -177,7 +177,7 @@ export function openApi() {
         ...Object.fromEntries((route.codes ?? [200]).map((code) => [code, { description: 'Resposta da operação',
           ...(code === 204 ? {} : { content: { [route.media ?? 'application/json']: { schema: route.output } } }) }])),
         ...(route.anonymous ? {} : { 403: { description: 'Escopo insuficiente (insufficient_scope)', content: jsonContent(ref('Error')) } }),
-        ...(recipientList ? { 400: { description: 'Paginação inválida', content: jsonContent(ref('Error')) } } : {}),
+        ...(seek ? { 400: { description: 'Paginação inválida', content: jsonContent(ref('Error')) } } : {}),
         default: { description: 'Erro da API', content: jsonContent(ref('Error')) },
       },
     };
@@ -213,6 +213,26 @@ export function openApi() {
   paths['/dashboard/v1/customers/{id}/portal/{linkId}'] = {
     delete: dashboardOperation('Revogar um link de portal (proprietário ou administrador)', 204, null,
       [customerId, { name: 'linkId', in: 'path', required: true, schema: id }, merchantId]),
+  };
+  paths['/portal/{token}'] = {
+    get: {
+      summary: 'Abrir o portal HTML do cliente com um link assinado ativo', security: [],
+      parameters: [
+        { name: 'token', in: 'path', required: true, schema: text },
+        { name: 'lang', in: 'query', schema: { enum: ['pt-BR', 'en'] } },
+        ...['charges', 'subscriptions'].flatMap((list) => [
+          { name: `${list}_page`, in: 'query', schema: { type: 'integer', minimum: 0, maximum: 9999 },
+            description: 'Página legada (base zero). Não combine com um cursor da mesma lista.' },
+          ...['after', 'before'].map((direction) => ({ name: `${list}_${direction}`, in: 'query', schema: text,
+            description: 'Cursor opaco obtido do link de navegação do portal. Use apenas um por lista.' })),
+        ]),
+      ],
+      responses: {
+        200: { description: 'Página do portal', content: { 'text/html': { schema: text } } },
+        400: { description: 'Paginação inválida', content: jsonContent(ref('Error')) },
+        404: { description: 'Link inválido, revogado ou expirado', content: jsonContent(ref('Error')) },
+      },
+    },
   };
   return {
     openapi: '3.1.0', info: { title: 'Orquestrador de Pagamentos', version: '1.0.0', description: 'API de pagamentos sandbox. Valores em centavos de BRL.' },
