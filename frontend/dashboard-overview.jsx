@@ -40,7 +40,8 @@ export function Overview({ data, onCharges, onCreate, language }) {
         <p>{en ? 'Track sandbox payments and payment links.' : 'Acompanhe cobranças e links de pagamento em seu ambiente de testes.'}</p></div>
       {onCreate && <button className="primary" onClick={onCreate}>{en ? '+ New payment' : '+ Nova cobrança'}</button>}
     </div>
-    <div className="kpis">{stats.map(([label, value, description, symbol]) => <section className="panel kpi" key={label}>
+    <div className="kpis">{stats.map(([label, value, description, symbol], index) =>
+      <section className={index === 0 ? 'panel kpi kpi-featured' : 'panel kpi'} key={label}>
       <span className="kpi-icon" aria-hidden="true">{symbol}</span><h3>{label}</h3><strong>{value}</strong><p>{description}</p>
     </section>)}</div>
     <div className="charts">

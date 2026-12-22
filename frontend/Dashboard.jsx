@@ -19,6 +19,7 @@ import { SearchPalette, searchLabels } from './dashboard-search.jsx';
 import { Billing, BillingForm } from './dashboard-subscriptions.jsx';
 import { AuditLog, InviteAccess, RoleSelect, roles, Team } from './dashboard-team.jsx';
 import './dashboard.css';
+import './dashboard-workspace.css';
 
 const navigation = [
   [message('OPERATIONS'), [['overview', message('Overview'), 'grid'], ['revenue', message('Revenue'), 'grid'], ['charges', message('Payments'), 'wallet'], ['payment-links', message('Payment links'), 'link'], ['customers', message('Customers'), 'people'],
@@ -364,8 +365,11 @@ function Workspace({ merchant, onLogout, onSwitch, refreshAccount, theme, setThe
       <header className="topbar">
         <button ref={menu} className="secondary menu-button" aria-expanded={mobile} aria-controls="navigation" onClick={toggleMenu}>☰ Menu</button>
         <span className="breadcrumb">Workspace <span>/</span> {screenLabels[screen]}</span>
-        <button className="secondary" aria-keyshortcuts="Control+k Meta+k" onClick={() => setSearchOpen(true)}>
-          {searchLabels[language].title} <kbd>Ctrl+K</kbd>
+        <button className="secondary workspace-search" aria-keyshortcuts="Control+k Meta+k" onClick={() => setSearchOpen(true)}>
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+            <circle cx="10.5" cy="10.5" r="5.5" /><path d="m15 15 4 4" />
+          </svg>
+          {searchLabels[language].title} <kbd aria-hidden="true">Ctrl+K</kbd>
         </button>
         <div className="profile"><span className="badge"><span aria-hidden="true">●</span> Sandbox</span>
           <LanguageSelect language={language} />
