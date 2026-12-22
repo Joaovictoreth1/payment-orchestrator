@@ -1,0 +1,158 @@
+.app {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  background: var(--bg);
+  color: var(--ink);
+  --gutter: clamp(1rem, 3vw, 2.75rem);
+  --radius: 1.2rem;
+}
+
+@supports (color: light-dark(black, white)) {
+  .app {
+    --bg: light-dark(#f3f5f8, #111319);
+    --surface: light-dark(#fff, #1b1e27);
+    --soft: light-dark(#eef1f6, #262c39);
+    --ink: light-dark(#171c26, #f2f4fa);
+    --muted: light-dark(#525c6c, #aab5c7);
+    --line: light-dark(#dce2ea, #353d4b);
+    --accent: light-dark(#084bb2, #a4c6ff);
+    --primary: light-dark(#0754c9, #a6c8ff);
+    --primary-hover: light-dark(#073e9a, #c5dbff);
+    --on-primary: light-dark(#fff, #12213c);
+    --positive: light-dark(#185b47, #a0eacb);
+    --positive-bg: light-dark(#def4ea, #203c34);
+    --warn: light-dark(#704808, #ffe099);
+    --warn-bg: light-dark(#ffefcb, #46351f);
+    --danger: light-dark(#922840, #ffc0ce);
+    --danger-bg: light-dark(#fce8ee, #4c2936);
+    --focus: light-dark(#0754c9, #b2ccff);
+    --bar: light-dark(#2368ce, #82b3ff);
+    --bar-alt: light-dark(#1b7968, #6bceb0);
+    --tint: light-dark(#eaf2ff, #202e49);
+    --shadow: 0 8px 30px light-dark(#1b355b0a, #0002);
+  }
+}
+
+.app .workspace { min-width: 0; }
+.app .sidebar {
+  height: 100dvh;
+  padding: 1.55rem .95rem 1rem;
+  background: color-mix(in srgb, var(--surface) 85%, var(--bg));
+}
+.app .brand { padding-inline: .25rem; margin-bottom: 1.65rem; letter-spacing: -.025em; }
+.app .brand-icon { box-shadow: 0 4px 12px color-mix(in srgb, var(--primary) 28%, transparent); }
+.app .nav-group { gap: .19rem; margin-bottom: 1.05rem; }
+.app .nav-button { min-height: 2.35rem; border-radius: .65rem; background: transparent; font-weight: 600; }
+.app .nav-button[aria-pressed="true"] {
+  background: var(--tint, var(--soft));
+  border-color: color-mix(in srgb, var(--accent) 22%, var(--line));
+  color: var(--accent);
+  font-weight: 750;
+}
+.app .sidebar-footer { margin-inline: .25rem; }
+.app .topbar {
+  padding: .9rem var(--gutter);
+  gap: .7rem 1rem;
+  background: var(--surface);
+}
+@supports (backdrop-filter: blur(12px)) {
+  .app .topbar {
+    background: color-mix(in srgb, var(--surface) 88%, transparent);
+    backdrop-filter: blur(12px);
+  }
+}
+.app .breadcrumb { color: var(--muted); }
+.app .workspace-search { display: inline-flex; align-items: center; gap: .48rem; }
+.app .workspace-search svg { flex: none; }
+.app .workspace-search kbd {
+  padding: .08rem .32rem;
+  border: 1px solid var(--line);
+  border-radius: .35rem;
+  background: var(--soft);
+  color: var(--muted);
+  font: inherit;
+  font-size: .7rem;
+}
+.app .profile { flex-wrap: wrap; }
+.app .profile select { width: min(9.25rem, 33vw); }
+.app .content { padding: clamp(1.45rem, 3vw, 2.7rem) var(--gutter) 1rem; }
+.app .content > * + * { margin-top: 1.15rem; }
+.app .page-title { align-items: end; }
+.app .page-title h1 { font-size: clamp(1.85rem, 3.3vw, 3rem); font-weight: 760; }
+.app .panel { border-radius: var(--radius); padding: clamp(1rem, 2.2vw, 1.45rem); }
+.app .hero {
+  gap: 1rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: radial-gradient(ellipse at 96% -20%, var(--tint, var(--soft)), transparent 72%), var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow);
+}
+.app .hero h2 { font-weight: 750; letter-spacing: -.035em; }
+.app .hero .eyebrow { color: var(--accent); }
+.app .hero p:last-child { color: var(--muted); }
+.app .hero .primary, .app .hero .primary:hover:not(:disabled) {
+  background: var(--primary);
+  color: var(--on-primary);
+  border-color: var(--primary);
+}
+.app .hero .primary:hover:not(:disabled) { background: var(--primary-hover); }
+.app .hero .primary:focus-visible { outline-color: var(--focus); }
+.app .kpis, .app .charts { gap: .85rem; }
+.app .kpi { display: grid; align-content: center; }
+.app .kpi-featured { background: var(--tint, var(--soft)); }
+.app .kpi h3 { font-size: .81rem; }
+.app .kpi strong, .app .balance-values strong {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -.04em;
+  overflow-wrap: anywhere;
+}
+.app .kpi-featured strong, .app .balance-values > :first-child strong {
+  font-size: clamp(1.55rem, 2.7vw, 2.2rem);
+  line-height: 1.2;
+}
+.app .kpi-icon { color: var(--accent); }
+.app .balance-values {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .75rem;
+}
+.app .balance-values > div {
+  padding: .9rem;
+  border: 1px solid var(--line);
+  border-radius: .85rem;
+  background: var(--soft);
+}
+.app .balance-values > :first-child { background: var(--tint, var(--soft)); }
+.app .balance-panel form { max-width: 25rem; }
+.app .notice.error { border-inline-start: 3px solid var(--danger); }
+.app dialog { border-radius: var(--radius); box-shadow: var(--shadow); }
+.app dialog.drawer { border-radius: var(--radius) 0 0 var(--radius); }
+.app .table-wrap { border-radius: .85rem; }
+.app .table-wrap :is(th, td) { padding: .42rem .7rem; font-variant-numeric: tabular-nums; }
+.app .table-wrap tbody tr:focus-within { background: var(--soft); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .app :is(button, .primary) { transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease; }
+}
+
+@media (max-width: 58rem) {
+  .app .sidebar { height: auto; }
+  .app .sidebar nav {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+    gap: 0 .65rem;
+  }
+}
+@media (max-width: 38rem) {
+  .app .topbar { flex-wrap: wrap; justify-content: flex-start; }
+  .app .workspace-search { margin-inline-start: auto; }
+  .app .workspace-search kbd { display: none; }
+  .app .profile { flex: 1 0 100%; gap: .45rem .65rem; }
+  .app .profile label { min-width: 0; }
+  .app .profile select { width: min(8.5rem, 37vw); }
+  .app .profile .secondary { margin-inline-start: auto; }
+  .app .menu-button, .app .workspace-search, .app .profile :is(select, button) { min-height: 2.75rem; }
+  .app .page-title { align-items: start; flex-wrap: wrap; }
+  .app .kpi-featured { grid-column: 1 / -1; }
+  .app .balance-values { grid-template-columns: minmax(0, 1fr); }
+}

@@ -21,20 +21,8 @@ export function Ledger({ data, busy, onPayout, onReport }) {
   const [invalid, setInvalid] = useState(false);
   const page = Math.min(index, Math.max(0, Math.ceil(data.items.length / 10) - 1));
   return <div className="stack">
-    {onReport && <form className="panel stack" key={data.reports.cadence ?? 'off'} onSubmit={(event) => {
-      event.preventDefault();
-      onReport(new FormData(event.currentTarget).get('cadence') || null);
-    }}>
-      <h2>{message('Email reports')}</h2>
-      <p className="muted">{message('Emails a UTC statement and revenue summary to the merchant.')}</p>
-      <label>{message('Frequency')}<select name="cadence" defaultValue={data.reports.cadence ?? ''}>
-        <option value="">{message('Disabled')}</option><option value="weekly">{message('Weekly')}</option><option value="monthly">{message('Monthly')}</option>
-      </select></label>
-      {data.reports.next_at && <p className="muted">{message('Next report:') + " "}{dateTime(data.reports.next_at)}</p>}
-      <button className="secondary" disabled={busy}>{message('Save schedule')}</button>
-    </form>}
-    <section className="panel records"><h2>{message('Sandbox balance')}</h2>
-      <dl className="detail-list">
+    <section className="panel records balance-panel"><h2>{message('Sandbox balance')}</h2>
+      <dl className="detail-list balance-values">
         <div><dt>{message('Available')}</dt><dd><strong>{exactCurrency(data.balance.available_cents)}</strong></dd></div>
         <div><dt>{message('Pending settlement')}</dt><dd><strong>{exactCurrency(data.balance.pending_cents)}</strong></dd></div>
       </dl>
@@ -59,6 +47,18 @@ export function Ledger({ data, busy, onPayout, onReport }) {
         <strong>{currency(row.amount_cents)}</strong></li>)}</ul> : <p className="empty">{message('No entries.')}</p>}
       <Pager page={page} total={data.items.length} onPage={setPage} />
     </section>
+    {onReport && <form className="panel stack" key={data.reports.cadence ?? 'off'} onSubmit={(event) => {
+      event.preventDefault();
+      onReport(new FormData(event.currentTarget).get('cadence') || null);
+    }}>
+      <h2>{message('Email reports')}</h2>
+      <p className="muted">{message('Emails a UTC statement and revenue summary to the merchant.')}</p>
+      <label>{message('Frequency')}<select name="cadence" defaultValue={data.reports.cadence ?? ''}>
+        <option value="">{message('Disabled')}</option><option value="weekly">{message('Weekly')}</option><option value="monthly">{message('Monthly')}</option>
+      </select></label>
+      {data.reports.next_at && <p className="muted">{message('Next report:') + " "}{dateTime(data.reports.next_at)}</p>}
+      <button className="secondary" disabled={busy}>{message('Save schedule')}</button>
+    </form>}
   </div>;
 }
 
