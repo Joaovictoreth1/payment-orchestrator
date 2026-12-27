@@ -79,6 +79,14 @@ test('SDK opens a sandbox dispute using the charge ID and no request body', asyn
   assert.deepEqual(await sdk.disputes.open(chargeId), dispute);
 });
 
+test('SDK preserves the HTTP status for a non-JSON upstream response', async () => {
+  const sdk = createPaymentClient({ baseUrl: 'https://payments.example.test', apiKey: 'sk_test_fixture',
+    fetch: async () => new Response('<h1>Bad Gateway</h1>', { status: 502 }) });
+  await assert.rejects(() => sdk.charges.list(), (error) => error instanceof PaymentApiError
+    && error.message === 'Payment API returned HTTP 502' && error.status === 502
+    && error.retryAfter === null);
+});
+
 test('SDK keeps HTTP error metadata when an upstream response has a different error shape', async () => {
   const sdk = createPaymentClient({ baseUrl: 'http://127.0.0.1:3000', apiKey: 'sk_test_fixture',
     fetch: async () => Response.json({ error: { reason: 'maintenance' }, code: 42 },
