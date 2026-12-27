@@ -66,6 +66,19 @@ test('SDK sends typed requests, forwards idempotency, and exposes API errors', a
   await assert.rejects(() => sdk.charges.get('../customers'), /Expected a UUID/);
 });
 
+test('SDK archives a coupon without sending a body or expecting JSON', async () => {
+  const id = 'e0fcabb5-09b3-45c6-a2a2-302e2532fa8c';
+  const sdk = createPaymentClient({ baseUrl: 'https://payments.example.test', apiKey: 'sk_test_fixture',
+    fetch: async (input, init) => {
+      assert.equal(String(input), `https://payments.example.test/api/v1/coupons/${id}`);
+      assert.equal(init?.method, 'DELETE');
+      assert.equal(init?.body, undefined);
+      assert.equal(new Headers(init?.headers).has('Content-Type'), false);
+      return new Response(null, { status: 204 });
+    } });
+  assert.equal(await sdk.coupons.archive(id), undefined);
+});
+
 test('SDK opens a sandbox dispute using the charge ID and no request body', async () => {
   const chargeId = 'e0fcabb5-09b3-45c6-a2a2-302e2532fa8c';
   const dispute = { charge_id: chargeId, status: 'open', amount_cents: 990 };
