@@ -6,10 +6,18 @@ import { session, signup } from '../backend/auth.ts';
 import { expireBoletoOne } from '../backend/charges.ts';
 import { migrate, openDatabase } from '../backend/db.ts';
 import { sandbox } from '../backend/providers.ts';
+import { validateRiskRules } from '../backend/risk.ts';
 import { createSaasServer } from '../backend/saas.ts';
 import { billSubscriptionOne, retrySubscriptionOne } from '../backend/subscriptions.ts';
 
 const connection = process.env.TEST_DATABASE_URL;
+
+test('rule validation returns a normalized domain without changing the supplied rule', () => {
+  const rule = Object.freeze({ kind: 'domain', action: 'review', domain: '  EXAMPLE.test ' });
+  assert.deepEqual(validateRiskRules([rule]), [{ ...rule, domain: 'example.test' }]);
+  assert.equal(validateRiskRules([{ ...rule, unexpected: true }]), undefined);
+});
+
 test('risk rules are deterministic before provider submission, and dashboard review is audited', { skip: !connection }, async (t) => {
   const schema = 'risk_test_' + randomUUID().replaceAll('-', '');
   const admin = openDatabase(connection!);
