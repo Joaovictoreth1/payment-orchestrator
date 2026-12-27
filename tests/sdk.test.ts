@@ -3,6 +3,15 @@ import { test } from 'node:test';
 import { signDelivery } from '../backend/webhooks.ts';
 import { createPaymentClient, PaymentApiError, verifyWebhookSignature } from '../sdk/index.ts';
 
+test('SDK accepts IPv6 loopback sandbox requests', async () => {
+  const sdk = createPaymentClient({ baseUrl: 'http://[::1]:3000', apiKey: 'sk_test_fixture',
+    fetch: async (input) => {
+      assert.equal(String(input), 'http://[::1]:3000/api/v1/charges');
+      return Response.json({ items: [], next_offset: null });
+    } });
+  assert.deepEqual(await sdk.charges.list(), { items: [], next_offset: null });
+});
+
 test('SDK forwards recipient cursors without converting them to offsets', async () => {
   const sdk = createPaymentClient({ baseUrl: 'https://payments.example.test', apiKey: 'sk_test_fixture',
     fetch: async (input) => {
