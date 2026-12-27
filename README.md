@@ -36,7 +36,7 @@ Use `GET /live` para monitorar o processo sem consultar o banco. `GET /health` c
 | `SANDBOX_RECEIPTS_PER_ACCOUNT`, `SANDBOX_RECEIPTS_PER_RECIPIENT` | Limites de comprovantes sandbox enfileirados em 24 horas: 30 por conta de lojista e 3 por endereço, somando todos os lojistas. Aceitam inteiros positivos; mantenha a mesma configuração nas réplicas. |
 | `MAILPIT_PORT` | Porta da caixa de entrada local (padrão: 8025); publicada apenas no loopback. |
 | `METRICS_TOKEN` | Token Bearer para `/metrics`; gere com `openssl rand -hex 32`. Sem token, a rota fica indisponível. |
-| `TRUST_PROXY` | Lista opcional de CIDRs dos proxies de confiança. Vazio mantém o limite por IP da conexão. |
+| `TRUST_PROXY` | Lista opcional de CIDRs dos proxies de confiança. Vazio mantém o limite por IP da conexão. Para permitir apenas um proxy IPv4, use seu endereço com `/32` ou o endereço IPv4 mapeado em IPv6 com `/128`. |
 | `RATE_LIMIT_STORE` | `memory` (padrão) ou `postgres` para compartilhar os limites entre réplicas. |
 
 ## Autenticação em dois fatores
