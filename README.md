@@ -222,6 +222,9 @@ Para executar a integração, exporte `TEST_DATABASE_URL` com a URL de um banco
 PostgreSQL 17 descartável e rode `npm test` novamente. Não use o banco do
 painel nem um banco com dados que precise preservar.
 
+Para executar só os testes do SDK, sem banco de dados, rode
+`node --test tests/sdk.test.ts` com Node.js 24.
+
 Com o app local em execução, instale o Chromium com
 `npx playwright install chromium` e rode `npm run test:e2e`. Se o servidor
 não estiver na porta 3000, defina `E2E_BASE_URL` com a origem correta.
