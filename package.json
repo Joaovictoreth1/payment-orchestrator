@@ -30,7 +30,7 @@
     "@types/nodemailer": "^8.0.2",
     "@types/pg": "^8.23.1",
     "esbuild": "0.28.2",
-    "eslint": "10.15.0",
+    "eslint": "10.17.0",
     "globals": "17.14.0",
     "jsqr": "1.4.0",
     "typescript": "6.0.3",
