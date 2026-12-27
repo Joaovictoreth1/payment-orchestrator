@@ -222,6 +222,18 @@ Para executar a integração, exporte `TEST_DATABASE_URL` com a URL de um banco
 PostgreSQL 17 descartável e rode `npm test` novamente. Não use o banco do
 painel nem um banco com dados que precise preservar.
 
+Com Docker, suba um banco descartável que aceite conexões apenas na máquina local:
+
+```sh
+name=$(docker run --rm -d -e POSTGRES_PASSWORD=local_test \
+  -p 127.0.0.1::5432 postgres:17-alpine)
+# Aguarde este comando informar "accepting connections":
+docker exec "$name" pg_isready -h 127.0.0.1 -U postgres
+port=$(docker port "$name" 5432/tcp | cut -d: -f2)
+TEST_DATABASE_URL="postgres://postgres:local_test@127.0.0.1:$port/postgres" npm test
+docker stop "$name"
+```
+
 Para executar só os testes do SDK, sem banco de dados, rode
 `node --test tests/sdk.test.ts` com Node.js 24.
 
