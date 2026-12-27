@@ -19,3 +19,11 @@ test('IPv4-mapped proxy CIDRs match only their IPv4 subnet', () => {
   assert.equal(clientIp('fd01::2', '198.51.100.5', trust), 'fd01::2');
   assert.equal(clientIp('::ffff:10.10.0.2', '198.51.100.5', parseTrustProxy('::ffff:0.0.0.0/96')), '::ffff:10.10.0.2');
 });
+
+test('the narrowest mapped proxy CIDR matches the same single host in both address forms', () => {
+  const trust = parseTrustProxy('::ffff:192.0.2.10/128');
+  assert.equal(trust?.('192.0.2.10'), true);
+  assert.equal(trust?.('::ffff:192.0.2.10'), true);
+  assert.equal(trust?.('192.0.2.11'), false);
+  assert.equal(trust?.('::ffff:192.0.2.11'), false);
+});
